@@ -6208,8 +6208,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
         } else if (ones && (i->ty == Ty::V512 || d >= ZMM16)) {
             a_.evex_rr(3, 1, 0x25, d, d, d, i->ty == Ty::V512 ? 2 : i->ty == Ty::V256), a_.byte(0xFF);
         } else if (ones) {
-            if (v) a_.vex_rr(1, 1, 0x76, d, d, d, i->ty == Ty::V256);
+            const bool l = i->ty == Ty::V256;
+            if (v) a_.vex_rr(1, 1, 0x76, d, d, d, l && avx2_);
             else a_.sse_rr(0x66, 0x76, d, d);
+            if (l && !avx2_) a_.vex_rr(3, 1, 0x18, d, d, d, true), a_.byte(1);
         } else {
             with_mem(mr, [&](const Mem& m) {
                 if (i->ty == Ty::V512) a_.vmovdqu64_rm(d, m);
@@ -6274,7 +6276,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
             u64 bits = x->op == Op::FConst ? std::bit_cast<u64>(x->fimm) : 1;
             if (bits == 0 || skip_[x->id] == Fold::LoadOperand) {
                 if (bits == 0) {
-                    op3(0xEF, d, d, d);
+                    if (l) a_.vex_rr(1, 1, 0xEF, d, d, d, false);
+                    else op3(0xEF, d, d, d);
                 } else {
                     at_addr(x->ops[0], STmp, [&](const Mem& m) {
                         if (lane == Ty::F32) a_.vex_rm(2, 1, 0x18, d, 0, m, l);
@@ -6291,9 +6294,23 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 if (z) a_.evex_rr(map, 1, op, d, rx, ry, 2, true);
                 else a_.vex_rr(map, p, op, d, rx, ry, true);
             };
-            if (i->op == Op::Splat) {
+            if (i->op == Op::Splat && l) {
+                Inst* x = i->ops[0];
+                u8 op = lane == Ty::F64 ? 0x19 : 0x18;
+                if (spilled(x)) a_.vex_rm(2, 1, op, d, 0, spill_mem(loc_[x->id]), true);
+                else {
+                    Reg src = in_reg(x) ? reg_of(x) : d;
+                    if (!in_reg(x)) move_to(d, x);
+                    if (avx2_) wide(2, 1, op, 0, src);
+                    else {
+                        if (lane == Ty::F64) a_.vex_rr(1, 1, 0x14, d, src, src, false);
+                        else a_.vex_rr(1, 0, 0xC6, d, src, src, false), a_.byte(0);
+                        upper_copy(d);
+                    }
+                }
+            } else if (i->op == Op::Splat) {
                 move_to(d, i->ops[0]);
-                if (l || z) wide(2, 1, lane == Ty::F64 ? 0x19 : 0x18, 0, d);
+                if (z) wide(2, 1, 0x19, 0, d);
                 else a_.sse_rr(0, 0xC6, d, d), a_.byte(0);
             } else if (i->op == Op::FSqrt) {
                 Reg x = get_xmm(i->ops[0], XTmp);

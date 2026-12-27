@@ -241,7 +241,7 @@ bool Parser::is_type_start(usize k) const {
             switch (t.sym) {
                 case S_union: case S___int128: case S___int128_t: case S___uint128_t: case S__Float32: case S__Float64:
                 case S__Float32x: case S__Float64x: case S__Float16: case S__Float128: case S___float128: case S___bf16:
-                case S_alignas: case S__Alignas: case S___ftl_cleanup:
+                case S___ftl_packed_field: case S_alignas: case S__Alignas: case S___ftl_cleanup:
                 case S___ftl_vector_size: case S___ftl_gvec_size: case S___ftl_mode: case S__Complex:
                 case S___complex__: case S___thread: case S___typeof: return true;
                 case S__Thread_local: case S__Atomic: case S__BitInt: case S___auto_type: case S__Noreturn: return !cxx();

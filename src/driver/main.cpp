@@ -260,6 +260,9 @@ struct Options {
     bool c_before_c23 = false;
     bool gnu89_inline = false;
     bool native_object = false;
+    bool runtime_object = false;
+    bool external_runtime = false;
+    bool module_object = false;
     bool freestanding = false;
     String entry = "_start";
     bool compile_only = false;
@@ -400,6 +403,9 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-o <file>\twrite the program to <file> (default: a.out)\n"
 #if defined(FTL_ARCH_X64) && defined(FTL_OS_LINUX)
      "--native-object\twrite one ELF object for cc -no-pie (requires -o)\n"
+     "--runtime-object\twrite the FTLC runtime once as a native object\n"
+     "--external-runtime\tnative object expects a separate --runtime-object\n"
+     "--module-object\twrite a main-less native module with external runtime\n"
 #endif
      "-c\tcompile only: one .o file per source file\n"
      "-S\twrite an assembly listing (.s)\n"
@@ -925,6 +931,25 @@ Options parse_args(int argc, char** argv) {
                 option_error("'%s': native object output is supported only for x86-64 Linux", a.c_str());
             o.native_object = true;
         }
+        else if (a == "--runtime-object") {
+            if (!(Ftl::target_is_x64 && Ftl::target_os_linux))
+                option_error("'%s': runtime object output is supported only for x86-64 Linux", a.c_str());
+            o.native_object = true;
+            o.runtime_object = true;
+        }
+        else if (a == "--external-runtime") {
+            if (!(Ftl::target_is_x64 && Ftl::target_os_linux))
+                option_error("'%s': external runtime is supported only for x86-64 Linux", a.c_str());
+            o.native_object = true;
+            o.external_runtime = true;
+        }
+        else if (a == "--module-object") {
+            if (!(Ftl::target_is_x64 && Ftl::target_os_linux))
+                option_error("'%s': module object output is supported only for x86-64 Linux", a.c_str());
+            o.native_object = true;
+            o.external_runtime = true;
+            o.module_object = true;
+        }
         else if ((a == "-e" || a == "--entry") && i + 1 < argc) o.entry = argv[++i];
         else if (a.starts_with("--entry=")) o.entry = a.substr(8);
         else if (a == "-c") o.compile_only = true;
@@ -1270,10 +1295,24 @@ Options parse_args(int argc, char** argv) {
         for (const String& w : no_effect) Ftl::diag_driver_message(false, w);
     }
     if (verbose && !getenv("FTLC_LINK_AGAIN")) {
-        print_version(o.inputs.empty() ? stdout : stderr);
-        if (o.inputs.empty()) std::exit(0);
+        print_version(o.inputs.empty() && !o.runtime_object ? stdout : stderr);
+        if (o.inputs.empty() && !o.runtime_object) std::exit(0);
     }
-    if (o.inputs.empty()) usage("no input files", nullptr, true);
+    if (o.runtime_object && (o.external_runtime || o.module_object))
+        option_error("--runtime-object cannot be combined with --external-runtime or --module-object");
+    if (o.runtime_object) {
+        if (!o.inputs.empty()) option_error("--runtime-object does not take input files");
+        if (o.freestanding) option_error("--runtime-object cannot be combined with -ffreestanding");
+        if (o.compile_only || o.assembly || o.preprocess || o.syntax_only)
+            option_error("--runtime-object only writes a native object");
+        if (!o.output_set) o.output = "ftlc_runtime.o", o.output_set = true;
+        o.input = "<ftlc runtime>";
+    }
+    if (o.external_runtime && o.freestanding)
+        option_error("--external-runtime cannot be combined with -ffreestanding");
+    if (o.module_object && o.freestanding)
+        option_error("--module-object cannot be combined with -ffreestanding");
+    if (o.inputs.empty() && !o.runtime_object) usage("no input files", nullptr, true);
     if (o.native_object && (o.compile_only || o.assembly || o.preprocess || !o.output_set))
         option_error("--native-object requires -o app.o and a whole program");
     if (o.freestanding && !(Ftl::target_os_linux || Ftl::target_os_wasi))
@@ -1899,6 +1938,9 @@ void code_flags(const Options& opt) {
     Ftl::stack_protector = Ftl::target_has_stack_protector ? (l.ssp_all ? 3 : l.ssp_strong ? 2 : l.ssp ? 1 : 0) : 0;
     Ftl::freestanding = opt.freestanding;
     Ftl::native_object = opt.native_object;
+    Ftl::runtime_object = opt.runtime_object;
+    Ftl::external_runtime = opt.external_runtime;
+    Ftl::module_object = opt.module_object;
     Ftl::c_abi = Ftl::target_is_x64 && Ftl::target_os_linux && (opt.native_object || opt.freestanding);
     Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
     Ftl::rounding_math = l.rounding_math;
@@ -2962,6 +3004,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         Ftl::set_line_map(user_map);
         parse_setup.main_lines = &main_lines;
         parse_setup.foreign_lines = &foreign_main_lines;
+    } else if (opt.runtime_object) {
+        opt.input = "<ftlc runtime>";
+        Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
+        code_flags(opt);
+        cxx = true;
     } else {
         src = units ? (*units)[0].src : read_source(opt.input);
         Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
@@ -3025,14 +3072,23 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
 
     LexResult lx;
     PreludeSelection sel = prelude_selection(src, spliced_known ? &spliced : nullptr, cxx || mixed);
-    sel.all |= every_header;
+    sel.all |= every_header || opt.runtime_object;
     auto [img, img_size] = library_image();
     const char* lib_from = opt.freestanding
         ? "none (freestanding)"
         : Ftl::debug_env().libimage ? "image (FTLC_LIBIMAGE)" : "image (embedded)";
     LibraryLoad load;
     bool from_image = false;
-    if (opt.freestanding) {
+    if (opt.runtime_object) {
+        lib_from = "source (runtime object)";
+        init_keywords();
+        lex_options.cxx = cxx;
+        set_diag_file("<ftlc runtime>");
+        lex(StringView(runtime_source), lx, true);
+        lx.runtime_end = lx.tokens.size() - 1;
+        set_diag_file("<ftlc prelude>");
+        lex_prelude(sel, cxx, lx);
+    } else if (opt.freestanding) {
         init_keywords();
         lex_options.cxx = cxx;
         set_diag_file("<ftlc freestanding prelude>");
@@ -3194,7 +3250,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (!object && !lx.plugins_used.empty())
         emitters = Plugin::with_hook(lx.plugins_used, true);
     Plugin::whole_program = !object;
-    parse_setup.main_optional = opt.assembly || object || opt.reactor || opt.freestanding;
+    parse_setup.main_optional = opt.assembly || object || opt.reactor || opt.freestanding || opt.runtime_object || opt.module_object;
     Program prog = parse(lx, user_start, cxx);
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
@@ -3254,6 +3310,17 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             prog.host_names[*it][2] = interner().intern(name) + 1;
             if (!contains(prog.roots, *it)) prog.roots.push_back(*it);
         }
+    if (opt.runtime_object) {
+        for (Func* f : prog.funcs)
+            if (f->body && !f->dispatcher && !f->implicit && !contains(prog.roots, f))
+                prog.roots.push_back(f);
+    }
+    if (opt.module_object) {
+        for (Func* f : prog.funcs)
+            if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit
+                && !contains(prog.roots, f))
+                prog.roots.push_back(f);
+    }
     if (opt.freestanding) {
         Func* entry = nullptr;
         for (Func* f : prog.funcs)
@@ -3272,9 +3339,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             if (!contains(prog.roots, entry)) prog.roots.push_back(entry);
         }
     }
-    if (!prog.main && !opt.assembly && !opt.reactor && !opt.freestanding)
+    if (!prog.main && !opt.assembly && !opt.reactor && !opt.freestanding && !opt.runtime_object && !opt.module_object)
         fatal("undefined reference to 'main'");
-    if (!prog.main && !opt.freestanding)
+    if (!prog.main && !opt.freestanding && !opt.runtime_object && !opt.module_object)
         for (Func* f : prog.funcs)
             if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit) prog.roots.push_back(f);
     Vec<Plugin::Emitted> emitted;
@@ -3865,6 +3932,7 @@ int compile_main(Options& opt) {
         }
         return status;
     }
+    if (opt.runtime_object) return compile(opt, nullptr, nullptr);
     Vec<Vec<Unit>> lib_units(opt.libs.size());
     Vec<String> lib_paths(opt.libs.size());
     bool libs_linked = false;

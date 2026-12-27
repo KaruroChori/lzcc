@@ -8963,9 +8963,19 @@ void Parser::wrap_main_for_statics() {
     }
     use(user);
     use(sf);
-    w->body = block_of({expr_stmt(
-        rt_call(HookId::rt_statics_register, {addr_of(var_ref(static_seq_, loc)), func_address(sf, loc)}, loc), loc
-    ), return_of(call_main, loc)}, loc);
+    if (Ftl::external_runtime) {
+        Var* ret = new_temp(int_type, loc);
+        Expr* call_sf = mk(ExprKind::Call, void_type, loc);
+        call_sf->fn = sf;
+        Expr* seq = comma(assign(var_ref(ret, loc), call_main), call_sf);
+        Stmt* ret_stmt = mk_stmt(StmtKind::Return, loc);
+        ret_stmt->expr = comma(seq, var_ref(ret, loc));
+        w->body = block_of({mk_stmt(StmtKind::Empty, loc), ret_stmt}, loc);
+    } else {
+        w->body = block_of({expr_stmt(
+            rt_call(HookId::rt_statics_register, {addr_of(var_ref(static_seq_, loc)), func_address(sf, loc)}, loc), loc
+        ), return_of(call_main, loc)}, loc);
+    }
     prog_.main = statics_main_ = w;
 }
 

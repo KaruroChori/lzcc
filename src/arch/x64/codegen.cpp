@@ -8220,8 +8220,8 @@ static usize emit_cpu_check(Asm& a, u64 isa, StringView& msg) {
 }
 
 static void emit_start(Image& img, const Module& m, bool stack_protector) {
-    if (Ftl::freestanding) return;
-    Function* exit_fn = find_function(m, "__ftl_exit");
+    if (Ftl::freestanding || Ftl::runtime_object || Ftl::module_object) return;
+    Function* exit_fn = Ftl::external_runtime ? m.runtime_exit : find_function(m, "__ftl_exit");
     if (native_object) {
         // The system CRT calls main(argc, argv, envp) with libc TLS already set up.
         img.a.push(RBP);
@@ -8934,7 +8934,7 @@ void Executable::write(const char* path) {
     img.a.code.reserve(code);
     prefault(img.a.code.data() + img.a.code.size(), img.a.code.capacity() - img.a.code.size());
     img.link.relocs.reserve(relocs);
-    if (!Ftl::freestanding) emit_start(img, m, opts_.stack_protector != 0);
+    if (!Ftl::freestanding && !Ftl::runtime_object && !Ftl::module_object) emit_start(img, m, opts_.stack_protector != 0);
     img.link.debug = opts_.debug, img.link.input = opts_.input, img.link.cxx = opts_.cxx;
     img.link.symbols = opts_.symbols;
     if (opts_.debug) {

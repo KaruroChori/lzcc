@@ -20,8 +20,8 @@ Program Parser::run() {
         }
         if (pos_ < user_start_ && lib_attr_ahead() && lib_fn_attributes()) continue;
         if (pos_ >= lazy_decl_end_ && !layouts_adopted_) adopt_layouts();
-        if (pos_ < lazy_decl_end_ && defer_runtime_decl()) continue;
-        if (pos_ >= lazy_decl_end_ && pos_ < user_start_ && !in_c_lib()
+        if (!Ftl::runtime_object && pos_ < lazy_decl_end_ && defer_runtime_decl()) continue;
+        if (!Ftl::runtime_object && pos_ >= lazy_decl_end_ && pos_ < user_start_ && !in_c_lib()
             && (defer_prelude_alias() || defer_prelude_function()))
             continue;
         lib_prefix_ = pos_ < user_start_;
@@ -29,6 +29,13 @@ Program Parser::run() {
         else top_level();
     }
     lib_prefix_ = false;
+    if (Ftl::runtime_object) {
+        for (usize i = 0; i < prog_.funcs.size(); ++i) {
+            Func* f = prog_.funcs[i];
+            if (f->lazy && !f->body && f->c_runtime && !f->tmpl_inst) parse_lazy(f);
+        }
+        drain_lazy();
+    }
     if (debug_env().demand_all && lx_.lib_load) [[unlikely]] {
         Vec<u32> keys;
         library_demand_keys(lx_.lib_load, keys);

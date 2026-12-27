@@ -2723,6 +2723,10 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
 }
 
 static void mark_reachable(Module& m, const Vec<Vec<Function*>>& callees, const FuncPositions* known_pos) {
+    if (Ftl::runtime_object) {
+        for (Function* f : m.funcs) f->reachable = true;
+        return;
+    }
     FuncPositions own;
     if (!known_pos)
         for (usize k = 0; k < m.funcs.size(); ++k) own.emplace(m.funcs[k], u32(k));

@@ -746,6 +746,7 @@ template <class Pred>
 
 struct Global {
     String name;
+    String link_name;
     Vec<u8> data;
     u32 size = 0, align = 8;
     bool zero = true;
@@ -753,6 +754,7 @@ struct Global {
     bool lazy_guard = false;
     bool readonly = false;
     bool internal = false;
+    bool runtime = false;
     bool external = false;
     bool exported = false;
     bool weak = false;
@@ -789,6 +791,7 @@ struct Module {
     FunctionSizes function_sizes;
     Vec<bool> string_used;
     Function* main = nullptr;
+    Function* runtime_exit = nullptr;
     i64 exc_flag = -1;
     bool lazy_guards = false;
     bool global_uses_ready = false;

@@ -20,7 +20,7 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     symbols[Tdata] = {name(".Lftlc_tls"), STT_TLS, 0, Tdata, 0, 0};
     if (img.entry_name && *img.entry_name)
         symbols.push_back({name(img.entry_name), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, u64(max<i64>(img.entry, 0)), 0});
-    else if (!Ftl::freestanding)
+    else if (!Ftl::freestanding && !Ftl::runtime_object && !Ftl::module_object)
         symbols.push_back({name("main"), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, 0, 0});
 
     UnorderedSet<String> symbol_names;
@@ -30,13 +30,22 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
         symbols.push_back({name(label), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, u64(fn->text_pos), 0});
     }
     if (img.entry_name && *img.entry_name) symbol_names.insert(String(img.entry_name));
-    for (const Function* fn : m.funcs) {
-        if (!Ftl::freestanding || fn->text_pos < 0 || fn->is_runtime
-            || (fn->attrs & FnAttr::Internal) || fn->in_class || fn->fnptr_thunk || fn->dispatch_arg >= 0
-            || fn->name.starts_with("__ftl_") || fn->name.find_first_of(".<> ") != String::npos)
-            continue;
-        if (!symbol_names.insert(fn->name).second) continue;
-        symbols.push_back({name(fn->name), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, u64(fn->text_pos), 0});
+    if (Ftl::runtime_object) {
+        for (const Function* fn : m.funcs) {
+            if (fn->text_pos < 0 || fn->name.empty()) continue;
+            String sym = String(Ftl::runtime_prefix) + fn->name;
+            if (!symbol_names.insert(sym).second) continue;
+            symbols.push_back({name(sym), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, u64(fn->text_pos), 0});
+        }
+    } else {
+        for (const Function* fn : m.funcs) {
+            if (!(Ftl::freestanding || Ftl::module_object) || fn->text_pos < 0 || fn->is_runtime
+                || (fn->attrs & FnAttr::Internal) || fn->in_class || fn->fnptr_thunk || fn->dispatch_arg >= 0
+                || fn->name.starts_with("__ftl_") || fn->name.find_first_of(".<> ") != String::npos)
+                continue;
+            if (!symbol_names.insert(fn->name).second) continue;
+            symbols.push_back({name(fn->name), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, u64(fn->text_pos), 0});
+        }
     }
 
     struct Address { u32 symbol; i64 offset; };
@@ -58,10 +67,11 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
         const auto& g = m.globals[i];
         if (i32(i) == img.tcb) fatal("unexpected private thread control block in native object");
         if (g.external) {
-            auto [it, fresh] = external_globals.emplace(g.name, u32(symbols.size()));
+            const String& sym = g.link_name.empty() ? g.name : g.link_name;
+            auto [it, fresh] = external_globals.emplace(sym, u32(symbols.size()));
             if (fresh)
-                symbols.push_back({name(g.name), ELF64_ST_INFO(g.weak ? STB_WEAK : STB_GLOBAL,
-                                                               g.tls ? STT_TLS : STT_OBJECT),
+                symbols.push_back({name(sym), ELF64_ST_INFO(g.weak ? STB_WEAK : STB_GLOBAL,
+                                                             g.tls ? STT_TLS : STT_OBJECT),
                                    0, SHN_UNDEF, 0, 0});
             globals[i] = {it->second, 0};
             continue;
@@ -81,11 +91,10 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     for (usize i = 0; i < live.size(); ++i) {
         if (!live[i]) continue;
         const auto& g = m.globals[i];
-        if (g.external || g.internal || g.name.empty() || g.name.starts_with("__ftl_") || g.name[0] == '.'
-            || g.name.find_first_of(".<> ") != String::npos)
-            continue;
-        if (!symbol_names.insert(g.name).second) continue;
-        symbols.push_back({name(g.name), ELF64_ST_INFO(g.weak ? STB_WEAK : STB_GLOBAL, g.tls ? STT_TLS : STT_OBJECT),
+        if (!g.exported || g.name.empty()) continue;
+        const String& sym = g.link_name.empty() ? g.name : g.link_name;
+        if (!symbol_names.insert(sym).second) continue;
+        symbols.push_back({name(sym), ELF64_ST_INFO(g.weak ? STB_WEAK : STB_GLOBAL, g.tls ? STT_TLS : STT_OBJECT),
                            0, u16(globals[i].symbol), u64(max<i64>(globals[i].offset, 0)), g.size});
     }
     symbols[Tdata].st_size = bytes[Tdata].size();

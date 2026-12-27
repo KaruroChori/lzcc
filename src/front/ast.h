@@ -424,6 +424,7 @@ struct Var {
     static constexpr u8 closure_const = 8;
     bool global = false;
     bool internal = false;
+    bool runtime = false;
     bool weak = false;
     bool tls = false;
     bool tls_dyn = false;

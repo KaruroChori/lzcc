@@ -5,6 +5,12 @@
 lzcc is a fork of upstream FTLC. Keep this section up to date: every change made here relative to
 mainline gets an entry, newest first, saying what changed, why, and where (branch/date/doc).
 
+- **2026-12-27 — shared static runtime for native objects (`feature/shared-runtime`)**: `--runtime-object`
+  emits the hosted FTLC runtime once as a native object with `__ftlc_rt_*` symbols; `--external-runtime`
+  builds a native object that references that runtime instead of embedding its own copy, and `--module-object`
+  builds a main-less library module the same way. Link modules and the runtime object once with
+  `cc -no-pie ...` to share allocator, TLS and C++ runtime state across modules. DSO/PIC shared libraries
+  are still unsupported.
 - **2026-12-27 — freestanding workflow (`feature/freestanding-workflow`)**: `-ffreestanding` now gets a
   runtime-free prelude with freestanding headers and minimal memory/bit/`__int128` helpers, supports custom
   entries/linker scripts and bare wasm modules, and adds AArch64 Linux static ELF; hosted-only runtime

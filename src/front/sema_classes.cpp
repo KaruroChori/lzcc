@@ -645,6 +645,7 @@ LexResult::AttrRec Parser::attrs_in(usize from, usize to) const {
         take(r.init_prio, it->init_prio), take(r.alias, it->alias), take(r.format, it->format), take(r.msg, it->msg);
         take(r.section, it->section);
         take(r.init_fn[0], it->init_fn[0]), take(r.init_fn[1], it->init_fn[1]);
+        for (int k = 0; k < 3; ++k) take(r.host[k], it->host[k]);
     }
     return r;
 }
@@ -8874,17 +8875,34 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
 }
 
 void Parser::wrap_main_for_statics() {
-    if (static_objs_.empty() || !prog_.main) return;
+    if (static_objs_.empty()) {
+        if (!Ftl::module_object || prog_.main) return;
+        Func* sf = internal_func(interner().intern("__ftl_module_fini"), void_type, {});
+        Override in_sf(fn_, sf);
+        Stmt* b = mk_stmt(StmtKind::Block, {});
+        if (Func* run_exit = runtime_func("__ftl_run_atexit")) {
+            use(run_exit);
+            b->list().push_back(expr_stmt(call_func(run_exit, {}, {}), {}));
+        }
+        b->list().push_back(return_of(nullptr, {}));
+        sf->body = b;
+        use(sf);
+        if (!contains(prog_.roots, sf)) prog_.roots.push_back(sf);
+        return;
+    }
     for (usize i = 0; i < static_objs_.size(); ++i)
         if (Func* d = full_dtor(static_objs_[i].obj->ty->elem()); d && !d->body) use(d), drain_lazy();
     Func* user = prog_.main;
-    user->name = interner().intern("main.user");
-    Func* w = arena().make<Func>();
+    Func* w = nullptr;
+    if (user) {
+        user->name = interner().intern("main.user");
+        w = arena().make<Func>();
     w->name = interner().intern("main");
-    w->ty = user->ty;
-    w->loc = user->loc;
-    prog_.funcs.push_back(w);
-    SrcLoc loc = user->loc;
+        w->ty = user->ty;
+        w->loc = user->loc;
+        prog_.funcs.push_back(w);
+    }
+    SrcLoc loc = user ? user->loc : (static_objs_.empty() ? SrcLoc{} : static_objs_[0].obj->loc);
     Func* sf = internal_func(interner().intern("main.statics"), void_type, {});
     sf->loc = loc;
     Override in_sf(fn_, sf);
@@ -8951,6 +8969,17 @@ void Parser::wrap_main_for_statics() {
     again->expr = run_handlers(int_lit(0, long_type));
     sb->list().push_back(again);
     sf->body = sb;
+    if (!user) {
+        if (!Ftl::module_object) return;
+        if (Func* run_exit = runtime_func("__ftl_run_atexit")) {
+            use(run_exit);
+            sf->body->list().push_back(expr_stmt(call_func(run_exit, {}, loc), loc));
+        }
+        sf->name = interner().intern("__ftl_module_fini");
+        use(sf);
+        if (!contains(prog_.roots, sf)) prog_.roots.push_back(sf);
+        return;
+    }
     fn_ = w;
     Expr* call_main = mk(ExprKind::Call, int_type, loc);
     call_main->fn = user;

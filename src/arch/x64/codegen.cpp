@@ -33,6 +33,8 @@ struct SymReloc {
     bool local = false;
     bool code = false;
     bool rel = false;
+    bool got = false;
+    bool gottpoff = false;
 };
 struct CallFix {
     usize at;
@@ -209,7 +211,9 @@ struct Image {
     }
 
     void add_abs(const SymReloc& r) {
-        RelocKind k = r.code ? RelocKind::Abs32Code
+        RelocKind k = r.gottpoff ? RelocKind::GotTpOff
+                    : r.got  ? RelocKind::GotPcRel
+                    : r.code ? RelocKind::Abs32Code
                     : r.tls  ? RelocKind::TpOff32
                     : r.rel  ? RelocKind::Rel32
                              : RelocKind::Abs32;
@@ -2831,8 +2835,21 @@ class FuncGen : public FuncAlloc<FuncGen> {
     Reg reg_of(Inst* v) const { return static_cast<Reg>(loc_[v->id]); }
     bool is_imm32(Inst* v) const { return v->op == Op::Const && fits_i32(v->imm); }
     static constexpr i32 sym_placeholder = INT32_MAX;
+    bool is_got_global(i32 idx) const {
+        return Ftl::pic && idx >= 0 && usize(idx) < mod_.globals.size() && mod_.globals[idx].external && !mod_.globals[idx].tls;
+    }
+    bool is_got_sym(Inst* v) const { return v->op == Op::GlobalAddr && is_got_global(v->imm); }
+    void emit_got_tp(i32 sym, Reg r) {
+        a_.last_abs_disp = SIZE_MAX;
+        a_.rip_rel = true;
+        a_.rm({0x8B}, r, Mem{NoReg, NoReg, 1, 0}, true);
+        a_.rip_rel = false;
+        if (a_.last_abs_disp == SIZE_MAX) fatal("internal: TLS GOT relocation site not found");
+        out_.abs.push_back({u32(a_.last_abs_disp), sym, 0, false, false, false, false, false, false, false, true});
+    }
     bool is_sym_imm(Inst* v) const {
-        return (v->op == Op::GlobalAddr || v->op == Op::StrAddr) && skip_[v->id] == Fold::Remat && !(has_tls_ && is_tls_addr(v));
+        return !Ftl::pic && (v->op == Op::GlobalAddr || v->op == Op::StrAddr) && skip_[v->id] == Fold::Remat
+            && !(has_tls_ && is_tls_addr(v)) && !is_got_sym(v);
     }
     void sym_imm_reloc(Inst* v, i64 addend = 0) {
         bool local = v->op == Op::GlobalAddr && v->imm < 0;
@@ -2998,6 +3015,23 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     r.sym = i32(r.local ? -1 - addr->imm : addr->imm);
                     r.is_string = addr->op == Op::StrAddr;
                     r.tls = has_tls_ && is_tls_addr(addr);
+                    if (!r.local && !r.is_string && r.tls && Ftl::pic) {
+                        Reg base = resolve_tmp(scratch);
+                        emit_got_tp(r.sym, base);
+                        r = MemRef{};
+                        r.tls = true;
+                        r.m = Mem{base, NoReg, 1, 0};
+                    } else if (!r.local && !r.is_string && is_got_global(r.sym)) {
+                        Reg base = resolve_tmp(scratch);
+                        a_.last_abs_disp = SIZE_MAX;
+                        a_.rip_rel = true;
+                        a_.rm({0x8B}, base, Mem{NoReg, NoReg, 1, 0}, true);
+                        a_.rip_rel = false;
+                        if (a_.last_abs_disp == SIZE_MAX) fatal("internal: GOT relocation site not found");
+                        out_.abs.push_back({u32(a_.last_abs_disp), r.sym, 0, false, false, false, false, false, false, true});
+                        r = MemRef{};
+                        r.m = Mem{base, NoReg, 1, 0};
+                    }
                     return r;
                 }
                 break;
@@ -3035,7 +3069,15 @@ class FuncGen : public FuncAlloc<FuncGen> {
             Inst* idx = y;
             u8 scale = lea_index(idx);
             if (skip_[idx->id] == Fold::LowBits) idx = idx->ops[0];
-            b.m.index = in_reg(idx) ? reg_of(idx) : get_gpr(idx, fast_tmp_ != NoReg ? fast_gpr_ : gpr_tmp());
+            Reg ir = in_reg(idx) ? reg_of(idx) : get_gpr(idx, fast_tmp_ != NoReg ? fast_gpr_ : gpr_tmp());
+            if (Ftl::pic && b.sym >= 0) {
+                Reg base = materialize_addr(b, scratch);
+                b.m = Mem{base, ir, scale, 0};
+                b.sym = -1;
+                b.is_string = false;
+                return b;
+            }
+            b.m.index = ir;
             b.m.scale = scale;
             return b;
         }
@@ -6774,6 +6816,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         switch (i->op) {
             case Op::GlobalAddr: {
                 Reg d = dest(i, STmp);
+                if (Ftl::pic && i->imm >= 0 && mod_.globals[i->imm].tls) {
+                    emit_got_tp(i->imm, d);
+                    a_.rm({0x03}, d, tcb_self, true, false, tcb_prefix);
+                    return finish(i, d);
+                }
                 a_.rm({0x8B}, d, tcb_self, true, false, tcb_prefix);
                 a_.rr({0x81}, 0, d, true);
                 out_.abs.push_back({u32(a_.here()), i32(i->imm), 0, false, true});
@@ -7922,12 +7969,40 @@ void emit_memmove_kernel(FuncCode& out, bool avx, Function* memcpy_fn) {
 void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode& out) {
     codegen_fn = f->name.c_str();
     if (f->raw_jump_slot >= 0) {
-        out.a.byte(0x4C);
-        out.a.byte(0x8B);
-        out.a.byte(0x1D);
-        u32 at = u32(out.a.pos());
-        out.a.u32le(0);
-        out.abs.push_back({at, f->raw_jump_slot, 0, false, false, false, false, false, true});
+        bool tls = f->raw_jump_slot < i32(m.globals.size()) && m.globals[f->raw_jump_slot].tls;
+        if (tls && Ftl::pic) {
+            // mov r11, [rip+slot@GOTTPOFF]; mov r11, fs:[r11]; jmp r11
+            out.a.byte(0x4C);
+            out.a.byte(0x8B);
+            out.a.byte(0x1D);
+            u32 at = u32(out.a.pos());
+            out.a.u32le(0);
+            out.abs.push_back({at, f->raw_jump_slot, 0, false, false, false, false, false, false, false, true});
+            out.a.byte(0x64);
+            out.a.byte(0x4D);
+            out.a.byte(0x8B);
+            out.a.byte(0x1B);
+            out.a.byte(0x41);
+            out.a.byte(0xFF);
+            out.a.byte(0xE3);
+            return;
+        } else if (tls) {
+            out.a.byte(0x64);
+            out.a.byte(0x4C);
+            out.a.byte(0x8B);
+            out.a.byte(0x1C);
+            out.a.byte(0x25);
+            u32 at = u32(out.a.pos());
+            out.a.u32le(0);
+            out.abs.push_back({at, f->raw_jump_slot, 0, false, true, false, false, false, false});
+        } else {
+            out.a.byte(0x4C);
+            out.a.byte(0x8B);
+            out.a.byte(0x1D);
+            u32 at = u32(out.a.pos());
+            out.a.u32le(0);
+            out.abs.push_back({at, f->raw_jump_slot, 0, false, false, false, false, false, true});
+        }
         out.a.byte(0x41);
         out.a.byte(0xFF);
         out.a.byte(0xE3);
@@ -8038,8 +8113,17 @@ void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode
         // pthread_create needs a real code address, independent of FTLC function IDs.
         Function* worker = find_function(m, "__ftl_thread_main");
         if (!worker) fatal("missing native thread entry");
-        out.a.mov_r_i32(RAX, 0);
-        out.asm_calls.push_back({u32(out.a.pos() - 4), RelocKind::FuncAbs32, false, -1, 0, worker});
+        if (Ftl::pic) {
+            out.a.byte(0x48);
+            out.a.byte(0x8D);
+            out.a.byte(0x05);
+            u32 at = u32(out.a.pos());
+            out.a.u32le(0);
+            out.asm_calls.push_back({at, RelocKind::CallRel32Off, false, -1, 0, worker});
+        } else {
+            out.a.mov_r_i32(RAX, 0);
+            out.asm_calls.push_back({u32(out.a.pos() - 4), RelocKind::FuncAbs32, false, -1, 0, worker});
+        }
         return out.a.ret();
     }
     if (f->is_runtime && !target_os_windows

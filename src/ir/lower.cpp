@@ -421,6 +421,7 @@ class Lowerer {
             gl.internal = g->internal;
             gl.runtime = g->runtime;
             gl.weak = g->weak || g->weak_undef;
+            gl.common = g->common && !gl.external && !gl.weak && !gl.internal;
             gl.zero = !gl.external && g->relocs.empty()
                 && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
             gl.tls = g->tls;
@@ -429,11 +430,16 @@ class Lowerer {
             if (gl.external) gl.data.clear();
             if ((Ftl::runtime_object && !gl.external) || (Ftl::external_runtime && g->runtime))
                 gl.link_name = String(Ftl::runtime_prefix) + gl.name;
+            if (Ftl::native_object && g->host_names[2] && !gl.external)
+                gl.link_name = String(interner().name(g->host_names[2] - 1));
+            else if (Ftl::native_object && g->host_names[1] && gl.external)
+                gl.link_name = String(interner().name(g->host_names[1] - 1));
             gl.exported = Ftl::runtime_object
                 ? !gl.external && !gl.name.empty()
                 : (Ftl::native_object && !gl.external && !gl.internal && !gl.name.empty()
                    && !gl.name.starts_with("__ftl_") && gl.name[0] != '.'
                    && gl.name.find_first_of(".<> ") == StringView::npos);
+            if (Ftl::native_object && g->host_names[2] && !gl.external) gl.exported = true;
             mod.lazy_guards |= g->lazy_guard;
             for (auto& r : g->relocs) {
                 if (r.target && r.target->weak_undef) [[unlikely]] {

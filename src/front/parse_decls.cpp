@@ -6691,7 +6691,16 @@ bool Parser::tu_var_definition(Var* g, SrcLoc loc, bool no_init) {
     bool weak = weak_definition() || weak_in_unit(g) || pragma_weak(g->name);
     bool lib = in_runtime() && interner().name(g->name) != "errno";
     auto [it, fresh] = tu_defs_.try_emplace(g, TuDef{tu_count_, pos_, loc, tentative, weak || lib});
-    if (fresh || diag_quiet() || tentative) return true;
+    if (fresh) {
+        g->common = tentative && !weak && !lib && !g->internal;
+        return true;
+    }
+    if (diag_quiet()) return true;
+    if (tentative) {
+        if (it->second.tentative && !it->second.weak && !g->weak && !g->internal)
+            g->common = true;
+        return true;
+    }
     TuDef& first = it->second;
     if (first.unit != tu_count_ && (weak || first.weak)) {
         if (weak) return false;
@@ -6702,6 +6711,7 @@ bool Parser::tu_var_definition(Var* g, SrcLoc loc, bool no_init) {
     }
     if (first.tentative || first.weak || first.unit == tu_count_) {
         first = TuDef{tu_count_, pos_, loc, false, weak};
+        g->common = false;
         return true;
     }
     if (weak_attr_ahead()) {
@@ -7045,11 +7055,19 @@ void Parser::global_var(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
             fatal(loc, "variable has incomplete type '{}'", Types::display(ty));
     usize tm = temps_.size();
     usize n_objs = static_objs_.size();
+    auto apply_host_names = [&] {
+        if (in_runtime() || !(target_has_host_names || native_object)) return;
+        Var* g = global_named(name);
+        if (!g) return;
+        for (int k = 0; k < 3; ++k)
+            if (attrs.host[k]) g->host_names[k] = attrs.host[k];
+    };
     if (!ds.is_tls || !cxx() || in_runtime()) {
         usize code = global_init_ ? global_init_->body->list().size() : 0, rb = ref_bound_.size();
         Var* outer_il = exchange(last_il_array_, nullptr);
         bool braced = is(Tok::LBrace) || (is(Tok::Assign) && toks_[pos_ + 1].kind == Tok::LBrace);
         global_var_init(name, ty, ds, loc);
+        apply_host_names();
         if (exchange(init_abandoned_, false)) temps_.resize(tm), ref_bound_.resize(rb);
         if (Expr* e = global_init_ ? static_ref_temps(rb, tm, global_init_, loc) : nullptr)
             if (Stmt* s = global_init_->body->list().size() > code ? global_init_->body->list().back() : nullptr;
@@ -7075,6 +7093,7 @@ void Parser::global_var(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     usize before = ti->body->list().size();
     Override saved(global_init_, ti);
     global_var_init(name, ty, ds, loc);
+    apply_host_names();
     if (exchange(init_abandoned_, false)) temps_.resize(tm);
     global_temps(tm, loc);
     if (!ds.is_extern) static_dtor_only(global_named(name), n_objs, loc);
@@ -7364,7 +7383,15 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         if (tu_main_lines_ && (!ds.is_extern || init || paren) && !ds.is_inline && !decl_internal_) tu_var_definition(g, loc, !init && !paren);
     }
     g->align = u16(max<u32>(g->align, ds.align));
-    if (decl_internal_ || in_runtime()) g->internal = true;
+    if (decl_internal_ || in_runtime()) g->internal = true, g->common = false;
+    bool c_common = !cxx() && (unit_common && tu_count_ < unit_common->size() ? bool((*unit_common)[tu_count_]) : fcommon);
+    bool tentative_def = !c_common ? false : !ds.is_extern && !init && !paren;
+    if (tentative_def && !g->def && !g->internal && !weak_definition() && !pragma_weak(name))
+        g->common = true;
+    else if (!ds.is_extern && !tentative_def) {
+        g->def = true;
+        g->common = false;
+    }
     if (lx_.sections) [[unlikely]]
         add_section(g, var_attrs_->section);
     if (ds.is_constinit) constinit_vars_.insert(g);
@@ -7374,6 +7401,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     if (weak_definition() || pragma_weak(name)) made_weak(g), g->weak = true;
     if (g->weak_undef) g->weak = true;
     if (weak_in_unit(g)) g->weak = true;
+    if (g->weak) g->common = false;
     if (tu_main_lines_ && ds.is_inline && cxx() && (!ds.is_extern || init || paren)) inline_var_defined_.insert(g);
     if (cxx() && ty->kind == TypeKind::Ref) {
         if (paren && args.size() == 1) init = args[0];

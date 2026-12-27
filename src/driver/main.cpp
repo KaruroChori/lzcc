@@ -256,6 +256,7 @@ struct Options {
     u8 contracts = Ftl::ContractEnforce;
     Tri x87_long_double = Tri::Default;
     u8 pic = 0, pie = 0;
+    bool pic_given = false;
     bool reactor = false;
     bool c_before_c23 = false;
     bool gnu89_inline = false;
@@ -405,7 +406,8 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "--native-object\twrite one ELF object for cc -no-pie (requires -o)\n"
      "--runtime-object\twrite the FTLC runtime once as a native object\n"
      "--external-runtime\tnative object expects a separate --runtime-object\n"
-     "--module-object\twrite a main-less native module with external runtime\n"
+     "--module-object\twrite a PIC main-less native module with external runtime\n"
+     "--shared-object\talias for --module-object that explicitly enables PIC\n"
 #endif
      "-c\tcompile only: one .o file per source file\n"
      "-S\twrite an assembly listing (.s)\n"
@@ -943,12 +945,13 @@ Options parse_args(int argc, char** argv) {
             o.native_object = true;
             o.external_runtime = true;
         }
-        else if (a == "--module-object") {
+        else if (a == "--module-object" || a == "--shared-object") {
             if (!(Ftl::target_is_x64 && Ftl::target_os_linux))
                 option_error("'%s': module object output is supported only for x86-64 Linux", a.c_str());
             o.native_object = true;
             o.external_runtime = true;
             o.module_object = true;
+            if (a == "--shared-object") o.pic = 1, o.pic_given = true;
         }
         else if ((a == "-e" || a == "--entry") && i + 1 < argc) o.entry = argv[++i];
         else if (a.starts_with("--entry=")) o.entry = a.substr(8);
@@ -1092,7 +1095,7 @@ Options parse_args(int argc, char** argv) {
             if (StringView p = StringView(a).substr(a.starts_with("-fno-") ? 5 : 2);
                 p == "pic" || p == "PIC" || p == "pie" || p == "PIE") {
                 o.pic = a[2] == 'n' ? 0 : p[1] == 'I' ? 2 : 1, o.pie = p[2] == 'e' || p[2] == 'E' ? o.pic : 0;
-                if (o.pic) note_no_effect(a + " has no effect: FTLC's executables load at a fixed address");
+                o.pic_given = true;
             }
             if (StringView p = StringView(a).substr(a.starts_with("-fno-") ? 5 : 2); p == "freestanding")
                 o.freestanding = a[2] != 'n';
@@ -1393,6 +1396,7 @@ Options parse_args(int argc, char** argv) {
             usage("no -O flag (FTLC_REQUIRE_LEVEL is set): add -O0 or -O3", nullptr);
         if (sources) o.opt_level = 3, o.level_default = true;
     }
+    if (o.module_object && !o.pic_given) o.pic = max<u8>(o.pic, 1);
     if (Ftl::target_has_stack_protector && (o.link.ssp || o.link.ssp_strong || o.link.ssp_all))
         o.predefs.insert(0, o.link.ssp_all ? "#define __SSP_ALL__ 2\n"
                             : o.link.ssp ? "#define __SSP__ 1\n" : "#define __SSP_STRONG__ 3\n");
@@ -1938,6 +1942,7 @@ void code_flags(const Options& opt) {
     Ftl::stack_protector = Ftl::target_has_stack_protector ? (l.ssp_all ? 3 : l.ssp_strong ? 2 : l.ssp ? 1 : 0) : 0;
     Ftl::freestanding = opt.freestanding;
     Ftl::native_object = opt.native_object;
+    Ftl::pic = Ftl::native_object && opt.pic != 0;
     Ftl::runtime_object = opt.runtime_object;
     Ftl::external_runtime = opt.external_runtime;
     Ftl::module_object = opt.module_object;

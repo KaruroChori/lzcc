@@ -5,6 +5,11 @@
 lzcc is a fork of upstream FTLC. Keep this section up to date: every change made here relative to
 mainline gets an entry, newest first, saying what changed, why, and where (branch/date/doc).
 
+- **2026-12-27 — freestanding mode (`feature/freestanding`)**: `-ffreestanding` (also
+  `--no-runtime`, `-nostdlib`, `-nodefaultlibs`, `-nostartfiles`) skips the embedded runtime and
+  library prelude, sets `__STDC_HOSTED__` to 0, and links a static ELF with the entry from
+  `-e`/`--entry` (default `_start`) instead of the hosted startup. Initially x86-64 Linux only;
+  the hosted default is unchanged.
 - **2026-12-27 — disable autoupdate (`feature/disable-update`)**: the `upgrade` command is disabled and
   reports that lzcc is updated from the fork; the upgrade implementation in
   `src/driver/upgrade.cpp` is kept but unreachable.

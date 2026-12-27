@@ -80,7 +80,7 @@ Program Parser::run() {
         if (auto it = find(prog_.globals, g); it != prog_.globals.end())
             prog_.globals.erase(it), prog_.globals.push_back(g);
     if (diag_errors()) diag_finish();
-    prog_.roots.push_back(rt(HookId::rt_exit));
+    if (!freestanding) prog_.roots.push_back(rt(HookId::rt_exit));
     if (!target_start_hook.empty() && runtime_func(target_start_hook))
         prog_.roots.push_back(rt(target_start_hook));
     if (profiling)

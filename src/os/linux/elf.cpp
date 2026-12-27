@@ -376,7 +376,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     auto put = [&](usize at, auto... v) { ((std::memcpy(&out[at], &v, sizeof v), at += sizeof v), ...); };
     const u8 ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 0};
     std::memcpy(out.data(), ident, 16);
-    put(16, u16{2}, u16{arch_info.elf_machine}, u32{1}, u64{image_base + text_off}, u64{64});
+    u64 entry_addr = image_base + text_off + (img.entry > 0 ? u64(img.entry) : 0);
+    put(16, u16{2}, u16{arch_info.elf_machine}, u32{1}, entry_addr, u64{64});
     put(52, u16{64}, u16{56}, u16{4});
     constexpr u32 pt_load = 1, pt_gnu_stack = 0x6474e551, pf_x = 1, pf_w = 2, pf_r = 4;
     usize ph = 64;

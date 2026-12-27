@@ -39,6 +39,7 @@ Var* Parser::new_var(u32 name, Type* ty) {
     Var* v = arena().make<Var>();
     v->name = name;
     v->ty = ty;
+    v->runtime = in_runtime();
     return v;
 }
 

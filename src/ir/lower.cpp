@@ -417,8 +417,9 @@ class Lowerer {
             gl.size = u32(max<usize>(g->ty->size, gl.data.size()));
             u32 by_size = gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : 1;
             gl.align = max<u32>(max<u32>(g->ty->align, g->align), by_size);
-            gl.external = g->undefined || g->weak_undef;
+            gl.external = g->undefined || g->weak_undef || (Ftl::external_runtime && g->runtime);
             gl.internal = g->internal;
+            gl.runtime = g->runtime;
             gl.weak = g->weak || g->weak_undef;
             gl.zero = !gl.external && g->relocs.empty()
                 && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
@@ -426,9 +427,13 @@ class Lowerer {
             gl.lazy_guard = g->lazy_guard;
             gl.readonly = !gl.external && g->ro_image && !g->tls && !g->lazy_guard && !has_mutable(g->ty);
             if (gl.external) gl.data.clear();
-            gl.exported = Ftl::native_object && !gl.external && !gl.internal && !gl.name.empty()
-                && !gl.name.starts_with("__ftl_") && gl.name[0] != '.'
-                && gl.name.find_first_of(".<> ") == StringView::npos;
+            if ((Ftl::runtime_object && !gl.external) || (Ftl::external_runtime && g->runtime))
+                gl.link_name = String(Ftl::runtime_prefix) + gl.name;
+            gl.exported = Ftl::runtime_object
+                ? !gl.external && !gl.name.empty()
+                : (Ftl::native_object && !gl.external && !gl.internal && !gl.name.empty()
+                   && !gl.name.starts_with("__ftl_") && gl.name[0] != '.'
+                   && gl.name.find_first_of(".<> ") == StringView::npos);
             mod.lazy_guards |= g->lazy_guard;
             for (auto& r : g->relocs) {
                 if (r.target && r.target->weak_undef) [[unlikely]] {
@@ -482,7 +487,8 @@ class Lowerer {
             for (u32 nd : r.nodes) {
                 if (seen[nd]) continue;
                 seen[nd] = 1;
-                if (!sh.node[nd].f->body) {
+                if (!sh.node[nd].f->body
+                    || (Ftl::external_runtime && sh.node[nd].f->runtime && sh.node[nd].f->c_runtime && !sh.node[nd].f->user_def)) {
                     undefined.push_back({sh.node[nd].f, user});
                     continue;
                 }
@@ -505,12 +511,32 @@ class Lowerer {
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
             irf->undefined = true;
+            if (Ftl::external_runtime && g->runtime && g->c_runtime && g->body && !g->user_def) {
+                mod.host_imports[irf] = {String("ftlc_runtime"), String(Ftl::runtime_prefix) + irf->name};
+                continue;
+            }
             if (g->runtime && target_host_function(irf->name)) continue;
             constexpr StringView libc = "__ftl_libc_";
             if (native_object && g->runtime && irf->name.starts_with(libc))
                 mod.host_imports[irf].second = irf->name.substr(libc.size());
             if (mod.host_imports.contains(irf)) continue;
             opts.undefined->push_back({g, u, irf});
+        }
+        if (Ftl::external_runtime) {
+            Function* ef = nullptr;
+            for (auto& [f, imp] : mod.host_imports)
+                if (f->name == "__ftl_exit") {
+                    ef = const_cast<Function*>(f);
+                    break;
+                }
+            if (!ef) {
+                ef = arena().make<Function>();
+                ef->name = "__ftl_exit";
+                ef->undefined = true;
+                ef->is_runtime = true;
+                mod.host_imports[ef] = {String("ftlc_runtime"), String(Ftl::runtime_prefix) + "__ftl_exit"};
+            }
+            mod.runtime_exit = ef;
         }
         if (opts.debug) {
             Lowerer l(sh, top);
@@ -835,7 +861,7 @@ class Lowerer {
         sh_.node.push_back({f, irf, nullptr});
         refs_.nodes.push_back(index);
         slot.store(arena().make<LowerShared::Node>(LowerShared::Node{irf, index}), std::memory_order_release);
-        if (!f->body) return irf;
+        if (!f->body || (Ftl::external_runtime && f->runtime && f->c_runtime && !f->user_def)) return irf;
         sh_.created.push_back(f);
         if (TaskQueue* h = sh_.helpers.load(std::memory_order_relaxed)) {
             LoweredRefs* out = sh_.new_refs(f);

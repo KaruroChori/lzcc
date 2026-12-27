@@ -5,6 +5,9 @@
 lzcc is a fork of upstream FTLC. Keep this section up to date: every change made here relative to
 mainline gets an entry, newest first, saying what changed, why, and where (branch/date/doc).
 
+- **2026-12-27 — temporary OpenMP pragma plugin (`feature/omp-plugin`)**: `plugins/omp/omp.cpp`
+  claims `omp` pragmas and silently drops `#pragma omp` / `_Pragma("omp ...")`, leaving code
+  serial while `omp-stub` supplies the headers/API for now. Built into `ftlc-plugins` by default.
 - **2026-12-27 — freestanding mode (`feature/freestanding`)**: `-ffreestanding` (also
   `--no-runtime`, `-nostdlib`, `-nodefaultlibs`, `-nostartfiles`) skips the embedded runtime and
   library prelude, sets `__STDC_HOSTED__` to 0, and links a static ELF with the entry from

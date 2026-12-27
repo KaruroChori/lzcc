@@ -1475,6 +1475,22 @@ bool Parser::member_ptr_declarator_ahead(usize k) {
     return false;
 }
 
+Expr* Parser::reflect_type_expr(SrcLoc loc) {
+    next();
+    next();
+    Type* t = type_name();
+    return int_lit(i64(meta_type_info(t)), ulong_type, loc);
+}
+
+Expr* Parser::splice_expr(SrcLoc loc) {
+    expect(Tok::LBrack);
+    expect(Tok::Colon);
+    Expr* e = expression();
+    expect(Tok::Colon);
+    expect(Tok::RBrack);
+    return e;
+}
+
 Expr* Parser::builtin_operand(Expr* a, bool integral, SrcLoc loc) {
     if (!cxx() || !unref(a->ty)->is_struct()) return a;
     Func* m = arith_conversion(a, integral);
@@ -1539,6 +1555,9 @@ Expr* Parser::unary_full() {
     bool clit_static = false;
     bool ts1 = false;
     switch (peek().kind) {
+        case Tok::Caret:
+            if (peek(1).kind == Tok::Caret) return reflect_type_expr(loc);
+            break;
         case Tok::Minus:
         case Tok::Bang:
         case Tok::Tilde:
@@ -2259,6 +2278,24 @@ Expr* Parser::postfix_full(Expr* e) {
             bool arrow = next().kind == Tok::Arrow;
             bool of_prvalue = !arrow && cxx() && e->ty->is_struct() && is_rvalue(e);
             if (arrow) e = finish_arrow(e, loc);
+            if (is(Tok::LBrack) && peek(1).kind == Tok::Colon) {
+                Expr* sp = splice_expr(loc);
+                i64 v = 0;
+                if (sp->kind == ExprKind::Int) v = sp->ival;
+                else if (!const_eval(sp, &v)) fatal(sp->loc, "member splice is not a constant expression");
+                const MetaInfo* mi = meta_info(u64(v));
+                if (!mi || mi->kind != MetaInfo::Member || !mi->owner || !mi->owner->sd || mi->field >= mi->owner->sd->fields.size())
+                    fatal(loc, "splice does not name a member");
+                const Field& sf = mi->owner->sd->fields[mi->field];
+                Type* s = e->ty;
+                u32 off = 0;
+                const VBase* via = nullptr;
+                const Field* fd = find_field(s, sf.name, &off, &via);
+                if (!fd || via) fatal(loc, "member splice is not accessible");
+                bool xv = e->xvalue || (cxx() && is_rvalue(e));
+                e = postfix(field_of(e, off, fd, xv));
+                continue;
+            }
             bool global_q = cxx() && is(Tok::ColonColon) && peek(1).kind == Tok::Ident;
             if (global_q) next();
             if (cxx() && is(Tok::Ident)) {

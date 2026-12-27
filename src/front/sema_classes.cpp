@@ -1963,6 +1963,32 @@ static bool binds_incomplete(const StructDef* sd, bool lazy_too = false) {
     return false;
 }
 
+Expr* Parser::parse_annotation_expr(const LexResult::AnnotationRec& rec) {
+    if (rec.toks.empty()) return nullptr;
+    Token end = rec.toks.back();
+    usize at = append_tokens(rec.toks, end);
+    usize save = pos_;
+    Func* save_fn = fn_;
+    if (!fn_ && cxx()) fn_ = global_init_func();
+    pos_ = at;
+    Expr* e = expression();
+    bool ok = is(Tok::Eof);
+    drop_synthetic(at, rec.toks.size() + 1);
+    pos_ = save;
+    fn_ = save_fn;
+    if (!ok) fatal(rec.loc, "invalid annotation expression");
+    return e;
+}
+
+void Parser::attach_annotations(Field& field, usize from, usize to) {
+    if (!cxx() || in_runtime() || lx_.annotations.empty()) return;
+    for (const LexResult::AnnotationRec& rec : lx_.annotations)
+        if (rec.at >= from && rec.at <= to) {
+            Expr* e = parse_annotation_expr(rec);
+            if (e) field.annotations.push_back(e);
+        }
+}
+
 Type* Parser::class_body(Type* st, u32 name) {
     StructDef* sd = st->sd;
     u32 incomplete_at = incomplete_param_decls_;
@@ -3516,6 +3542,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             if (fn_ && has_vla(ft)) [[unlikely]]
                 error(dloc, "FTLC does not support a variable-length array in a struct");
             sd->fields.push_back({fname, ft, off, dflt});
+            attach_annotations(sd->fields.back(), member_from, decl_end);
             if (fal < max(ft->align, ds.align)) sd->fields.back().packed_align = u16(fal);
             mark_member_name(fname);
             if (w_ufield_ && decl_from >= user_start_ && !in_runtime()) [[unlikely]]

@@ -643,6 +643,90 @@ class Parser {
     UnorderedMap<Stmt*, Type*> bigint_switch_ty_;
     UnorderedMap<Stmt*, Expr*> wide_case_;
     int hidden_counter_ = 0;
+    struct MetaInfo {
+        enum Kind : u8 { Type, Member, Annotation } kind = Type;
+        Type* type = nullptr;
+        Type* owner = nullptr;
+        u32 field = 0;
+        Expr* expr = nullptr;
+    };
+    Vec<MetaInfo> meta_infos_;
+    UnorderedMap<Type*, u64> meta_type_ids_;
+    UnorderedMap<Expr*, u64> meta_annotation_ids_;
+    u64 meta_type_info(Type* t) {
+        if (!t) return 0;
+        if (auto it = meta_type_ids_.find(t); it != meta_type_ids_.end()) return it->second;
+        u64 id = meta_infos_.size() + 1;
+        meta_infos_.push_back(MetaInfo{MetaInfo::Type, t, nullptr, 0, nullptr});
+        meta_type_ids_.emplace(t, id);
+        return id;
+    }
+    const MetaInfo* meta_info(u64 id) const {
+        return id && id <= meta_infos_.size() ? &meta_infos_[id - 1] : nullptr;
+    }
+    u64 meta_member_info(Type* owner, u32 field) {
+        for (usize i = 0; i < meta_infos_.size(); ++i)
+            if (meta_infos_[i].kind == MetaInfo::Member && meta_infos_[i].owner == owner && meta_infos_[i].field == field)
+                return i + 1;
+        u64 id = meta_infos_.size() + 1;
+        meta_infos_.push_back(MetaInfo{MetaInfo::Member, nullptr, owner, field, nullptr});
+        return id;
+    }
+    u64 meta_annotation_info(Expr* expr) {
+        if (!expr) return 0;
+        if (auto it = meta_annotation_ids_.find(expr); it != meta_annotation_ids_.end()) return it->second;
+        u64 id = meta_infos_.size() + 1;
+        meta_infos_.push_back(MetaInfo{MetaInfo::Annotation, expr ? expr->ty : nullptr, nullptr, 0, expr});
+        meta_annotation_ids_.emplace(expr, id);
+        return id;
+    }
+    Type* meta_reflected_type(u64 id) const {
+        const MetaInfo* m = meta_info(id);
+        if (!m) return nullptr;
+        if (m->kind == MetaInfo::Type) return m->type;
+        if (m->kind == MetaInfo::Member) {
+            const MetaInfo* mm = m;
+            if (!mm->owner || !mm->owner->is_struct() || !mm->owner->sd || mm->field >= mm->owner->sd->fields.size()) return nullptr;
+            return mm->owner->sd->fields[mm->field].ty;
+        }
+        return m->type;
+    }
+    Expr* reflect_type_expr(SrcLoc loc);
+    Expr* splice_expr(SrcLoc loc);
+    Expr* parse_annotation_expr(const LexResult::AnnotationRec& rec);
+    void attach_annotations(Field& field, usize from, usize to);
+    Type* splice_type(SrcLoc loc) {
+        Expr* x = splice_expr(loc);
+        i64 v = 0;
+        if (x->kind == ExprKind::Int) v = x->ival;
+        else if (!const_eval(x, &v)) fatal(x->loc, "reflection splice is not a constant expression");
+        Type* t = meta_reflected_type(u64(v));
+        if (!t) fatal(loc, "reflection splice does not name a type");
+        return t;
+    }
+    UnorderedMap<u64, Vec<u64>> meta_ranges_;
+    u64 meta_range_seq_ = 1;
+    bool meta_range_from(Expr* e, Vec<u64>& out);
+    Expr* meta_find_call(Expr* e, StringView needle) {
+        while (e) {
+            if (e->kind == ExprKind::Call && e->fn) {
+                StringView n = interner().name(e->fn->name);
+                if (n.contains(needle)) return e;
+            }
+            if (e->kind == ExprKind::Comma) {
+                if (Expr* r = meta_find_call(e->b, needle)) return r;
+                e = e->a;
+                continue;
+            }
+            if (e->kind == ExprKind::Cast || e->kind == ExprKind::Deref) {
+                e = e->a;
+                continue;
+            }
+            break;
+        }
+        return nullptr;
+    }
+    Stmt* template_for_stmt(SrcLoc loc);
     struct FnStatic {
         Func* fn;
         u32 name;
@@ -1984,6 +2068,7 @@ class Parser {
     void shift_token_tables(usize after, isize by) {
         for (LexResult::AttrRec& r : lx_.attrs) r.at = u32(r.at + (r.at > after ? by : 0));
         for (LexResult::HostAttr& h : lx_.host_attrs) h.at = u32(h.at + (h.at > after ? by : 0));
+        for (LexResult::AnnotationRec& a : lx_.annotations) a.at = u32(a.at + (a.at > after ? by : 0));
         if (prog_end_ > after) prog_end_ = usize(isize(prog_end_) + by);
     }
     [[gnu::always_inline]] void note_template_at(Type* cls = nullptr) {
@@ -5501,6 +5586,7 @@ class Parser {
     UnorderedMap<TemplateDef*, bool> trailing_param_use_;
     bool trivially_destructible(Type* t);
     bool const_eval(Expr* e, i64* out, bool fp = false);
+    bool const_eval_string(Expr* e, String& out);
     bool const_eval_float(Expr* e, f64* out) {
         i64 v;
         return const_eval(e, &v, true) && (std::memcpy(out, &v, 8), true);

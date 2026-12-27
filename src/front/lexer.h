@@ -220,6 +220,12 @@ struct LexResult {
         u64 isa = 0;
     };
     Vec<AttrRec> attrs;
+    struct AnnotationRec {
+        u32 at = 0;
+        SrcLoc loc;
+        Vec<Token> toks;
+    };
+    Vec<AnnotationRec> annotations;
     Vec<String> attr_texts;
     Vec<Pair<u32, String>> pragma_targets;
     struct HostAttr {

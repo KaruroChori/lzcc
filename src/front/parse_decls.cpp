@@ -179,6 +179,7 @@ bool Parser::is_type_start(usize k) const {
                         return true;
                 return names_type(lookup_in(u32(q), peek(qe).sym));
             }
+        case Tok::LBrack: return cxx() && peek(k + 1).kind == Tok::Colon;
         case Tok::Ident: {
             const Entry* e;
             usize rlen;
@@ -2429,6 +2430,7 @@ bool Parser::knr_definition(usize open) {
 }
 
 Type* Parser::type_name() {
+    if (is(Tok::LBrack) && peek(1).kind == Tok::Colon) return splice_type(peek().loc());
     if (Type* t = lone_type_id()) return t;
     named_type_id_ = 0;
     DeclSpec ds = decl_spec();

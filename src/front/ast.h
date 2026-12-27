@@ -125,6 +125,7 @@ struct Field {
     Expr* init = nullptr;
     struct StructDef* anon_of = nullptr;
     Type* top_anon = nullptr;
+    Vec<Expr*> annotations;
 
     Field() = default;
     Field(u32 n, Type* t, u32 off, Expr* in = nullptr) : name(n), offset(off), ty(t), init(in) {}

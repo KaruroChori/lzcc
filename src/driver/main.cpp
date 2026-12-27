@@ -910,7 +910,7 @@ constexpr AcceptedOption accepted_f_options[] = {
     {"-f[no-]trapping-math"}, {"-fexcess-precision=*"},
     {"-f[no-]asynchronous-unwind-tables"}, {"-f[no-]unwind-tables"},
     {"-f[no-]threadsafe-statics"}, {"-fconcepts"}, {"-fcoroutines"}, {"-fno-short-enums"}, {"-fhosted"},
-    {"-f[no-]freestanding"},
+    {"-f[no-]freestanding"}, {"-freflection"},
     {"-fcontracts-client-check=none"}, {"-fcontracts-definition-check=on"}, {"-f[no-]contract-checks-outlined"},
     {"-f[no-]contract-disable-optimized-checks"}, {"-f[no-]contracts-conservative-ipa"},
     {"-fstrong-eval-order"}, {"-fstrong-eval-order=all"}, {"-fsigned-bitfields"}, {"-fuse-cxa-atexit"},
@@ -1896,6 +1896,9 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
         if (h == "ftl/sha256.h")
             for (StringView d : {"array", "string", "string_view"})
                 if (seen.insert(d).second) sel.headers.push_back(d);
+        if (h == "meta")
+            for (StringView d : {"vector", "string", "string_view", "tuple", "variant", "functional", "span", "ranges"})
+                if (seen.insert(d).second) sel.headers.push_back(d);
     }
     bool dunder_import = false;
     bool look = cxx || !Ftl::Plugin::all().empty();
@@ -2014,9 +2017,11 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
 }
 
 void lex_prelude(const PreludeSelection& sel, bool cxx, Ftl::LexResult& lx) {
-    for (auto [names, text] : Ftl::prelude_sections())
+    for (auto [names, text] : Ftl::prelude_sections()) {
+        if (sel.all && sel.headers.empty() && names.find("meta") != StringView::npos) continue;
         if ((cxx || names.starts_with("-c")) && Ftl::prelude_section_wanted(names, sel.headers, cxx && sel.all))
             Ftl::lex(text, lx);
+    }
 }
 
 Pair<const void*, usize> library_image() {

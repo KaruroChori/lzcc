@@ -1483,6 +1483,7 @@ Expr* Parser::reflect_type_expr(SrcLoc loc) {
 }
 
 Expr* Parser::splice_expr(SrcLoc loc) {
+    if (!reflection_enabled()) fatal(loc, "reflection splices are only available in C++26 with '-freflection'");
     expect(Tok::LBrack);
     expect(Tok::Colon);
     Expr* e = expression();
@@ -1556,7 +1557,10 @@ Expr* Parser::unary_full() {
     bool ts1 = false;
     switch (peek().kind) {
         case Tok::Caret:
-            if (peek(1).kind == Tok::Caret) return reflect_type_expr(loc);
+            if (peek(1).kind == Tok::Caret) {
+                if (!reflection_enabled()) fatal(loc, "reflection is only available in C++26 with '-freflection'");
+                return reflect_type_expr(loc);
+            }
             break;
         case Tok::Minus:
         case Tok::Bang:

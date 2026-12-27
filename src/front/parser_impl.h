@@ -691,6 +691,7 @@ class Parser {
         }
         return m->type;
     }
+    bool reflection_enabled() const { return cxx() && lex_options.cxx26 && lex_options.reflection; }
     Expr* reflect_type_expr(SrcLoc loc);
     Expr* splice_expr(SrcLoc loc);
     Expr* parse_annotation_expr(const LexResult::AnnotationRec& rec);

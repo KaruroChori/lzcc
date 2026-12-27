@@ -331,6 +331,7 @@ struct Options {
     bool cxx26 = false;
     bool exceptions = true;
     bool rtti = true;
+    bool reflection = false;
     Ftl::FixMode fix = Ftl::FixMode::Off;
     enum class Tri : i8 { Default, Off, On };
     Tri contracts_on = Tri::Default;
@@ -910,7 +911,7 @@ constexpr AcceptedOption accepted_f_options[] = {
     {"-f[no-]trapping-math"}, {"-fexcess-precision=*"},
     {"-f[no-]asynchronous-unwind-tables"}, {"-f[no-]unwind-tables"},
     {"-f[no-]threadsafe-statics"}, {"-fconcepts"}, {"-fcoroutines"}, {"-fno-short-enums"}, {"-fhosted"},
-    {"-f[no-]freestanding"}, {"-freflection"},
+    {"-f[no-]freestanding"},
     {"-fcontracts-client-check=none"}, {"-fcontracts-definition-check=on"}, {"-f[no-]contract-checks-outlined"},
     {"-f[no-]contract-disable-optimized-checks"}, {"-f[no-]contracts-conservative-ipa"},
     {"-fstrong-eval-order"}, {"-fstrong-eval-order=all"}, {"-fsigned-bitfields"}, {"-fuse-cxa-atexit"},
@@ -1209,6 +1210,8 @@ Options parse_args(int argc, char** argv) {
             if (a.size() > n && a[n] != '=') option_error("unrecognized command-line option '%s'", a.c_str());
             o.profile = a.size() > n ? a.substr(n + 1) : String();
         } else if (a.starts_with("-f")) {
+            if (a == "-freflection") { o.reflection = true; continue; }
+            if (a == "-fno-reflection") { o.reflection = false; continue; }
             if (a == "-fno-omit-frame-pointer" || a == "-fomit-frame-pointer") o.link.frame_pointer = a[2] == 'n';
             const AcceptedOption* e = accepted_f_option(a);
             if (StringView p = StringView(a).substr(a.starts_with("-fno-") ? 5 : 2);
@@ -1506,6 +1509,8 @@ Options parse_args(int argc, char** argv) {
         Ftl::diag_set_cxx_std(cxx_year), o.cxx26 = cxx_year >= 2026;
     }
     if (o.contracts_on == Options::Tri::Off || (o.contracts_on == Options::Tri::Default && !o.cxx26)) o.contracts = 0;
+    if (o.reflection && !o.cxx26) option_error("'-freflection' only supported with '-std=c++26' or '-std=gnu++26'");
+    if (o.reflection && o.cxx26) o.predefs.insert(0, "#define __cpp_impl_reflection 202603L\n");
     for (usize k = 0; k < o.inputs.size(); ++k)
         if (const char* in = o.inputs[k]; in[0] == '-' && !in[1] && o.input_langs[k] == Options::Lang::ByExtension) {
             if (!o.preprocess) usage("-x c or -x c++ is required when the input is standard input ('-')", nullptr);
@@ -1886,6 +1891,7 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
         if (b == StringView::npos) break;
         StringView h = src.substr(a + 1, b - a - 1);
         if (h == "bits/stdc++.h") sel.all = true;
+        if (h == "meta" && !(Ftl::lex_options.cxx26 && Ftl::lex_options.reflection)) continue;
         if (seen.insert(h).second) sel.headers.push_back(h);
         bool tg = h == "tgmath.h" || h == "ctgmath";
         if ((tg || h == "complex.h" || h == "ccomplex") && seen.insert("complex").second) sel.headers.push_back("complex");
@@ -2018,7 +2024,10 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
 
 void lex_prelude(const PreludeSelection& sel, bool cxx, Ftl::LexResult& lx) {
     for (auto [names, text] : Ftl::prelude_sections()) {
-        if (sel.all && sel.headers.empty() && names.find("meta") != StringView::npos) continue;
+        if (names.find("meta") != StringView::npos) {
+            if (!(Ftl::lex_options.cxx26 && Ftl::lex_options.reflection)) continue;
+            if (sel.all && sel.headers.empty()) continue;
+        }
         if ((cxx || names.starts_with("-c")) && Ftl::prelude_section_wanted(names, sel.headers, cxx && sel.all))
             Ftl::lex(text, lx);
     }
@@ -2056,6 +2065,7 @@ struct Unit {
     bool cxx26 = false;
     bool exceptions = true;
     bool rtti = true;
+    bool reflection = false;
     bool no_warnings = false;
     LinkFlags link;
     bool summarized = false;
@@ -2272,7 +2282,7 @@ Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* d
     u.c_stdc_version = opt.c_stdc_version, u.c_before_c23 = opt.c_before_c23, u.gnu89_inline = opt.gnu89_inline;
     u.x87_long_double = i8(opt.x87_long_double), u.zmm = opt.zmm, u.macro_prefix_map = opt.macro_prefix_map;
     u.strict_std = opt.strict_std;
-    u.cxx26 = opt.cxx26, u.contracts = u.cxx ? opt.contracts : 0;
+    u.cxx26 = opt.cxx26, u.reflection = opt.reflection, u.contracts = u.cxx ? opt.contracts : 0;
     u.exceptions = opt.exceptions, u.rtti = opt.rtti;
     u.opt_level = opt.opt_level;
     u.isa = opt.isa;
@@ -2297,6 +2307,7 @@ String serialize_unit(const Unit& u) {
     put_field(out, "strict", u.strict_std ? "1" : "0");
     if (u.no_warnings) put_field(out, "nowarn", "1");
     if (u.cxx26) put_field(out, "cxx26", "1");
+    if (u.reflection) put_field(out, "reflection", "1");
     if (u.contracts) put_field(out, "contracts", std::to_string(u.contracts));
     if (!u.exceptions) put_field(out, "noexc", "1");
     if (!u.rtti) put_field(out, "nortti", "1");
@@ -2339,6 +2350,7 @@ bool deserialize_unit(StringView in, Unit& u) {
         else if (key == "strict") u.strict_std = v == "1";
         else if (key == "nowarn") u.no_warnings = v == "1";
         else if (key == "cxx26") u.cxx26 = v == "1";
+        else if (key == "reflection") u.reflection = v == "1";
         else if (key == "contracts") u.contracts = u8(std::atoi(v.c_str()));
         else if (key == "noexc") u.exceptions = v != "1";
         else if (key == "nortti") u.rtti = v != "1";
@@ -3124,12 +3136,14 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             opt.isa |= pragma_program_isa(u.src, u.isa);
             if (u.strict_std) Ftl::lex_options.strict_std = true, opt.strict_std = true;
             any_cxx26 |= u.cxx26;
+            if (u.reflection) Ftl::lex_options.reflection = true;
             Ftl::lex_options.contracts = max(Ftl::lex_options.contracts, u.contracts);
             for (const LinkFlagField& f : link_flag_fields)
                 if (u.link.*f.flag != LinkFlags{}.*f.flag) opt.link.*f.flag = u.link.*f.flag;
         }
         code_flags(opt);
         Ftl::lex_options.cxx26 = any_cxx26;
+        Ftl::lex_options.reflection = opt.reflection;
         opt.input = (u0.shown.empty() ? u0.path : u0.shown).c_str();
         every_header = !pull_units(*units, plan, main_lines);
         bool may = any_of(plan.units, [](const auto& u) { return u.intrinsics; });
@@ -3164,12 +3178,14 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         parse_setup.foreign_lines = &foreign_main_lines;
     } else if (opt.runtime_object) {
         opt.input = "<ftlc runtime>";
-        Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
+        Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.reflection = false;
+        Ftl::lex_options.contracts = opt.contracts;
         code_flags(opt);
         cxx = true;
     } else {
         src = units ? (*units)[0].src : read_source(opt.input);
-        Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
+        Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.reflection = opt.reflection;
+        Ftl::lex_options.contracts = opt.contracts;
         if (warn_requested(Warn::Include)) main_text = src, hygiene = true;
         code_flags(opt);
         cxx = input_lang(opt, opt.input) == Options::Lang::Cxx;

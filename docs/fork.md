@@ -223,7 +223,7 @@ The default plugin build also includes an OpenMP stub (`plugins/omp/omp.cpp`): `
 
 ## C++26 reflection (experimental)
 
-The fork implements a practical subset of C++26 reflection for `-std=c++26 -freflection`:
+The fork implements a practical subset of C++26 reflection for `-std=c++26 -freflection`. Both the C++26 language mode and the flag are required; reflection syntax and `-freflection` are rejected otherwise.
 
 - `<meta>` and `std::meta::info`, plus `access_context::unchecked()` and `current()`;
 - type reflection `^^T`, type and member splices `[: expr :]`, and `template for (constexpr auto mem : members)`;

@@ -343,6 +343,7 @@ struct LexOptions {
     bool cxx26 = false;
     bool exceptions = true;
     bool rtti = true;
+    bool reflection = false;
     bool hardened = false;
     bool spellings = false;
     bool plugin_trace = false;

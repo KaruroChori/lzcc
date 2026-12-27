@@ -3549,6 +3549,7 @@ bool Parser::meta_range_from(Expr* e, Vec<u64>& out) {
 
 
 Stmt* Parser::template_for_stmt(SrcLoc loc) {
+    if (!reflection_enabled()) fatal(loc, "template for is only available in C++26 with '-freflection'");
     next();
     next();
     expect(Tok::LParen);

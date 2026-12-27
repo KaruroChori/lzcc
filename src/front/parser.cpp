@@ -1359,12 +1359,8 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     } else {
                         fattrs |= fn_attr_bit(a);
                         if (is_noreturn_attr(a)) fattrs |= FnAttr::NoReturn;
-                        if (target_has_host_names || native_object) {
-                            usize ns = t[k - 1].kind == Tok::ColonColon ? k - 2 : t[i + 4].kind == Tok::Colon ? i + 3 : 0;
-                            StringView n = ns && t[ns].kind == Tok::Ident ? interner().name(t[ns].sym) : "";
-                            if ((n == "clang" || n == "gnu" || n == "__gnu__") && !(w > from && t[w - 1].kind == Tok::RParen))
-                                host_name_attr(lx, k, a, host);
-                        }
+                        if (target_has_host_names || native_object)
+                            if (!(w > from && t[w - 1].kind == Tok::RParen)) host_name_attr(lx, k, a, host);
                     }
                 }
                 if (!cleanup_fn.empty()) place_cleanup(cleanup_at, cleanup_fn, j + 2);

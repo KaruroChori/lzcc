@@ -440,6 +440,7 @@ struct GlobalUses {
 
 struct Function {
     String name;
+    String link_name;
     GlobalUses global_uses;
     Vec<Function*> lowered_callees;
     ThinVec<Inst*> calls;

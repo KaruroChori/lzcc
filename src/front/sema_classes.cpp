@@ -9284,6 +9284,11 @@ void Parser::wrap_main_for_statics() {
         sf->name = interner().intern("__ftl_module_fini");
         use(sf);
         if (!contains(prog_.roots, sf)) prog_.roots.push_back(sf);
+        if (Func* ax = runtime_func("atexit")) {
+            Override in_init(fn_, global_init_func());
+            global_init_->body->list().push_back(
+                expr_stmt(call(ax, {func_address(sf, loc)}, loc), loc));
+        }
         return;
     }
     fn_ = w;

@@ -2830,6 +2830,13 @@ class Parser : TokenCursor, ParseState, SoftState {
     void to_static(Var* v, Func* f, const String& prefix);
     Expr* static_ref_temps(usize rb, usize tm, Func* f, SrcLoc loc);
     void wrap_main_for_statics();
+    String cxx_link_symbol(const Func* f);
+    void assign_cxx_link_symbols();
+    bool native_cxx_linkage(const Func* f) const {
+        return Ftl::native_object && prog_.cxx && f && !f->runtime && !f->extern_c && !f->c_linkage
+            && f != prog_.main && !prog_.host_names.contains(f)
+            && !(interner().name(f->name) == "main" && !f->cls);
+    }
     static bool is_ctad_placeholder(Type* t) { return t->kind == TypeKind::Dep && t->count == Type::ctad_count; }
     Type* dep_type() {
         Type* t = arena().make<Type>();
@@ -4538,8 +4545,9 @@ class Parser : TokenCursor, ParseState, SoftState {
             && (!f->c_runtime || !runtime_c_abi_symbol(interner().name(f->name))))
             return false;
         if (!prog_.cxx) return true;
-        return f == prog_.main || f->extern_c || f->c_linkage || !f->body || prog_.host_names.contains(f)
-            || (f->runtime && f->c_runtime && runtime_c_abi_symbol(interner().name(f->name)));
+        return f == prog_.main || f->extern_c || f->c_linkage || prog_.host_names.contains(f)
+            || (f->runtime && f->c_runtime && runtime_c_abi_symbol(interner().name(f->name)))
+            || (!f->body && !native_cxx_linkage(f));
     }
     bool c_varargs_fn(const Func* f) const { return c_abi_fn(f) && f->ty && f->ty->variadic; }
     bool packs_varargs(const Func* f) const {

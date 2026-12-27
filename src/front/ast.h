@@ -428,6 +428,7 @@ void gxx_anon(String& s, const char* as = "{anonymous}");
 
 struct Var {
     u32 name;
+    String link_name;
     i32 id = -1;
     u32 dflt_pos = 0;
     u32 ce_slot = ~0u;
@@ -668,6 +669,7 @@ struct LazyBody;
 using ParamCv = SmallVec<u8, 8>;
 struct Func {
     u32 name;
+    String link_name;
     u32 ns = 0;
     u32 method = 0;
     i32 id = -1;

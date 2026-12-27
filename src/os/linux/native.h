@@ -52,12 +52,24 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
         }
     } else {
         for (const Function* fn : m.funcs) {
-            if (!(Ftl::freestanding || Ftl::module_object) || fn->text_pos < 0 || fn->is_runtime
-                || (fn->attrs & FnAttr::Internal) || fn->in_class || fn->fnptr_thunk || fn->dispatch_arg >= 0
-                || fn->name.starts_with("__ftl_") || fn->name.find_first_of(".<> ") != String::npos)
+            if (!(Ftl::freestanding || Ftl::module_object || Ftl::external_runtime) || fn->text_pos < 0
+                || fn->is_runtime || (fn->attrs & FnAttr::Internal) || fn->fnptr_thunk || fn->dispatch_arg >= 0)
                 continue;
-            if (!symbol_names.insert(fn->name).second) continue;
-            symbols.push_back({name(fn->name), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, u64(fn->text_pos), 0});
+            if (fn == m.main && !Ftl::module_object && !Ftl::freestanding) continue;
+            String sym;
+            if (!fn->link_name.empty())
+                sym = fn->link_name;
+            else {
+                if (fn->in_class || fn->name.starts_with("__ftl_")
+                    || fn->name.find_first_of(".<> ") != String::npos)
+                    continue;
+                sym = fn->name;
+            }
+            if (!symbol_names.insert(sym).second) continue;
+            bool weak = !fn->link_name.empty()
+                && (fn->tmpl_inst || fn->in_class || fn->declared_inline || fn->weak_inline);
+            symbols.push_back({name(sym), ELF64_ST_INFO(weak ? STB_WEAK : STB_GLOBAL, STT_FUNC), 0, Text,
+                               u64(fn->text_pos), 0});
         }
     }
 

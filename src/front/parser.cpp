@@ -308,7 +308,90 @@ Program Parser::run() {
             if (f->body || (c_name && !f->runtime && !f->ty->variadic && !(f->attrs & FnAttr::Weak))) prog_.roots.push_back(f);
         }
     }
+    assign_cxx_link_symbols();
     return std::move(prog_);
+}
+
+static String cxx_symbol_escape(StringView s) {
+    static constexpr char hex[] = "0123456789ABCDEF";
+    String r;
+    for (unsigned char c : s) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) r += char(c);
+        else {
+            r += '_';
+            r += hex[c >> 4];
+            r += hex[c & 15];
+        }
+    }
+    return r;
+}
+
+static String cxx_symbol_hex(StringView s) {
+    static constexpr char hex[] = "0123456789ABCDEF";
+    String r;
+    r.reserve(s.size() * 2);
+    for (unsigned char c : s) {
+        r += hex[c >> 4];
+        r += hex[c & 15];
+    }
+    return r;
+}
+
+String Parser::cxx_link_symbol(const Func* f) {
+    String key;
+    if (f->const_method) key += 'K';
+    if (f->vol_method) key += 'V';
+    if (f->ref_qual == 1) key += "RL";
+    else if (f->ref_qual == 2) key += "RR";
+    key += f->is_static ? 'S' : 'M';
+    key += f->is_ctor ? 'C' : f->method == S_dtor ? 'D' : 'F';
+    if (f->ty->variadic) key += 'v';
+    key += '(';
+    for (usize i = f->hidden; i < f->ty->params.size(); ++i) {
+        if (i > f->hidden) key += ',';
+        type_key_to(f->ty->params[i], key);
+    }
+    key += ")->";
+    type_key_to(f->ty->base, key);
+    return String("__ftlc_cpp_") + cxx_symbol_escape(interner().name(f->name)) + "__s" + cxx_symbol_hex(key);
+}
+
+void Parser::assign_cxx_link_symbols() {
+    if (!prog_.cxx) return;
+    for (Func* f : prog_.funcs) {
+        if (!f || !f->ty || f->ty->kind != TypeKind::Func) continue;
+        if (f->runtime || f->extern_c || f->c_linkage) continue;
+        StringView n = interner().name(f->name);
+        if (n.empty() || n == "main" || n.starts_with("__ftl_") || n.starts_with("__ftl.")) continue;
+        if (n.find('.') != StringView::npos || n.find('@') != StringView::npos
+            || n.find("(anonymous") != StringView::npos || n.find("(tu") != StringView::npos)
+            continue;
+        if (f->fp_thunk || f->dispatcher) continue;
+        if (f == prog_.main || prog_.host_names.contains(f)) continue;
+        if (f->cls && f->cls->is_struct() && f->cls->sd) {
+            const StructDef* sd = f->cls->sd;
+            StringView sn = interner().name(sd->name);
+            if (sd->is_closure || sd->local_id || sd->local_fn || sn.starts_with("__lambda")) continue;
+        }
+        if (f->friend_of && f->friend_of->is_struct() && f->friend_of->sd && f->friend_of->sd->is_closure) continue;
+        f->link_name = cxx_link_symbol(f);
+    }
+    UnorderedMap<Var*, u32> var_ns;
+    for (const auto& st : table_)
+        for (const Entry& e : st)
+            if (e.kind == EntryKind::Var && e.depth == 0 && e.ns && e.p)
+                var_ns.try_emplace(static_cast<Var*>(e.p), e.ns);
+    for (auto& [v, ns] : var_ns) {
+        if (!v || !v->global || v->runtime || v->internal) continue;
+        StringView n = interner().name(v->name);
+        if (n.empty() || n.starts_with("__ftl_") || n.starts_with("__ftl.") || n.find('.') != StringView::npos
+            || n.find('@') != StringView::npos)
+            continue;
+        String q;
+        ns_prefix_to(ns, q);
+        q += n;
+        v->link_name = String("__ftlc_cppg_") + cxx_symbol_escape(q);
+    }
 }
 
 bool Parser::asm_impossible_now(Expr* e) const {

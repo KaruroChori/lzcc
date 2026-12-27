@@ -3809,7 +3809,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             if (f->body && !f->dispatcher && !f->implicit && !contains(prog.roots, f))
                 prog.roots.push_back(f);
     }
-    if (opt.module_object) {
+    if (opt.module_object || (opt.external_runtime && !opt.runtime_object)) {
         for (Func* f : prog.funcs)
             if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit
                 && !contains(prog.roots, f))
@@ -3979,11 +3979,17 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                                            || (t->kind == TypeKind::Ref && t->copy_in && t->base && t->base->is_struct())
                                            || (t->is_ptr() && t->base && t->base->kind == TypeKind::Func)));
                 };
-                if ((cxx && !f->extern_c && f->c_linkage != 1) || (f->ty->variadic && !Ftl::c_abi) ||
-                    (f->ty->base->kind != TypeKind::Void && !scalar(f->ty->base))
-                    || !std::ranges::all_of(f->ty->params, scalar))
-                    error(f->loc, "native import '{}' needs a C signature using scalars, data pointers or C structs", u.irf->name);
-                mod.host_imports[u.irf].second = interner().name(f->name);
+                bool ftlc_cxx_import = cxx && !f->runtime && !f->extern_c && !f->c_linkage
+                    && !f->link_name.empty() && f != prog.main && !prog.host_names.contains(f);
+                if (!ftlc_cxx_import) {
+                    if ((cxx && !f->extern_c && f->c_linkage != 1) || (f->ty->variadic && !Ftl::c_abi) ||
+                        (f->ty->base->kind != TypeKind::Void && !scalar(f->ty->base))
+                        || !std::ranges::all_of(f->ty->params, scalar))
+                        error(f->loc, "native import '{}' needs a C signature using scalars, data pointers or C structs", u.irf->name);
+                    mod.host_imports[u.irf].second = interner().name(f->name);
+                } else {
+                    mod.host_imports[u.irf].second = f->link_name;
+                }
             }
             if (diag_errors()) diag_finish();
         } else if (!undefined_uses.empty() && !opt.assembly) {

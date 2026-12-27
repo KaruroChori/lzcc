@@ -2470,7 +2470,6 @@ void Parser::finish_host_fp_calls() {
         Override in_owner(fn_, owner);
         auto& args = e->args();
         const auto& ps = e->fn->ty->params;
-        Vec<Expr*> writebacks;
         for (usize i = 0; i < args.size() && i < ps.size(); ++i) {
             if (!ps[i] || !args[i]) continue;
             if (fp_type_contains(ps[i])) {
@@ -2485,42 +2484,30 @@ void Parser::finish_host_fp_calls() {
                 fatal(args[i]->loc, "a pointer to '{}' containing function pointers cannot cross the C ABI",
                       Types::display(base));
             Var* ptrtmp = new_temp(ps[i], e->loc);
-            Var* shadow = new_temp(base, e->loc);
-            Vec<Expr*> chain;
-            chain.push_back(assign(var_ref(shadow, e->loc), deref(cast(var_ref(ptrtmp, e->loc), ptr(base)), e->loc)));
-            fp_collect_rewrites(chain, var_ref(shadow, e->loc), base, e->loc);
-            Expr* pre = chain[0];
-            for (usize j = 1; j < chain.size(); ++j) pre = comma(pre, chain[j]);
             Expr* has = condition(var_ref(ptrtmp, e->loc));
-            Expr* init = select(void_type, has, cast(pre, void_type),
-                                cast(int_lit(0, long_type, e->loc), void_type), e->loc);
-            Expr* arg = select(ps[i], has, cast(addr_of(var_ref(shadow, e->loc)), ps[i], true),
-                               cast(int_lit(0, long_type, e->loc), ps[i], true), e->loc);
-            args[i] = comma(comma(assign(var_ref(ptrtmp, e->loc), args[i]), init), arg);
+            Expr* null_arg = cast(int_lit(0, long_type, e->loc), ps[i], true);
+            Expr* null_void = cast(int_lit(0, long_type, e->loc), void_type);
             if (!fp_ptr_const(ps[i])) {
-                Expr* wb = assign(
-                    deref(cast(var_ref(ptrtmp, e->loc), ptr(base), true), e->loc),
-                    var_ref(shadow, e->loc)
-                );
-                writebacks.push_back(select(void_type, condition(var_ref(ptrtmp, e->loc)), cast(wb, void_type),
-                                            cast(int_lit(0, long_type, e->loc), void_type), e->loc));
-            }
-        }
-        if (!writebacks.empty()) {
-            Expr* inner = arena().make<Expr>();
-            *inner = *e;
-            Expr* post = writebacks[0];
-            for (usize j = 1; j < writebacks.size(); ++j) post = comma(post, writebacks[j]);
-            Expr* wrap = nullptr;
-            if (e->ty->kind == TypeKind::Void) {
-                wrap = comma(inner, post);
+                Expr* lval = deref(cast(var_ref(ptrtmp, e->loc), ptr(base), true), e->loc);
+                Vec<Expr*> rewrites;
+                fp_collect_rewrites(rewrites, lval, base, e->loc);
+                Expr* pre = nullptr;
+                for (Expr* rw : rewrites) pre = pre ? comma(pre, rw) : rw;
+                Expr* init = pre ? select(void_type, has, cast(pre, void_type), null_void, e->loc) : nullptr;
+                Expr* seq = assign(var_ref(ptrtmp, e->loc), args[i]);
+                if (init) seq = comma(seq, init);
+                args[i] = comma(seq, var_ref(ptrtmp, e->loc));
             } else {
-                Var* rv = new_temp(e->ty, e->loc);
-                Expr* keep = e->ty->is_struct() ? copy_into(var_ref(rv, e->loc), inner, e->loc, true, InitKind::Copy)
-                                                : assign(var_ref(rv, e->loc), inner);
-                wrap = comma(comma(keep, post), var_ref(rv, e->loc));
+                Var* shadow = new_temp(base, e->loc);
+                Vec<Expr*> chain;
+                chain.push_back(assign(var_ref(shadow, e->loc), deref(cast(var_ref(ptrtmp, e->loc), ptr(base)), e->loc)));
+                fp_collect_rewrites(chain, var_ref(shadow, e->loc), base, e->loc);
+                Expr* pre = chain[0];
+                for (usize j = 1; j < chain.size(); ++j) pre = comma(pre, chain[j]);
+                Expr* init = select(void_type, has, cast(pre, void_type), null_void, e->loc);
+                Expr* arg = select(ps[i], has, cast(addr_of(var_ref(shadow, e->loc)), ps[i], true), null_arg, e->loc);
+                args[i] = comma(comma(assign(var_ref(ptrtmp, e->loc), args[i]), init), arg);
             }
-            *e = *wrap;
         }
     }
 }
@@ -2555,7 +2542,7 @@ void Parser::finish_host_fp_exports() {
         Override in_w(fn_, w);
         Stmt* body = mk_stmt(StmtKind::Block, f->loc);
         Vec<Expr*> args;
-        Vec<Pair<Var*, Var*>> shadows;
+        Vec<Pair<Var*, Type*>> rewrite_ptrs;
         for (usize i = 0; i < w->params.size(); ++i) {
             Var* p = w->params[i];
             Type* pt = p->ty;
@@ -2566,30 +2553,23 @@ void Parser::finish_host_fp_exports() {
                     if (!fp_type_convertible(base))
                         fatal(f->loc, "a pointer to '{}' containing function pointers cannot cross the C ABI",
                               Types::display(base));
-                    Var* shadow = new_temp(base, f->loc);
-                    body->list().push_back(expr_stmt(
-                        assign(var_ref(shadow, f->loc), deref(cast(var_ref(p, f->loc), ptr(base), true), f->loc)),
-                        f->loc
-                    ));
-                    shadows.push_back({p, shadow});
-                    args.push_back(cast(addr_of(var_ref(shadow, f->loc)), pt, true));
-                    continue;
+                    rewrite_ptrs.push_back({p, base});
                 }
             args.push_back(var_ref(p, f->loc));
         }
         Expr* c = call_func(f, std::move(args), f->loc);
-        bool writeback = !shadows.empty();
+        bool writeback = !rewrite_ptrs.empty();
         auto append_writebacks = [&] {
-            for (auto [p, shadow] : shadows) {
+            for (auto [p, base] : rewrite_ptrs) {
                 Vec<Expr*> chain;
-                chain.push_back(var_ref(shadow, f->loc));
-                fp_collect_rewrites(chain, var_ref(shadow, f->loc), shadow->ty, f->loc);
-                for (usize j = 1; j < chain.size(); ++j) body->list().push_back(expr_stmt(chain[j], f->loc));
-                Type* base = Types::unqual(shadow->ty);
-                body->list().push_back(expr_stmt(
-                    assign(deref(cast(var_ref(p, f->loc), ptr(base), true), f->loc), var_ref(shadow, f->loc)),
-                    f->loc
-                ));
+                Expr* lval = deref(cast(var_ref(p, f->loc), ptr(base), true), f->loc);
+                fp_collect_rewrites(chain, lval, base, f->loc);
+                if (chain.empty()) continue;
+                Expr* seq = chain[0];
+                for (usize j = 1; j < chain.size(); ++j) seq = comma(seq, chain[j]);
+                Expr* guarded = select(void_type, condition(var_ref(p, f->loc)), cast(seq, void_type),
+                                       cast(int_lit(0, long_type, f->loc), void_type), f->loc);
+                body->list().push_back(expr_stmt(guarded, f->loc));
             }
         };
         if (vt->base->is_aggregate() && w->hidden) {

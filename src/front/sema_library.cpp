@@ -4160,7 +4160,8 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         thr_used_seen_ = true;
         return int_lit(1, int_type, loc);
     }
-    if (nullary("__builtin_ftl_exceptions")) return int_lit(exc_active_ ? 1 : 0, int_type, loc);
+    if (nullary("__builtin_ftl_exceptions"))
+        return int_lit(lex_options.exceptions && exc_active_ ? 1 : 0, int_type, loc);
     if (nullary("__builtin_ftl_exc_park")) {
         if (!exc_active_) return int_lit(0, int_type, loc);
         Expr* p = assign(var_ref(exc_parked_, loc), bin(ExprKind::Add, int_type, var_ref(exc_parked_, loc), var_ref(exc_active_, loc)));

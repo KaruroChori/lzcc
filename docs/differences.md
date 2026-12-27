@@ -16,7 +16,6 @@ does not support gives one error (the few noted below throw at run time instead)
 - All source files of one command are compiled together; each header is read once.
 - A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty; `__has_include` gives 0.
 - `-f` options are a fixed list: an unknown one is an error. `-ffast-math` has no effect.
-- `-fno-exceptions` and `-fno-rtti` have no effect.
 - Any `-mavx512*` flag enables AVX-512 F, BW, DQ and VL together.
 - On Linux and Windows executables load at a fixed address (no PIE); on Linux the stack and the heap are still
   randomized. `-D_FORTIFY_SOURCE` and `-D_GLIBCXX_ASSERTIONS` have no effect. `-fhardened` turns on heap checks,
@@ -28,7 +27,8 @@ does not support gives one error (the few noted below throw at run time instead)
 
 - C is C23 with GNU extensions (`gnu23`) by default. C++ is C++23 (`__cplusplus` is `202302`); `-std=c++26`
   (`202400`) adds contracts (experimental).
-- Every `-std=c++` value below `c++26` compiles C++23: no `std::auto_ptr`, `register` or `throw(...)`.
+- Standards below C23 and C++23 are not supported and warn; every `-std=c++` value below `c++26` compiles
+  C++23: no `std::auto_ptr`, `register` or `throw(...)`.
 - C89 forms (implicit `int`, undeclared functions) are errors with every `-std`; GCC 14 accepts them with
   `-std=gnu89`.
 - Modules: only `import std;` and `import std.compat;`.

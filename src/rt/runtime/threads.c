@@ -201,7 +201,6 @@ struct __ftl_thread* __ftl_detached;
 int __ftl_detached_lock;
 struct __ftl_thread* __ftl_thread_create(void* (*fn)(void*), void* arg, long stack, unsigned long* out);
 void* __ftl_thread_join(struct __ftl_thread* t);
-int __ftl_libc_pthread_detach(unsigned long thread);
 void __ftl_thread_detach(struct __ftl_thread* t) {
   if (t == &__ftl_main_thread) return;
   __ftl_spin_lock(&__ftl_detached_lock);
@@ -209,7 +208,6 @@ void __ftl_thread_detach(struct __ftl_thread* t) {
     __ftl_spin_unlock(&__ftl_detached_lock);
     return;
   }
-  if (__builtin_ftl_native_object()) __ftl_libc_pthread_detach(t->native_thread);
   t->detached = 1;
   t->next_dead = __ftl_detached;
   __ftl_detached = t;

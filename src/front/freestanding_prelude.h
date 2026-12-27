@@ -1,10 +1,12 @@
 // MIT License, see LICENSE
-// Copyright (c) 2026 Rysana, Inc.
+// Copyright (c) 2026 karurochari
+// Copyright (c) 2026 lazyeggplant
 
 #pragma once
 inline constexpr char freestanding_prelude[] = R"FTL(
 // MIT License, see LICENSE
-// Copyright (c) 2026 Rysana, Inc.
+// Copyright (c) 2026 karurochari
+// Copyright (c) 2026 lazyeggplant
 //
 // Minimal C/C++ freestanding declarations. Kept in sync with src/rt/runtime/core.c
 // but without pulling in the hosted runtime or OS/stdio/POSIX APIs.

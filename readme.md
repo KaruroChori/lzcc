@@ -5,17 +5,10 @@
 lzcc is a fork of upstream FTLC. Keep this section up to date: every change made here relative to
 mainline gets an entry, newest first, saying what changed, why, and where (branch/date/doc).
 
-- **2026-12-27 — freestanding headers, helpers and AArch64 Linux (`feature/freestanding-workflow`)**: `-ffreestanding`
-  now injects a dedicated minimal freestanding prelude instead of the hosted runtime: C/C++ freestanding types
-  (`stddef`/`stdint`/`stdarg`/`limits`/`stdbool`/`float`/`stdalign`/`stdnoreturn`/`stdatomic`), `NULL`,
-  `offsetof`, and private fallback helpers for `memcpy`/`memmove`/`memset`/`memcmp`/`memchr`/`strlen`,
-  bit builtins (`clz`/`ctz`/`popcount`/`mulhi`) and `__int128` arithmetic. Valid custom entries (`-e`),
-  sections and external `ld -T` + `objcopy -O binary` workflows work from freestanding ELF/native objects
-  without OS syscalls or the hosted runtime. Freestanding static ELF now also targets AArch64 Linux, and
-  WebAssembly (`wasm32`/`wasm64`) emits bare freestanding modules with no WASI startup or automatic imports,
-  exporting the `-e` entry (default `_start`) and `memory`; other targets are rejected with a diagnostic.
-  Hosted-only helpers (x87 `long double`, complex, exceptions, threads, allocation/stdio) are not included
-  and report a clear error, and `--native-object` remains x86-64 Linux only.
+- **2026-12-27 — freestanding workflow (`feature/freestanding-workflow`)**: `-ffreestanding` now gets a
+  runtime-free prelude with freestanding headers and minimal memory/bit/`__int128` helpers, supports custom
+  entries/linker scripts and bare wasm modules, and adds AArch64 Linux static ELF; hosted-only runtime
+  features report clear errors.
 - **2026-12-27 — temporary OpenMP pragma plugin (`feature/omp-plugin`)**: `plugins/omp/omp.cpp`
   claims `omp` pragmas and silently drops `#pragma omp` / `_Pragma("omp ...")`, leaving code
   serial while `omp-stub` supplies the headers/API for now. Built into `ftlc-plugins` by default.

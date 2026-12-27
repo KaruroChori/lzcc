@@ -2867,7 +2867,8 @@ class Parser {
     Vec<Pair<u32, Entry>> c_lib_entries_;
     bool in_cxx_lib() const { return pos_ >= lx_.runtime_end && pos_ < c_lib_begin_; }
     bool runtime_c_pos(usize p) const {
-        return p < lx_.runtime_end || (!lx_.runtime_demanded.empty() && in_ranges(lx_.runtime_demanded, p));
+        return p < lx_.runtime_end || (p >= c_lib_begin_ && p < c_lib_end_)
+            || (!lx_.runtime_demanded.empty() && in_ranges(lx_.runtime_demanded, p));
     }
     bool cxx_lib_pos(usize p) const {
         return (p >= lx_.runtime_end && p < user_start_ && !(p >= c_lib_begin_ && p < c_lib_end_))
@@ -4071,9 +4072,13 @@ class Parser {
     UnorderedSet<const Func*> escalated_;
     Var* constant_object(Type* t, Vec<u8> img, Vec<Var::Reloc> relocs, SrcLoc loc);
     bool c_abi_fn(const Func* f) const {
-        if (!Ftl::c_abi || !f || f->runtime) return false;
+        if (!Ftl::c_abi || !f) return false;
+        if (f->runtime
+            && (!f->c_runtime || !runtime_c_abi_symbol(interner().name(f->name))))
+            return false;
         if (!prog_.cxx) return true;
-        return f == prog_.main || f->extern_c || f->c_linkage || !f->body || prog_.host_names.contains(f);
+        return f == prog_.main || f->extern_c || f->c_linkage || !f->body || prog_.host_names.contains(f)
+            || (f->runtime && f->c_runtime && runtime_c_abi_symbol(interner().name(f->name)));
     }
     bool c_varargs_fn(const Func* f) const { return c_abi_fn(f) && f->ty && f->ty->variadic; }
     bool packs_varargs(const Func* f) const {

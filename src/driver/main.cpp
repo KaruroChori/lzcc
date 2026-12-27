@@ -264,6 +264,7 @@ struct Options {
     bool runtime_object = false;
     bool external_runtime = false;
     bool module_object = false;
+    Vec<Pair<String, String>> forward_symbols;
     bool freestanding = false;
     String entry = "_start";
     bool compile_only = false;
@@ -406,6 +407,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "--native-object\twrite one ELF object for cc -no-pie (requires -o)\n"
      "--runtime-object\twrite the FTLC runtime once as a native object\n"
      "--external-runtime\tnative object expects a separate --runtime-object\n"
+     "--forward-symbol=<from>[=<to>]\tforward a runtime symbol to a host symbol\n"
      "--module-object\twrite a PIC main-less native module with external runtime\n"
      "--shared-object\talias for --module-object that explicitly enables PIC\n"
 #endif
@@ -952,6 +954,14 @@ Options parse_args(int argc, char** argv) {
             o.external_runtime = true;
             o.module_object = true;
             if (a == "--shared-object") o.pic = 1, o.pic_given = true;
+        }
+        else if (a.starts_with("--forward-symbol=")) {
+            String spec = a.substr(17);
+            usize eq = spec.find('=');
+            String from = eq == String::npos ? spec : spec.substr(0, eq);
+            String to = eq == String::npos ? spec : spec.substr(eq + 1);
+            if (from.empty() || to.empty()) option_error("'%s': forward-symbol expects <from>[=<to>]", a.c_str());
+            o.forward_symbols.push_back({from, to});
         }
         else if ((a == "-e" || a == "--entry") && i + 1 < argc) o.entry = argv[++i];
         else if (a.starts_with("--entry=")) o.entry = a.substr(8);
@@ -1947,6 +1957,8 @@ void code_flags(const Options& opt) {
     Ftl::external_runtime = opt.external_runtime;
     Ftl::module_object = opt.module_object;
     Ftl::c_abi = Ftl::target_is_x64 && Ftl::target_os_linux && (opt.native_object || opt.freestanding);
+    Ftl::runtime_forward_symbols.clear();
+    for (const auto& [from, to] : opt.forward_symbols) Ftl::runtime_forward_symbols[from] = to;
     Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
     Ftl::rounding_math = l.rounding_math;
 }
@@ -3126,6 +3138,14 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         mixed_lib.extras = lx.tokens.size() - at;
         lx.tokens.push_back(eof);
     }
+    if (opt.runtime_object) {
+        mixed_lib.runtime = StringView(runtime_source);
+        Token eof = take_back(lx.tokens);
+        usize at = lx.tokens.size();
+        lex_c_runtime_extras(mixed_lib.runtime, lx, lx.tokens);
+        mixed_lib.extras = lx.tokens.size() - at;
+        lx.tokens.push_back(eof);
+    }
     usize user_start = opt.freestanding ? lx.tokens.size() - 1 : from_image ? 0 : lx.tokens.size() - 1;
     set_diag_file(std::strcmp(opt.input, "-") == 0 ? "<stdin>" : opt.input);
     diag_set_source(src.data(), src.size());
@@ -3222,7 +3242,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     lx.scoped_plugins = nullptr;
     lx.providers = nullptr;
     if (from_image) user_start = reload_library_for_pasted_names(load, lx) + mixed_lib.extras;
-    if (mixed) {
+    if (mixed || opt.runtime_object) {
         lex_options.unit_langs = nullptr;
         lex_options.c_ranges.clear();
         parse_setup.unit_langs = &unit_langs;

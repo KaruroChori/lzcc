@@ -335,7 +335,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         : FuncAlloc(f, o.optimize), mod_(m), out_(out), a_(out.a), avx_(own(f, o.isa & Avx, Avx)), avx2_(own(f, m.avx2, Avx2)),
           bmi_(own(f, o.isa & Bmi, Bmi)), bmi2_(own(f, o.isa & Bmi2, Bmi2)), lzcnt_(own(f, o.isa & Lzcnt, Lzcnt)), keep_fp_(o.frame_pointer),
           dbg_(o.debug), ssp_level_(o.stack_protector), ssp_fail_(o.stack_chk_fail) {
-        region_avoid_ = RegMask{1} << R11;
+        region_avoid_ = (RegMask{1} << R11) | (Ftl::pic ? (RegMask{1} << R10) : 0);
         spares([](auto&... c) { borrow_bundle(c...); });
     }
     ~FuncGen() {
@@ -3379,9 +3379,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
         for (auto& [at, blk] : jump_fix_)
             a_.patch32(at, u32(i64(block_pos_[blk->id]) - i64(at + 4)));
         for (auto [at, to] : pos_fix_) a_.patch32(at, u32(i64(to) - i64(at + 4)));
+        for (const PicTable& pt : pic_tables_)
+            a_.patch32(pt.lea_disp, u32(i64(pt.table) - i64(pt.lea_disp + 4)));
         for (const TableFix& tf : table_fix_) {
             i64 to = i64(block_pos_[jump_target_[tf.target->id]->id]);
-            out_.abs.push_back({u32(tf.at), -1, to, false, false, false, false, true});
+            if (tf.rel) a_.patch32(tf.at, u32(to - i64(tf.base)));
+            else out_.abs.push_back({u32(tf.at), -1, to, false, false, false, false, true});
         }
     }
 
@@ -3573,9 +3576,14 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (r.code) r.addend = i64(map(usize(r.addend)));
         }
         for (CallFix& c : out_.calls) c.at = map(c.at);
+        for (const PicTable& pt : pic_tables_) {
+            usize disp = map(pt.lea_disp), table = map(pt.table);
+            a_.patch32(disp, u32(i64(table) - i64(disp + 4)));
+        }
         for (const TableFix& tf : table_fix_) {
             i64 to_pos = i64(new_label[label_of[jump_target_[tf.target->id]->id]]);
-            out_.abs.push_back({u32(map(tf.at)), -1, to_pos, false, false, false, false, true});
+            if (tf.rel) a_.patch32(map(tf.at), u32(to_pos - i64(map(tf.base))));
+            else out_.abs.push_back({u32(map(tf.at)), -1, to_pos, false, false, false, false, true});
         }
     }
 
@@ -4256,7 +4264,14 @@ class FuncGen : public FuncAlloc<FuncGen> {
             cf.at += d;
             out_.calls.push_back(cf);
         }
-        if (c.table) return;
+        if (c.table) {
+            for (usize k = 0, n = pic_tables_.size(); k < n; ++k) {
+                PicTable pt = pic_tables_[k];
+                if (pt.lea_disp >= c.start && pt.lea_disp < c.body_end)
+                    pic_tables_.push_back({pt.lea_disp + d, pt.table});
+            }
+            return;
+        }
         bool via_other = false;
         continuation(c, depth, &via_other);
         if (via_other) {
@@ -4746,28 +4761,58 @@ class FuncGen : public FuncAlloc<FuncGen> {
             a_.alu_ri(Alu::Cmp, index_reg, i32(jt.range - 1), w);
             jump_block(CA, jump_target_[jt.dflt->id]);
         }
-        a_.rm({0xFF}, 4, Mem{NoReg, index_reg, 8, 0}, false);
-        usize table_disp = a_.last_abs_disp;
-        table_jmp_end_ = a_.here();
-        table_jmp_abs_ = u32(out_.abs.size()) + 1;
-        usize pad = a_.pos();
-        while (a_.pos() % 8) a_.byte(0xCC);
-        usize table = a_.pos();
-        table_pads_.push_back({pad, table});
-        out_.abs.push_back(
-            {static_cast<u32>(table_disp), -1, i64(table), false, false, false, false, true}
-        );
-        for (Block* t : jt.targets) {
-            table_fix_.push_back({a_.pos(), table, jump_target_[t->id]});
-            a_.u32le(0);
-            a_.u32le(0);
+        if (Ftl::pic) {
+            Reg base_reg = index_reg == R11 ? R10 : R11;
+            Reg tmp_reg = index_reg == R11 ? R11 : R10;
+            a_.last_abs_disp = SIZE_MAX;
+            a_.rip_rel = true;
+            a_.lea(base_reg, Mem{NoReg, NoReg, 1, 0});
+            a_.rip_rel = false;
+            usize lea_disp = a_.last_abs_disp;
+            if (lea_disp == SIZE_MAX) fatal("internal: PIC jump table address site not found");
+            a_.rm({0x63}, tmp_reg, Mem{base_reg, index_reg, 4, 0}, true);
+            a_.alu_rr(Alu::Add, tmp_reg, base_reg, true);
+            a_.rr({0xFF}, 4, tmp_reg, false);
+            table_jmp_end_ = a_.here();
+            table_jmp_abs_ = u32(out_.abs.size());
+            usize pad = a_.pos();
+            while (a_.pos() % 8) a_.byte(0xCC);
+            usize table = a_.pos();
+            table_pads_.push_back({pad, table});
+            pic_tables_.push_back({lea_disp, table});
+            for (Block* t : jt.targets) {
+                table_fix_.push_back({a_.pos(), table, jump_target_[t->id], true});
+                a_.u32le(0);
+            }
+        } else {
+            a_.rm({0xFF}, 4, Mem{NoReg, index_reg, 8, 0}, false);
+            usize table_disp = a_.last_abs_disp;
+            table_jmp_end_ = a_.here();
+            table_jmp_abs_ = u32(out_.abs.size()) + 1;
+            usize pad = a_.pos();
+            while (a_.pos() % 8) a_.byte(0xCC);
+            usize table = a_.pos();
+            table_pads_.push_back({pad, table});
+            out_.abs.push_back(
+                {static_cast<u32>(table_disp), -1, i64(table), false, false, false, false, true}
+            );
+            for (Block* t : jt.targets) {
+                table_fix_.push_back({a_.pos(), table, jump_target_[t->id], false});
+                a_.u32le(0);
+                a_.u32le(0);
+            }
         }
     }
     struct TableFix {
         usize at, base;
         Block* target;
+        bool rel = false;
+    };
+    struct PicTable {
+        usize lea_disp, table;
     };
     Vec<TableFix> table_fix_;
+    Vec<PicTable> pic_tables_;
 
     void cond_branch(Inst* br, Block* next) {
         branch_from_ = br->block;

@@ -304,6 +304,13 @@ struct LowerShared {
         Function* irf;
         u32 index;
     };
+    StringView forward_target(const Func* f) const {
+        if (!Ftl::c_abi || !f || !f->runtime) return {};
+        StringView name = interner().name(f->name);
+        auto it = Ftl::runtime_forward_symbols.find(String(name));
+        if (it != Ftl::runtime_forward_symbols.end()) return it->second;
+        return {};
+    }
     struct NodeInfo {
         Func* f;
         Function* irf;
@@ -454,7 +461,7 @@ class Lowerer {
                 ? !gl.external && !gl.name.empty()
                 : (Ftl::native_object && !gl.external && !gl.internal && !gl.name.empty()
                    && !gl.name.starts_with("__ftl_") && gl.name[0] != '.'
-                   && gl.name.find_first_of(".<> ") == StringView::npos);
+                   && gl.name.find_first_of(".<> :") == StringView::npos);
             if (Ftl::native_object && g->host_names[2] && !gl.external) gl.exported = true;
             mod.lazy_guards |= g->lazy_guard;
             for (auto& r : g->relocs) {
@@ -512,7 +519,7 @@ class Lowerer {
             for (u32 nd : r.nodes) {
                 if (seen[nd]) continue;
                 seen[nd] = 1;
-                if (!sh.node[nd].f->body
+                if (!sh.node[nd].f->body || !sh.forward_target(sh.node[nd].f).empty()
                     || (Ftl::external_runtime && sh.node[nd].f->runtime && sh.node[nd].f->c_runtime && !sh.node[nd].f->user_def)) {
                     undefined.push_back({sh.node[nd].f, user});
                     continue;
@@ -543,6 +550,7 @@ class Lowerer {
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
             irf->undefined = true;
+            if (!sh.forward_target(g).empty() && mod.host_imports.contains(irf)) continue;
             if (Ftl::external_runtime && g->runtime && g->c_runtime && g->body && !g->user_def) {
                 mod.host_imports[irf] = {String("ftlc_runtime"), runtime_symbol_name(irf->name)};
                 continue;
@@ -769,8 +777,11 @@ class Lowerer {
         irf->raw_jump_slot = f->raw_jump_slot ? f->raw_jump_slot->id : -1;
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
-        irf->c_abi = Ftl::c_abi && !f->runtime
-            && (!prog_.cxx || f == prog_.main || f->extern_c || f->c_linkage || !f->body || prog_.host_names.contains(f));
+        bool runtime_c_abi =
+            f->runtime && f->c_runtime && runtime_c_abi_symbol(interner().name(f->name));
+        irf->c_abi = Ftl::c_abi && (!f->runtime || runtime_c_abi)
+            && (!prog_.cxx || f == prog_.main || f->extern_c || f->c_linkage || !f->body
+                || prog_.host_names.contains(f) || runtime_c_abi);
         irf->c_variadic = irf->c_abi && f->ty->variadic;
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
         if (irf->c_abi && f->ty->base->is_aggregate() && !f->ty->params.empty()
@@ -894,6 +905,11 @@ class Lowerer {
         sh_.node.push_back({f, irf, nullptr});
         refs_.nodes.push_back(index);
         slot.store(arena().make<LowerShared::Node>(LowerShared::Node{irf, index}), std::memory_order_release);
+        if (StringView ft = sh_.forward_target(f); !ft.empty()) {
+            irf->undefined = true;
+            sh_.mod.host_imports[irf] = {String("libc"), String(ft)};
+            return irf;
+        }
         if (!f->body || (Ftl::external_runtime && f->runtime && f->c_runtime && !f->user_def)) return irf;
         sh_.created.push_back(f);
         if (TaskQueue* h = sh_.helpers.load(std::memory_order_relaxed)) {

@@ -11,10 +11,11 @@ mainline gets an entry, newest first, saying what changed, why, and where (branc
   `offsetof`, and private fallback helpers for `memcpy`/`memmove`/`memset`/`memcmp`/`memchr`/`strlen`,
   bit builtins (`clz`/`ctz`/`popcount`/`mulhi`) and `__int128` arithmetic. Valid custom entries (`-e`),
   sections and external `ld -T` + `objcopy -O binary` workflows work from freestanding ELF/native objects
-  without OS syscalls or the hosted runtime. Freestanding static ELF now also targets AArch64 Linux; other
-  targets are rejected with a diagnostic. Hosted-only helpers (x87 `long double`, complex, exceptions,
-  threads, allocation/stdio) are not included and report a clear error, and `--native-object` remains
-  x86-64 Linux only.
+  without OS syscalls or the hosted runtime. Freestanding static ELF now also targets AArch64 Linux, and
+  WebAssembly (`wasm32`/`wasm64`) emits bare freestanding modules with no WASI startup or automatic imports,
+  exporting the `-e` entry (default `_start`) and `memory`; other targets are rejected with a diagnostic.
+  Hosted-only helpers (x87 `long double`, complex, exceptions, threads, allocation/stdio) are not included
+  and report a clear error, and `--native-object` remains x86-64 Linux only.
 - **2026-12-27 — temporary OpenMP pragma plugin (`feature/omp-plugin`)**: `plugins/omp/omp.cpp`
   claims `omp` pragmas and silently drops `#pragma omp` / `_Pragma("omp ...")`, leaving code
   serial while `omp-stub` supplies the headers/API for now. Built into `ftlc-plugins` by default.

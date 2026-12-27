@@ -1276,8 +1276,8 @@ Options parse_args(int argc, char** argv) {
     if (o.inputs.empty()) usage("no input files", nullptr, true);
     if (o.native_object && (o.compile_only || o.assembly || o.preprocess || !o.output_set))
         option_error("--native-object requires -o app.o and a whole program");
-    if (o.freestanding && !Ftl::target_os_linux)
-        option_error("freestanding is not implemented for %s yet (supported: x86-64 and AArch64 Linux)", Ftl::target_name().c_str());
+    if (o.freestanding && !(Ftl::target_os_linux || Ftl::target_os_wasi))
+        option_error("freestanding is not implemented for %s yet (supported: x86-64/AArch64 Linux and WebAssembly)", Ftl::target_name().c_str());
     for (usize k = 0; k < o.inputs.size(); ++k) {
         StringView in = o.inputs[k];
         usize slash = in.rfind('/');

@@ -1536,6 +1536,7 @@ Executable::~Executable() { delete s_; }
 void Executable::begin(IR::Module& m) {
     m_ = &m;
     s_->tcb = add_tcb_global(m);
+    if (Ftl::freestanding) return;
     FuncCode& e = s_->entry;
     Vec<u8>& c = e.body;
     c.push_back(0);
@@ -1625,7 +1626,18 @@ void Executable::write(const char* path) {
     IR::Module& m = *m_;
     Image img;
     img.tcb = s_->tcb;
-    img.funcs.push_back({nullptr, &s_->entry});
+    if (Ftl::freestanding) {
+        StringView want = opts_.entry ? StringView(opts_.entry) : StringView("_start");
+        for (Function* f : m.funcs)
+            if (f->name == want) {
+                img.entry = f;
+                img.entry_name = want;
+                break;
+            }
+        if (!img.entry) fatal("undefined entry symbol '{}'", want);
+    } else {
+        img.funcs.push_back({nullptr, &s_->entry});
+    }
     Vec<Unique<FuncCode>> owned;
     for (Function* f : m.funcs) {
         auto* fc = static_cast<FuncCode*>(f->code);

@@ -153,7 +153,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     Vec<u8> glob_live(m.globals.size(), 0), str_live(m.strings.size(), 0);
     Vec<i32> work;
     for (auto& r : img.relocs) {
-        if (r.kind != RelocKind::Abs32 && r.kind != RelocKind::Rel32 && r.kind != RelocKind::TpOff32
+        if (r.kind != RelocKind::Abs32 && r.kind != RelocKind::Rel32 && r.kind != RelocKind::GotPcRel
+            && r.kind != RelocKind::GotTpOff && r.kind != RelocKind::TpOff32
             && r.kind != RelocKind::A64MovAbs32
             && r.kind != RelocKind::A64MovTpOff32 && r.kind != RelocKind::A64AdrPage21)
             continue;
@@ -360,6 +361,9 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                 patch_i32(r.at, i64(image_base + text_off + u64(pos)), "text");
                 break;
             }
+            case RelocKind::GotPcRel:
+            case RelocKind::GotTpOff:
+                fatal("internal: PIC relocation in a non-PIC executable");
             case RelocKind::Abs32Code:
                 patch_i32(r.at, i64(image_base + text_off + u64(r.addend)), "text");
                 break;

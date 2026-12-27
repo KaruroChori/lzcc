@@ -211,6 +211,7 @@ struct LexResult {
         u32 format = 0;
         u32 msg = 0;
         u32 init_fn[2] = {};
+        u32 host[3] = {};
         u64 nonnull = 0;
         u64 isa = 0;
     };

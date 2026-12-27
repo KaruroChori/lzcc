@@ -252,8 +252,13 @@ Program Parser::run() {
     for (Func* f : prog_.funcs)
         if (!f->runtime && f->body && interner().name(f->name) == "main") prog_.main = f;
     if (!prog_.main && !tu_main_lines_ && !parse_setup.main_optional) fatal("no definition of 'main'");
-    if constexpr (target_has_host_names)
-        if (!prog_.main && global_init_ && !global_init_->body->list().empty()) prog_.roots.push_back(global_init_);
+    if (global_init_ && !global_init_->body->list().empty()) {
+        if constexpr (target_has_host_names) {
+            if (!prog_.main) prog_.roots.push_back(global_init_);
+        }
+        if (Ftl::module_object && !contains(prog_.roots, global_init_))
+            prog_.roots.push_back(global_init_);
+    }
     std::erase(prog_.globals, nullptr);
     prog_.vec_layout = hook(HookId::vec_layout);
     prog_.str_layout = hook(HookId::str_layout);
@@ -1091,6 +1096,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 && (rec.fn || rec.isa || rec.align || rec.init_prio || rec.alias || rec.section || rec.format || rec.nonnull
                     || init_fn[0] || init_fn[1] || host[0] || host[1] || host[2])) {
                 rec.at = u32(w);
+                for (int k = 0; k < 3; ++k) rec.host[k] = host[k];
                 lx.attrs.push_back(rec);
                 lx.sections |= rec.section != 0;
                 if (host[0] || host[1] || host[2]) lx.host_attrs.push_back({rec.at, {host[0], host[1], host[2]}});
@@ -1343,6 +1349,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 if (rec.fn || rec.isa || rec.align || rec.init_prio || rec.alias || rec.section || init_fn[0] || init_fn[1]
                     || host[0] || host[1] || host[2]) {
                     rec.at = u32(w);
+                    for (int k = 0; k < 3; ++k) rec.host[k] = host[k];
                     lx.attrs.push_back(rec);
                     lx.sections |= rec.section != 0;
                     if (host[0] || host[1] || host[2]) lx.host_attrs.push_back({rec.at, {host[0], host[1], host[2]}});

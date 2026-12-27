@@ -1750,6 +1750,8 @@ class Parser {
     Var* raw_fn_slot(Func* target, SrcLoc loc);
     Func* fp_to_raw_helper(Type* fty, SrcLoc loc);
     Func* raw_jump_trampoline(Type* fty, SrcLoc loc);
+    Func* raw_jump_variadic_trampoline(Type* fty, const Vec<Type*>& arg_types, usize index, SrcLoc loc);
+    Func* variadic_call_helper(Type* fty, const Vec<Type*>& arg_types, SrcLoc loc);
     Expr* fp_to_raw_arg(Expr* e, Type* param_ty, SrcLoc loc);
     Expr* fp_convert_value(Expr* e, Type* ty, SrcLoc loc);
     void fp_collect_rewrites(Vec<Expr*>& seq, Expr* base, const Type* ty, SrcLoc loc, int depth = 0);
@@ -1767,6 +1769,8 @@ class Parser {
     Vec<FpCmpSite> fp_cmp_sites_;
     UnorderedMap<String, Func*> fp_to_raw_;
     UnorderedMap<String, Func*> raw_jump_trampolines_;
+    UnorderedMap<String, Func*> variadic_call_helpers_;
+    Vec<Func*> variadic_raw_tramps_;
     u32 fp_raw_serial_ = 0;
     bool build_fp_wide();
     Func* fp_wide_[2] = {nullptr, nullptr};

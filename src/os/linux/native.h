@@ -1,4 +1,7 @@
 // MIT License, see LICENSE
+// Copyright (c) 2026 karurochari
+// Copyright (c) 2026 lazyeggplant
+
 #pragma once
 namespace Ftl::Backend {
 
@@ -6,7 +9,8 @@ namespace Ftl::Backend {
 static void write_native_object(const char* path, const LinkImage& img, const IR::Module& m,
                                 const Vec<u8>& live, const Vec<u8>& strings, const Vec<u8>& ro_glob) {
     enum : u16 { Null, Text, Rodata, Data, Tdata, Bss, TextRel, RoRel, DataRel, TlsRel, Symbols, Names, Stack, Count };
-    Elf64_Shdr sh[Count] = {};
+    enum : u16 { Init = Count, Fini, InitRel, FiniRel, NewCount };
+    Elf64_Shdr sh[NewCount] = {};
     String names(1, 0);
     auto name = [&](StringView s) {
         u32 i = u32(names.size());
@@ -18,6 +22,17 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     for (u16 k = Text; k <= Bss; ++k) symbols.push_back({0, STT_SECTION, 0, k, 0, 0});
     // LLD calculates TPOFF32 from a TLS symbol.
     symbols[Tdata] = {name(".Lftlc_tls"), STT_TLS, 0, Tdata, 0, 0};
+    Vec<u32> tls_symbols(live.size(), 0);
+    u32 local_tls_count = 0;
+    if (Ftl::pic) {
+        for (usize i = 0; i < live.size(); ++i)
+            if (live[i] && m.globals[i].tls && !m.globals[i].external) {
+                tls_symbols[i] = u32(symbols.size());
+                ++local_tls_count;
+                symbols.push_back({name(".Lftlc_tls." + std::to_string(i)), ELF64_ST_INFO(STB_LOCAL, STT_TLS),
+                                   0, Tdata, 0, 0});
+            }
+    }
     if (img.entry_name && *img.entry_name)
         symbols.push_back({name(img.entry_name), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, u64(max<i64>(img.entry, 0)), 0});
     else if (!Ftl::freestanding && !Ftl::runtime_object && !Ftl::module_object)
@@ -50,8 +65,9 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
 
     struct Address { u32 symbol; i64 offset; };
     Vec<Address> globals(live.size()), literals(strings.size());
+    Vec<u32> global_symbols(live.size(), 0);
     Vec<u8> bytes[Bss];
-    Vec<Elf64_Rela> rel[Bss];
+    Vec<Elf64_Rela> rel[NewCount];
     for (u16 k = Rodata; k <= Bss; ++k) sh[k].sh_addralign = 1;
     for (usize i = 0; i < strings.size(); ++i) {
         if (!strings[i]) continue;
@@ -74,6 +90,18 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
                                                              g.tls ? STT_TLS : STT_OBJECT),
                                    0, SHN_UNDEF, 0, 0});
             globals[i] = {it->second, 0};
+            global_symbols[i] = it->second;
+            if (g.tls) tls_symbols[i] = it->second;
+            continue;
+        }
+        if (g.common) {
+            const String& sym = g.link_name.empty() ? g.name : g.link_name;
+            u32 at = u32(symbols.size());
+            symbol_names.insert(sym);
+            symbols.push_back({name(sym), ELF64_ST_INFO(g.weak ? STB_WEAK : STB_GLOBAL, STT_OBJECT),
+                               0, SHN_COMMON, g.align, g.size});
+            globals[i] = {at, 0};
+            global_symbols[i] = at;
             continue;
         }
         u32 k = g.tls ? Tdata : g.zero ? Bss : ro_glob[i] ? Rodata : Data;
@@ -87,13 +115,19 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
             bytes[k].resize(off);
             bytes[k].insert(bytes[k].end(), g.data.begin(), g.data.end());
         }
+        if (g.tls && tls_symbols[i]) {
+            symbols[tls_symbols[i]].st_value = off;
+            symbols[tls_symbols[i]].st_shndx = u16(k);
+            symbols[tls_symbols[i]].st_size = g.size;
+        }
     }
     for (usize i = 0; i < live.size(); ++i) {
         if (!live[i]) continue;
         const auto& g = m.globals[i];
-        if (!g.exported || g.name.empty()) continue;
+        if (!g.exported || g.common || g.name.empty()) continue;
         const String& sym = g.link_name.empty() ? g.name : g.link_name;
         if (!symbol_names.insert(sym).second) continue;
+        global_symbols[i] = u32(symbols.size());
         symbols.push_back({name(sym), ELF64_ST_INFO(g.weak ? STB_WEAK : STB_GLOBAL, g.tls ? STT_TLS : STT_OBJECT),
                            0, u16(globals[i].symbol), u64(max<i64>(globals[i].offset, 0)), g.size});
     }
@@ -101,7 +135,28 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     auto fix = [&](u32 k, u64 at, u32 type, Address a, i64 addend) {
         rel[k].push_back({at, (u64(a.symbol) << 32) | type, a.offset + addend});
     };
-    constexpr u32 abs64 = 1, pc32 = 2, plt32 = 4, abs32 = 11, tpoff32 = 23;
+    constexpr u32 abs64 = 1, pc32 = 2, plt32 = 4, gotpc = 9, abs32 = 11, gottpoff = 22, tpoff32 = 23;
+    bool module_init = false, module_fini = false;
+    Vec<u8> init_bytes, fini_bytes;
+    if (Ftl::module_object) {
+        const Function* init_fn = nullptr, *fini_fn = nullptr;
+        for (const Function* fn : m.funcs) {
+            if (fn->name == "__ftl_global_init" && fn->text_pos >= 0) init_fn = fn;
+            if (fn->name == "__ftl_module_fini" && fn->text_pos >= 0) fini_fn = fn;
+        }
+        if (init_fn) {
+            module_init = true;
+            init_bytes.assign(8, 0);
+            fix(Init, 0, abs64, {Text, init_fn->text_pos}, 0);
+            sh[Init].sh_addralign = 8;
+        }
+        if (fini_fn) {
+            module_fini = true;
+            fini_bytes.assign(8, 0);
+            fix(Fini, 0, abs64, {Text, fini_fn->text_pos}, 0);
+            sh[Fini].sh_addralign = 8;
+        }
+    }
     auto find_fn = [&](StringView name) -> const Function* {
         for (const Function* f : m.funcs)
             if (f->name == name) return f;
@@ -142,6 +197,16 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
             break;
         }
         case RelocKind::TpOff32: fix(Text, r.at, tpoff32, globals[r.index], r.addend); break;
+        case RelocKind::GotPcRel: {
+            Address a = global_symbols[r.index] ? Address{global_symbols[r.index], 0} : globals[r.index];
+            fix(Text, r.at, gotpc, a, r.addend - 4);
+            break;
+        }
+        case RelocKind::GotTpOff: {
+            Address a = tls_symbols[r.index] ? Address{tls_symbols[r.index], 0} : globals[r.index];
+            fix(Text, r.at, gottpoff, a, r.addend - 4);
+            break;
+        }
         case RelocKind::Abs32Code: fix(Text, r.at, abs32, {Text, 0}, r.addend); break;
         case RelocKind::Abs32: case RelocKind::Rel32: {
             bool pc = r.kind == RelocKind::Rel32;
@@ -154,7 +219,7 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     Elf64_Ehdr h = {};
     std::memcpy(h.e_ident, "\177ELF\2\1\1", 7);
     h.e_type = ET_REL; h.e_machine = EM_X86_64; h.e_version = EV_CURRENT;
-    h.e_ehsize = sizeof h; h.e_shentsize = sizeof *sh; h.e_shnum = Count; h.e_shstrndx = Names;
+    h.e_ehsize = sizeof h; h.e_shentsize = sizeof *sh; h.e_shnum = NewCount; h.e_shstrndx = Names;
     String out(sizeof h, 0);
     auto section = [&](u16 k, const char* label, u32 type, u64 flags, u64 align, const void* p, usize n) {
         auto& s = sh[k];
@@ -175,8 +240,18 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
         section(j, labels[k], SHT_RELA, 0, 8, rel[k].data(), rel[k].size()*sizeof(Elf64_Rela));
         sh[j].sh_link = Symbols; sh[j].sh_info = k; sh[j].sh_entsize = sizeof(Elf64_Rela);
     }
+    if (module_init) {
+        section(Init, ".init_array", 14, 3, 8, init_bytes.data(), init_bytes.size());
+        section(InitRel, ".rela.init_array", SHT_RELA, 0, 8, rel[Init].data(), rel[Init].size() * sizeof(Elf64_Rela));
+        sh[InitRel].sh_link = Symbols; sh[InitRel].sh_info = Init; sh[InitRel].sh_entsize = sizeof(Elf64_Rela);
+    }
+    if (module_fini) {
+        section(Fini, ".fini_array", 15, 3, 8, fini_bytes.data(), fini_bytes.size());
+        section(FiniRel, ".rela.fini_array", SHT_RELA, 0, 8, rel[Fini].data(), rel[Fini].size() * sizeof(Elf64_Rela));
+        sh[FiniRel].sh_link = Symbols; sh[FiniRel].sh_info = Fini; sh[FiniRel].sh_entsize = sizeof(Elf64_Rela);
+    }
     section(Symbols, ".symtab", SHT_SYMTAB, 0, 8, symbols.data(), symbols.size()*sizeof(Elf64_Sym));
-    sh[Symbols].sh_link = Names; sh[Symbols].sh_info = Bss + 1; sh[Symbols].sh_entsize = sizeof(Elf64_Sym);
+    sh[Symbols].sh_link = Names; sh[Symbols].sh_info = Bss + 1 + local_tls_count; sh[Symbols].sh_entsize = sizeof(Elf64_Sym);
     section(Stack, ".note.GNU-stack", SHT_PROGBITS, 0, 1, nullptr, 0);
     section(Names, ".strtab", SHT_STRTAB, 0, 1, nullptr, 0);
     sh[Names].sh_size = names.size();

@@ -759,6 +759,7 @@ struct Global {
     bool external = false;
     bool exported = false;
     bool weak = false;
+    bool common = false;
     struct Reloc {
         u32 offset;
         i32 string_index;

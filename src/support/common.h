@@ -269,6 +269,7 @@ inline bool int_conversion_off = false;
 inline bool implicit_decl_off = false;
 inline bool freestanding = false;
 inline bool native_object = false;
+inline bool pic = false;
 inline bool runtime_object = false;
 inline bool external_runtime = false;
 inline bool module_object = false;

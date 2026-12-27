@@ -426,6 +426,8 @@ struct Var {
     bool internal = false;
     bool runtime = false;
     bool weak = false;
+    bool common = false;
+    bool def = false;
     bool tls = false;
     bool tls_dyn = false;
     bool tls_undef = false;
@@ -460,6 +462,7 @@ struct Var {
     Type* ty;
     struct Func* cleanup = nullptr;
     i64 const_value = 0;
+    u32 host_names[3] = {};
     Var* alias = nullptr;
     Var* at_ptr = nullptr;
     Var* bf_obj = nullptr;

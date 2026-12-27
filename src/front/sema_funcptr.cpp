@@ -2486,19 +2486,24 @@ void Parser::finish_host_fp_calls() {
             Var* ptrtmp = new_temp(ps[i], e->loc);
             Var* shadow = new_temp(base, e->loc);
             Vec<Expr*> chain;
-            chain.push_back(comma(
-                assign(var_ref(ptrtmp, e->loc), args[i]),
-                assign(var_ref(shadow, e->loc), deref(cast(var_ref(ptrtmp, e->loc), ptr(base)), e->loc))
-            ));
+            chain.push_back(assign(var_ref(shadow, e->loc), deref(cast(var_ref(ptrtmp, e->loc), ptr(base)), e->loc)));
             fp_collect_rewrites(chain, var_ref(shadow, e->loc), base, e->loc);
             Expr* pre = chain[0];
             for (usize j = 1; j < chain.size(); ++j) pre = comma(pre, chain[j]);
-            args[i] = comma(pre, cast(addr_of(var_ref(shadow, e->loc)), ps[i], true));
-            if (!fp_ptr_const(ps[i]))
-                writebacks.push_back(assign(
+            Expr* has = condition(var_ref(ptrtmp, e->loc));
+            Expr* init = select(void_type, has, cast(pre, void_type),
+                                cast(int_lit(0, long_type, e->loc), void_type), e->loc);
+            Expr* arg = select(ps[i], has, cast(addr_of(var_ref(shadow, e->loc)), ps[i], true),
+                               cast(int_lit(0, long_type, e->loc), ps[i], true), e->loc);
+            args[i] = comma(comma(assign(var_ref(ptrtmp, e->loc), args[i]), init), arg);
+            if (!fp_ptr_const(ps[i])) {
+                Expr* wb = assign(
                     deref(cast(var_ref(ptrtmp, e->loc), ptr(base), true), e->loc),
                     var_ref(shadow, e->loc)
-                ));
+                );
+                writebacks.push_back(select(void_type, condition(var_ref(ptrtmp, e->loc)), cast(wb, void_type),
+                                            cast(int_lit(0, long_type, e->loc), void_type), e->loc));
+            }
         }
         if (!writebacks.empty()) {
             Expr* inner = arena().make<Expr>();

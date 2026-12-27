@@ -28,7 +28,7 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
             if (live[i] && m.globals[i].tls && !m.globals[i].external) {
                 tls_symbols[i] = u32(symbols.size());
                 symbols.push_back({name("__ftl_tls." + std::to_string(i)), ELF64_ST_INFO(STB_GLOBAL, STT_TLS),
-                                   0, Tdata, 0, 0});
+                                   STV_HIDDEN, Tdata, 0, 0});
             }
     }
     if (img.entry_name && *img.entry_name)

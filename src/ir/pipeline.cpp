@@ -971,10 +971,11 @@ void optimize(Module& m, int level, FunctionSink* sink) {
             scan.vector_insts.resize(kept);
         }
         bool inlined = inline_calls(m, true, &scan);
-        if (any_of(m.funcs, [](Function* f) { return f->reg_ret && f->naked_asm; })) {
-            for (Function* f : m.funcs) f->reg_ret &= f->naked_asm;
-            return_in_registers(m);
-        }
+        if (Ftl::c_abi) pass_in_registers_c(m);
+        pass_in_registers(m);
+        if constexpr (target_has_two_word_return) return_in_registers(m);
+        else
+            for (Function* f : m.funcs) f->reg_ret = false;
         if (sink) sink->begin(m);
         memo_lookup(m, sink, inlined ? -1 : 0);
         for_each_function(m, m.funcs, [&](Function& f) {

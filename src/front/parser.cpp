@@ -16,8 +16,8 @@ Program Parser::run() {
                 if (unit_langs_) set_lang(lang_at(pos_));
                 continue;
             }
-            if (unit_langs_) mixed_step();
         }
+        if (unit_langs_) mixed_step();
         if (pos_ < user_start_ && lib_attr_ahead() && lib_fn_attributes()) continue;
         if (pos_ >= lazy_decl_end_ && !layouts_adopted_) adopt_layouts();
         if (!Ftl::runtime_object && pos_ < lazy_decl_end_ && defer_runtime_decl()) continue;

@@ -274,6 +274,9 @@ inline bool runtime_object = false;
 inline bool external_runtime = false;
 inline bool module_object = false;
 inline constexpr StringView runtime_prefix = "__ftlc_rt_";
+inline bool runtime_c_abi_symbol(StringView name) {
+    return !name.starts_with("__ftl_") && !name.starts_with("__builtin_");
+}
 inline String runtime_symbol_name(StringView name) {
     String r(runtime_prefix);
     static constexpr char hex[] = "0123456789ABCDEF";
@@ -290,6 +293,7 @@ inline String runtime_symbol_name(StringView name) {
     return r;
 }
 inline bool c_abi = false;
+inline UnorderedMap<String, String> runtime_forward_symbols;
 inline bool profiling = false;
 inline int stack_protector = 0;
 inline bool rounding_math = false;

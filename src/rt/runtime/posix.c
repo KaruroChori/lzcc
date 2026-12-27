@@ -480,16 +480,15 @@ char* gcvt(double x, int nd, char* buf) {
   sprintf(buf, "%.*g", nd, x);
   return buf;
 }
-static int __ftl_execl(int kind, const char* path, const char* arg, va_list ap) {
-  va_list c;
-  va_copy(c, ap);
+static int __ftl_execl(int kind, const char* path, const char* arg, char* ap) {
+  struct __ftl_va_view va = __ftl_va_open(ap);
+  struct __ftl_va_view c = va;
   long n = 1;
-  for (const char* a = arg; a; n++) a = va_arg(c, const char*);
-  va_end(c);
+  for (const char* a = arg; a; n++) a = *(const char**)__ftl_va_gp(&c);
   char* argv[n];
   argv[0] = (char*)arg;
-  for (long i = 1; i < n; i++) argv[i] = va_arg(ap, char*);
-  if (kind == 1) return execve(path, argv, va_arg(ap, char* const*));
+  for (long i = 1; i < n; i++) argv[i] = *(char**)__ftl_va_gp(&va);
+  if (kind == 1) return execve(path, argv, *(char* const**)__ftl_va_gp(&va));
   return kind ? execvp(path, argv) : execv(path, argv);
 }
 int execl(const char* path, const char* arg, ...) {

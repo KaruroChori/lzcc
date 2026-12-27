@@ -1,0 +1,233 @@
+# Fork guide: `lzcc`, native objects, and freestanding builds
+
+This fork keeps the original FTLC compiler and runtime, and adds workflows for building native objects, linking with system libraries, sharing the runtime, and compiling freestanding programs.
+
+Everything described here is available from the same compiler binary. The behavior is selected by the name it is invoked as, or by explicit flags.
+
+## Personalities: `ftlc` and `lzcc`
+
+| Name | Behavior |
+|---|---|
+| `ftlc` | Original standalone compiler: static executables with FTLC's runtime built in. |
+| `lzcc` | GCC/Clang-compatible driver: native ELF objects, external system linker, automatic FTLC runtime linking. |
+
+```sh
+ln -s /path/to/ftlc lzcc
+lzcc --version
+```
+
+`--driver=ftlc` forces the standalone personality and `--driver=cc` forces the `lzcc` driver. Low-level native-object flags are accepted by either name, but the normal user-facing entry point for native objects is `lzcc`.
+
+## Using `lzcc`
+
+`lzcc` accepts the usual driver flags and invokes the system linker for final links.
+
+```sh
+lzcc hello.c -o hello
+lzcc -O3 -Wall -Wextra main.cpp util.cpp -o app
+```
+
+Common options:
+
+- `-c` compiles each source file to a native ELF object.
+- `-shared` builds a shared library against the shared FTLC runtime.
+- `-fPIC` / `-fno-pic` controls position-independent code.
+- `-I/-D/-U`, `-L/-l/-Wl`, `-pthread`, `-O*`, `-g`, `-std=`, warning flags, and dependency flags are passed through in the familiar way.
+- `-o <file>` selects the output file.
+- `-E`, `-S`, and `-fsyntax-only` delegate to the standalone compiler behavior.
+
+Examples:
+
+```sh
+# Compile and link a whole program
+lzcc main.cpp -o app
+
+# Compile separate objects, then link
+lzcc -c main.cpp -o main.o
+lzcc -c util.cpp -o util.o
+lzcc main.o util.o -o app
+
+# Build a shared library
+lzcc -shared -fPIC library.cpp -o liblibrary.so
+```
+
+### Linker and runtime cache
+
+By default `lzcc` invokes `cc` for the final link. Override it with `LZCC_LINKER`:
+
+```sh
+LZCC_LINKER=clang lzcc main.c -o app
+```
+
+`lzcc -shared` builds or reuses a cached `libftlc.so` and links the library against it. The cache directory defaults to `$XDG_CACHE_HOME/lzcc` or `~/.cache/lzcc`. Override it with `LZCC_RUNTIME_DIR`; force a rebuild with `LZCC_REBUILD_RUNTIME=1`.
+
+```sh
+LZCC_RUNTIME_DIR="$PWD/runtime-cache" lzcc -shared -fPIC mod.cpp -o libmod.so
+```
+
+Objects produced by `lzcc -c` are native ELF objects intended for linking through `lzcc` (or with an explicit FTLC runtime object). They are not standalone host-compiler objects.
+
+## Runtime symbol forwarding
+
+FTLC's runtime normally supplies its own implementations. A consumer object can instead forward selected runtime symbols to the host C library or to another symbol.
+
+The default `libc` profile forwards:
+
+- `dlopen`, `dlsym`, `dlclose`, `dlerror`;
+- `pthread_create`, `pthread_join`, `pthread_detach`, `pthread_exit`.
+
+The default profile is embedded in the driver, so a copied `lzcc` binary still has `libc` forwarding available without a `profiles/` directory. A `profiles/libc.forward` file in the working directory or next to the executable takes precedence.
+
+Profile files use one `runtime_symbol[=host_symbol]` mapping per line; `#` starts a comment.
+
+```text
+# profiles/libc.forward
+dlopen=dlopen
+pthread_create=pthread_create
+```
+
+Relevant flags:
+
+```sh
+lzcc main.c                                  # default libc profile (on by default)
+lzcc --forward-profile=none main.c           # disable forwarding
+lzcc --no-forward main.c                     # same, without loading a profile
+lzcc --forward-profile=profiles/custom.forward main.c
+lzcc --forward-symbol=dlopen=my_dlopen main.c
+ftlc --module-object --forward-profile=profiles/libc.forward -o mod.o mod.c
+```
+
+`--forward-symbol` wins over profile entries. Runtime-object builds (`--runtime-object` and `libftlc.so`) ignore forwarding and keep their own implementations ready. `LZCC_PROFILE_DIR` adds a directory to the profile search path.
+
+## Native object modes
+
+The low-level object modes are available from both `ftlc` and `lzcc`. Native object output is currently implemented for x86-64 Linux.
+
+| Flag | Purpose |
+|---|---|
+| `--native-object` | Emit a whole-program relocatable ELF object. Requires `-o <file>`. |
+| `--runtime-object` | Emit the hosted FTLC runtime once as a native object. No input files are needed. |
+| `--external-runtime` | Build a native object that references a separate `--runtime-object`. |
+| `--module-object` | Emit a main-less PIC module object with an external runtime. Implies `--external-runtime`. |
+| `--shared-object` | Compatibility alias for `--module-object`. |
+| `-fPIC` | Emit position-independent code for native/module objects. |
+| `-fcommon` | Emit ELF common symbols compatible with GCC/Clang objects. |
+| `--forward-symbol=<from>[=<to>]` | Forward one runtime symbol to a host or custom symbol. |
+
+Conflicting modes are rejected early (for example, `--runtime-object` cannot be combined with `--external-runtime`, and freestanding options cannot be combined with runtime-object modes).
+
+### Direct native object
+
+```sh
+ftlc --native-object app.c -o app.o
+cc -no-pie app.o -lm -lpthread -ldl -o app
+```
+
+The object contains the program and its private runtime. Undefined C symbols are imports resolved by the host linker.
+
+### Shared static runtime
+
+Build the runtime once and reference it from consumer objects:
+
+```sh
+ftlc --runtime-object -o runtime.o
+ftlc --external-runtime --native-object app.c -o app.o
+cc -no-pie app.o runtime.o -lm -lpthread -ldl -o app
+```
+
+`lzcc` automates this split for normal builds. Runtime symbols are exported with the `__ftlc_rt_` prefix.
+
+### Shared `libftlc.so`
+
+For position-independent objects, build a shared runtime and link modules against it:
+
+```sh
+ftlc -fPIC --runtime-object -o runtime-pic.o
+cc -shared -Wl,-soname,libftlc.so -o libftlc.so runtime-pic.o -lm -lpthread -ldl
+
+ftlc --module-object -fPIC mod.c -o mod.o
+cc -shared mod.o -L. -lftlc -Wl,-rpath,'$ORIGIN' -o libmod.so
+```
+
+`lzcc -shared` performs these steps automatically and caches `libftlc.so` as described above. Module objects can be loaded with `dlopen` without exporting runtime symbols from the main executable.
+
+### Host names and C ABI
+
+Native-object mode uses the SysV C ABI at the host boundary for supported signatures: scalars, pointers, by-value structs (including stack-passed and mixed INTEGER/SSE aggregates), and C variadics. Internal C++ functions keep FTLC's normal ABI.
+
+Functions and global variables can be imported or exported with host attributes. Use `import_name` / `export_name` for the symbol name and optional `import_module` for the module name (default `env`):
+
+```cpp
+[[gnu::export_name("add")]]
+int add(int a, int b) { return a + b; }
+
+[[clang::import_name("puts")]]
+int host_puts(const char* s);
+
+__attribute__((export_name("global_value")))
+int global_value = 42;
+
+__attribute__((import_module("env"), import_name("host_callback")))
+int host_callback(int x);
+```
+
+Namespaced forms `[[gnu::...]]` and `[[clang::...]]`, as well as GNU `__attribute__((...))`, are supported. Host-named functions must use a C-compatible signature; namespaced imports/exports work on both functions and globals.
+
+Function-pointer bridging converts between FTLC function-pointer IDs and raw host C callback addresses when values cross the native C ABI boundary, including callbacks passed to host imports, exported functions, by-value POD fields, and shared-runtime callbacks. Callbacks reached through arbitrary pointer graphs or unions are not supported.
+
+## Freestanding workflow
+
+`-ffreestanding` (also selected by `--no-runtime`, `-nostdlib`, `-nodefaultlibs`, and `-nostartfiles`) builds without FTLC's hosted runtime or library prelude. `-fno-freestanding` and `-fhosted` return to hosted mode.
+
+```sh
+ftlc -ffreestanding -e _start bare.c -o bare.elf
+```
+
+In freestanding mode:
+
+- `__STDC_HOSTED__` is `0` and the hosted runtime is omitted.
+- A minimal freestanding prelude supplies basic integer/size types, atomics, memory/bit helpers, and `__int128` support; hosted-only headers and runtime features report errors.
+- `-e <symbol>` / `--entry=<symbol>` chooses the ELF entry point (default `_start`). It is only valid with freestanding mode.
+- Supported targets are x86-64 Linux, AArch64 Linux, and WebAssembly/WASI. Hosted-only features and runtime-object modes report errors when combined with freestanding.
+
+With `--native-object`, freestanding mode emits a runtime-free `ET_REL` object containing only the user's code. It has no `main` or startup, exports external user functions, and leaves undefined C calls as imports, so it can be linked with `ld`, `cc -nostdlib`, linker scripts, or another freestanding runtime:
+
+```sh
+ftlc -ffreestanding --native-object -e _start bare.c -o bare.o
+cc -nostdlib -Wl,-T,layout.ld bare.o -o bare.elf
+```
+
+WebAssembly freestanding builds can emit bare modules with explicit exports and memory limits:
+
+```sh
+ftlc -ffreestanding -Wl,--export=entry -Wl,--max-memory=65536 module.c -o module.wasm
+```
+
+## Plugins and pragmas
+
+Plugins are compiled into the compiler binary; they are not loaded at run time. Build `ftlc-plugins` with `sh plugins/build.sh`, then use that binary directly or as the `lzcc` personality (copy or symlink it as `lzcc`). The `lzcc` driver forwards plugin options to the compiler backend:
+
+```sh
+lzcc --plugins
+lzcc --plugin-trace file.cpp -o app
+lzcc --plugin-out=build/plugin-output file.cpp -o app
+lzcc --emit-vscode=.vscode-syntax
+lzcc -Wplugin-<name> file.cpp -o app
+```
+
+Plugins can claim `#pragma` and `_Pragma` names through `.pragmas` and handle them with `.pragma`. The pragma text is passed after line splicing and comment removal, and `_Pragma` generated by a macro is dispatched too. See [Plugins](plugins.md#pragmas-pragma-and-_pragma-hooks) for the API, `PragmaIn` fields, `Out::code` / `Out::string`, and `--plugin-trace`.
+
+The default plugin build also includes an OpenMP stub (`plugins/omp/omp.cpp`): `#pragma omp ...` and `_Pragma("omp ...")` are accepted but intentionally produce no parallel code, so programs remain serial. A plain `ftlc`/`lzcc` binary without plugins lists no plugins for `--plugins` and does not include the stub; use an `ftlc-plugins` build (optionally copied or symlinked as `lzcc`) for plugin support.
+
+## Fork update policy
+
+Self-update is disabled in the fork: `ftlc upgrade` reports that lzcc is updated from the fork and does not install upstream releases. Build or pull the fork and rebuild as described in [Build from source](build.md).
+
+For maintainers, upstream releases are synchronized with merge commits so upstream history and tags remain ancestors of the fork's `master`; backup branches are kept for rewritten work.
+
+## Current scope
+
+- Native object, module, and shared-runtime output is currently x86-64 Linux.
+- Freestanding mode covers x86-64 Linux, AArch64 Linux, and WebAssembly/WASI.
+- The OpenMP plugin is a source-compatibility stub, not parallel OpenMP.
+- The default `ftlc` hosted workflow remains static and unchanged.

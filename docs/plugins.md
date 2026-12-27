@@ -4,8 +4,8 @@ A plugin adds to the language. It runs inside the compiler while your program bu
 a SQL schema or a pattern and turns it into C++ that the compiler checks against your types. Its errors are
 FTLC errors, at the line and column of the file they are about. It costs nothing at run time.
 
-The `ftlc` you install has no plugins. `plugins/` in this repository has three: data, sql and regex. Plugins
-are experimental: how they are written may change between releases.
+The `ftlc` you install has no plugins. `plugins/` in this repository has data (JSON, CSV, TOML), sql,
+regex, and an OpenMP pragma stub. Plugins are experimental: how they are written may change between releases.
 
 ## Build a compiler with plugins
 
@@ -16,12 +16,13 @@ sh plugins/build.sh
 ```
 
 It writes `ftlc-plugins` in the top directory of this repository and lists the plugins in it. `ftlc-plugins`
-is used like `ftlc`, and is as fast. The first run builds it twice: the first build records the precompiled
+is used like `ftlc`, and is as fast; it can also be copied or symlinked as `lzcc` to use plugin options
+(`--plugins`, `--plugin-trace`, `--plugin-out`, `--emit-vscode`) through the driver. The first run builds it twice: the first build records the precompiled
 runtime code that the second one carries, as in [build from source](build.md). Set `FTLC` to build with an
 `ftlc` that is not on the `PATH`.
 
-`plugins/ftlc_plugins.inc` lists the plugins to build in. The script writes it with all five (json, csv,
-toml, sql, re) when it is missing: leave some out, or add your own, and run the script again.
+`plugins/ftlc_plugins.inc` lists the plugins to build in. The script writes it with all six (json, csv,
+toml, sql, re, omp) when it is missing: leave some out, or add your own, and run the script again.
 
 ## data: JSON, CSV and TOML
 
@@ -72,6 +73,12 @@ for (re::Found f : re`[a-z]+`.find_all(text)) n += f.text.size();  // also searc
 ```
 
 Run the example: `./ftlc-plugins plugins/regex/example.cpp -o example && ./example`
+
+## OpenMP stub (`omp`)
+
+`plugins/omp/omp.cpp` claims `omp` pragmas and emits nothing. `#pragma omp ...` and `_Pragma("omp ...")`
+are accepted, but the program remains serial; it is a source-compatibility placeholder, not an OpenMP
+implementation.
 
 ## Pragmas: `#pragma` and `_Pragma` hooks
 

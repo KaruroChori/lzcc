@@ -7,9 +7,12 @@ does not support gives one error (the few noted below throw at run time instead)
 
 ## Building
 
-- The output is one executable: static on Linux; on macOS and Windows it links only the system's own libraries.
-  No shared libraries; `dlopen` returns null.
-- FTLC links only what it compiles: no prebuilt `.o`, `.a` or `.so`. Put a library's sources on the command line.
+- In the default hosted `ftlc` workflow the output is one executable: static on Linux; on macOS and Windows it
+  links only the system's own libraries. No shared libraries; `dlopen` returns null. The fork's `lzcc` and
+  native-object modes add shared libraries, prebuilt objects, and host interoperability; see the
+  [fork guide](fork.md).
+- The default `ftlc` workflow links only what it compiles: no prebuilt `.o`, `.a` or `.so`. Put a library's
+  sources on the command line. `lzcc` links native objects and system libraries in the usual way.
 - All source files of one command are compiled together; each header is read once.
 - A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty; `__has_include` gives 0.
 - `-f` options are a fixed list: an unknown one is an error. `-ffast-math` has no effect.
@@ -19,7 +22,7 @@ does not support gives one error (the few noted below throw at run time instead)
   randomized. `-D_FORTIFY_SOURCE` and `-D_GLIBCXX_ASSERTIONS` have no effect. `-fhardened` turns on heap checks,
   and stack canaries on x86-64; other targets warn and go without canaries.
 - Without `-g` an executable has no symbol table and no unwind tables: `nm` and debuggers see no function names.
-- No OpenMP, no `--coverage`, no sanitizers except `-fsanitize=undefined`.
+- No OpenMP, no `--coverage`, no sanitizers except `-fsanitize=undefined`. The fork has a serial OpenMP pragma stub; see the [fork guide](fork.md).
 
 ## Language
 
@@ -36,7 +39,8 @@ does not support gives one error (the few noted below throw at run time instead)
 - In C++, `offsetof(S, a[n])` needs a constant `n`.
 - A function pointer holds a small number, not a code address. Assembly that calls through one, or puts one on a
   new stack as a return address (hand-written fiber switches), crashes. Call the function by name from a
-  file-scope `asm` block (`call f`, `jmp f`); an `asm` statement inside a function cannot name it yet.
+  file-scope `asm` block (`call f`, `jmp f`); an `asm` statement inside a function cannot name it yet. Native
+  object/C ABI modes bridge function pointers and host callbacks; see the [fork guide](fork.md).
 - Machine code made at run time (a JIT) is callable through a cast pointer with up to 5 integer and 8
   floating-point arguments and a word-sized or `void` result, not variadic.
 

@@ -4,14 +4,15 @@
 ftlc [options] <file.c|file.cpp|file.o>...   # standalone static compiler
 lzcc [options] <file.c|file.cpp|file.o>...   # GCC/Clang-compatible toolchain driver
 ftlc run [options] <file> [args]...          # several files: ftlc run <files>... -- [args]...
-ftlc upgrade [<version>] [--check] [--force]
+ftlc upgrade [<version>] [--check] [--force]  # disabled in the fork
 ftlc help [<topic>]
 ```
 
 The compiler selects its personality from `argv[0]`. `ftlc` keeps the standalone static default; a
 symlink or copy named `lzcc` selects the GCC/Clang-compatible driver. `--driver=ftlc|cc` overrides the
 default explicitly, and the low-level `--native-object`/`--runtime-object`/`--module-object` modes
-remain available from both names.
+remain available from both names. See the [fork guide](fork.md) for the `lzcc` workflow, native
+objects, runtime forwarding, and freestanding builds.
 
 `lzcc` accepts standard GCC/Clang driver options (`-c` for native ELF objects, `-shared` for shared
 libraries, `-fPIC`, `-I/-D/-U`, `-L/-l/-Wl`, `-pthread`, dependency and preprocessing flags) and invokes
@@ -21,22 +22,9 @@ object). `lzcc -shared` links against a cached `libftlc.so` (`LZCC_RUNTIME_DIR` 
 
 ## Runtime symbol forwarding
 
-The runtime always provides its own implementations, including when built as `libftlc.so`. A consumer
-object may instead forward individual runtime symbols to host symbols with `--forward-profile` and
-`--forward-symbol`:
-
-```sh
-lzcc --forward-profile=libc main.c            # default lzcc profile: dlopen/pthread -> host libc
-lzcc --forward-profile=none main.c            # use FTLC runtime implementations
-lzcc --no-forward main.c                      # same, without loading the default profile
-lzcc --forward-symbol=dlopen=my_dlopen main.c # explicit mapping (wins over profiles)
-ftlc --module-object --forward-profile=profiles/libc.forward -o mod.o mod.c
-```
-
-`profiles/libc.forward` is a plain text mapping file (`runtime_symbol[=host_symbol]`, one per line,
-`#` comments). The default `libc` profile is also embedded in the driver, so copied binaries work
-without a `profiles/` directory. Runtime-object builds (`--runtime-object` / `libftlc.so`) ignore
-forwarding and keep their own implementations ready.
+`lzcc` forwards a default set of runtime symbols to the host libc; control it with
+`--forward-profile`, `--forward-symbol`, and `--no-forward`. See the
+[fork guide](fork.md#runtime-symbol-forwarding) for the profile format, the default profile, and examples.
 
 ## Output
 
@@ -52,8 +40,9 @@ ftlc -MD -MF dep.d main.c   # make dependencies (also -MMD -MT -MP)
 `-lm`, `-lpthread`, `-lstdc++` need nothing with `ftlc`; any other library: add its sources. With
 `lzcc`, standard `-l`/`-L` libraries are passed to the external linker.
 
-An object file (`-c`) and an archive of them hold the source text, absolute paths and the `-D` definitions:
-treat them as source; only `ftlc` can link them. To share a program without its source, ship the linked executable.
+An object file made by `ftlc -c` and an archive of them hold the source text, absolute paths and the
+`-D` definitions: treat them as source; only `ftlc` can link them. `lzcc -c` instead produces native ELF
+objects for the system linker. To share a program without its source, ship the linked executable.
 
 ## Speed
 
@@ -110,5 +99,6 @@ ftlc upgrade                    # install the newest release (x86-64 or arm64 Li
 ftlc upgrade --check            # only say whether there is one
 ```
 
-`ftlc upgrade <version>` installs that release, newer or older. `--force` reinstalls this version, or installs
-the latest release when it is older than this one.
+`ftlc upgrade <version>` installs that upstream release, newer or older. `--force` reinstalls this version,
+or installs the latest release when it is older than this one. The fork disables self-update; see the
+[fork guide](fork.md#fork-update-policy).

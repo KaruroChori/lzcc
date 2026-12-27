@@ -97,6 +97,10 @@ void lzcc_help() {
         "  -std=<std>, -Wall, -Werror, -w, -x <lang>\n"
         "  -E, -S, -fsyntax-only\n"
         "  --version, -dumpmachine, --help\n"
+        "  --plugins             list built-in plugins\n"
+        "  --plugin-trace        print plugin-generated code\n"
+        "  --plugin-out=<dir>    where plugins write their files\n"
+        "  --emit-vscode=<dir>   write VS Code grammars for plugins\n"
         "  --forward-profile=<libc|none|file>  runtime-to-host symbol forwarding profile\n"
         "  --forward-symbol=<runtime>[=<host>]  add/override one forwarded symbol\n"
         "  --no-forward          do not load the default libc forwarding profile\n\n"
@@ -188,6 +192,8 @@ LzccOpts lzcc_parse(int argc, char** argv) {
         }
         if (a == "--driver=ftlc") { o.delegate_ftlc = true; continue; }
         if (a == "--driver=cc") continue;
+        if (a == "--plugins" || a.starts_with("--emit-vscode=")) { o.delegate_ftlc = true; continue; }
+        if (a == "--plugin-trace" || a.starts_with("--plugin-out=")) { o.cflags.push_back(a); continue; }
         if (a == "--help" || a == "-h" || a == "help") { o.help = true; continue; }
         if (a == "--version" || a == "-V") { o.version = true; continue; }
         if (a == "-dumpmachine") { o.dumpmachine = true; continue; }

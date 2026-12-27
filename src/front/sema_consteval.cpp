@@ -2027,15 +2027,17 @@ struct ConstEval {
             if (mn.contains("__ftl_meta_identifier")) {
                 u64 id = info_arg(0);
                 const Parser::MetaInfo* mi = p->meta_info(id);
-                StringView name;
-                if (mi && mi->kind == Parser::MetaInfo::Member && mi->owner && mi->owner->sd && mi->field < mi->owner->sd->fields.size())
-                    name = interner().name(mi->owner->sd->fields[mi->field].name);
-                u32 b = new_lasting_block(name.size() + 1);
-                if (!ok) return 0;
-                std::memcpy(data(b), name.data(), name.size());
-                data(b)[name.size()] = 0;
-                mem[b].written = mem[b].named = true;
-                return ptr_of(b, 0);
+                if (!mi || mi->kind != Parser::MetaInfo::Member || !mi->owner || !mi->owner->sd
+                    || mi->field >= mi->owner->sd->fields.size())
+                    return 0;
+                u32 sym = mi->owner->sd->fields[mi->field].name;
+                auto it = p->meta_ident_strs_.find(sym);
+                if (it == p->meta_ident_strs_.end()) {
+                    i64 idx = i64(p->prog_.strings->size());
+                    p->prog_.strings->push_back(String(interner().name(sym)));
+                    it = p->meta_ident_strs_.emplace(sym, idx).first;
+                }
+                return str_addr(it->second);
             }
             if (mn.contains("__ftl_meta_extract")) {
                 const Parser::MetaInfo* mi = p->meta_info(info_arg(0));

@@ -69,17 +69,3 @@ template <class R> consteval meta::info define_static_array(R&& r) { return 0; }
 template <class R> consteval const char* define_static_string(R&& r) { return ""; }
 template <class T> consteval const T* define_static_object(T&& v) { return &v; }
 } // namespace std
-consteval bool is_same_type(unsigned long a, unsigned long b) { return std::meta::is_same_type(a, b); }
-consteval unsigned long type_of(unsigned long r) { return std::meta::type_of(r); }
-consteval unsigned long remove_const(unsigned long r) { return std::meta::remove_const(r); }
-consteval unsigned long remove_cvref(unsigned long r) { return std::meta::remove_cvref(r); }
-consteval bool is_structural_type(unsigned long r) { return std::meta::is_structural_type(r); }
-consteval bool is_class_type(unsigned long r) { return std::meta::is_class_type(r); }
-consteval bool is_lvalue_reference_type(unsigned long r) { return std::meta::is_lvalue_reference_type(r); }
-consteval unsigned long object_of(unsigned long r) { return std::meta::object_of(r); }
-template <class T> consteval T extract(unsigned long r) { return std::meta::extract<T>(r); }
-template <class T, class R> consteval unsigned long substitute(T t, R r) { return std::meta::substitute(t, r); }
-template <class T> consteval unsigned long reflect_constant(T r) { return std::meta::reflect_constant(r); }
-template <class T> consteval unsigned long reflect_object(T r) { return std::meta::reflect_object(r); }
-template <class T> consteval unsigned long reflect_constant_string(T r) { return std::meta::reflect_constant_string(r); }
-template <class T> consteval unsigned long reflect_constant_array(T r) { return std::meta::reflect_constant_array(r); }

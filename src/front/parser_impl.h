@@ -653,6 +653,7 @@ class Parser {
     Vec<MetaInfo> meta_infos_;
     UnorderedMap<Type*, u64> meta_type_ids_;
     UnorderedMap<Expr*, u64> meta_annotation_ids_;
+    UnorderedMap<u32, i64> meta_ident_strs_;
     u64 meta_type_info(Type* t) {
         if (!t) return 0;
         if (auto it = meta_type_ids_.find(t); it != meta_type_ids_.end()) return it->second;

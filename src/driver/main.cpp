@@ -2261,6 +2261,26 @@ String asm_preprocess(const Options& opt, const char* path, StringView text, boo
 #endif
 }
 
+String meta_compat_predefs() {
+    static constexpr const char* text = R"FTL(#include <meta>
+consteval bool is_same_type(unsigned long a, unsigned long b) { return std::meta::is_same_type(a, b); }
+consteval unsigned long type_of(unsigned long r) { return std::meta::type_of(r); }
+consteval unsigned long remove_const(unsigned long r) { return std::meta::remove_const(r); }
+consteval unsigned long remove_cvref(unsigned long r) { return std::meta::remove_cvref(r); }
+consteval bool is_structural_type(unsigned long r) { return std::meta::is_structural_type(r); }
+consteval bool is_class_type(unsigned long r) { return std::meta::is_class_type(r); }
+consteval bool is_lvalue_reference_type(unsigned long r) { return std::meta::is_lvalue_reference_type(r); }
+consteval unsigned long object_of(unsigned long r) { return std::meta::object_of(r); }
+template <class T> consteval T extract(unsigned long r) { return std::meta::extract<T>(r); }
+template <class T, class R> consteval unsigned long substitute(T t, R r) { return std::meta::substitute(t, r); }
+template <class T> consteval unsigned long reflect_constant(T r) { return std::meta::reflect_constant(r); }
+template <class T> consteval unsigned long reflect_object(T r) { return std::meta::reflect_object(r); }
+template <class T> consteval unsigned long reflect_constant_string(T r) { return std::meta::reflect_constant_string(r); }
+template <class T> consteval unsigned long reflect_constant_array(T r) { return std::meta::reflect_constant_array(r); }
+)FTL";
+    return String(text);
+}
+
 Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* dirs = nullptr, usize k = 0) {
     Unit u;
     StringView in(path);
@@ -2283,6 +2303,7 @@ Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* d
     u.x87_long_double = i8(opt.x87_long_double), u.zmm = opt.zmm, u.macro_prefix_map = opt.macro_prefix_map;
     u.strict_std = opt.strict_std;
     u.cxx26 = opt.cxx26, u.reflection = opt.reflection, u.contracts = u.cxx ? opt.contracts : 0;
+    if (u.cxx && u.cxx26 && u.reflection) u.predefs.insert(0, meta_compat_predefs());
     u.exceptions = opt.exceptions, u.rtti = opt.rtti;
     u.opt_level = opt.opt_level;
     u.isa = opt.isa;
@@ -3189,6 +3210,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         if (warn_requested(Warn::Include)) main_text = src, hygiene = true;
         code_flags(opt);
         cxx = input_lang(opt, opt.input) == Options::Lang::Cxx;
+        if (!units && cxx && opt.cxx26 && opt.reflection) opt.predefs.insert(0, meta_compat_predefs());
         u64 macro_isa = pragma_target_isa(src, opt.isa);
         opt.isa &= macro_isa;
         if (opt.strict_ansi & (cxx ? 2 : 1)) opt.predefs.insert(0, "#define __STRICT_ANSI__ 1\n");

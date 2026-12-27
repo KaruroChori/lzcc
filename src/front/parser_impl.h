@@ -641,7 +641,6 @@ class Parser {
     UnorderedMap<u32, void*> c_enum_tags_;
     UnorderedMap<Stmt*, Type*> bigint_switch_ty_;
     UnorderedMap<Stmt*, Expr*> wide_case_;
-    int static_counter_ = 0;
     int hidden_counter_ = 0;
     struct FnStatic {
         Func* fn;
@@ -2402,6 +2401,27 @@ class Parser {
         g->data.assign(ty->size, 0);
         prog_.globals.push_back(g);
         return g;
+    }
+    String static_global_name(StringView base, SrcLoc loc, const Func* f = nullptr) {
+        if (!f) f = fn_;
+        u64 h = 0xcbf29ce484222325ull;
+        auto mix = [&](StringView s) {
+            for (unsigned char c : s) h = (h ^ c) * 0x100000001b3ull;
+            h = (h ^ 0xff) * 0x100000001b3ull;
+        };
+        auto mix_u32 = [&](u32 v) {
+            for (int i = 0; i < 4; ++i) h = (h ^ ((v >> (i * 8)) & 0xff)) * 0x100000001b3ull;
+            h = (h ^ 0xff) * 0x100000001b3ull;
+        };
+        if (f) mix(interner().name(f->name));
+        mix(base);
+        mix_u32(loc.line);
+        mix_u32(loc.col);
+        static constexpr char hex[] = "0123456789abcdef";
+        char suffix[17];
+        for (int i = 0; i < 16; ++i) suffix[i] = hex[(h >> (60 - i * 4)) & 15];
+        suffix[16] = 0;
+        return String(base) + ".s" + suffix;
     }
     Stmt* static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u8& dcv, Type*& auto_first);
     Expr* static_ref_init(Var* g, Expr* init, SrcLoc loc);

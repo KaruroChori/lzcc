@@ -122,7 +122,7 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     for (usize i = 0; i < live.size(); ++i) {
         if (!live[i]) continue;
         const auto& g = m.globals[i];
-        if (!g.exported || g.common || g.name.empty()) continue;
+        if ((!g.exported && !(g.runtime && g.weak && !g.external)) || g.common || g.name.empty()) continue;
         const String& sym = g.link_name.empty() ? g.name : g.link_name;
         if (!symbol_names.insert(sym).second) continue;
         global_symbols[i] = u32(symbols.size());
@@ -130,6 +130,15 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
                            0, u16(globals[i].symbol), u64(max<i64>(globals[i].offset, 0)), g.size});
     }
     symbols[Tdata].st_size = bytes[Tdata].size();
+    auto gaddr = [&](usize i) -> Address {
+        const Global& g = m.globals[i];
+        return !g.exported && g.runtime && g.weak && !g.external && global_symbols[i] ? Address{global_symbols[i], 0} : globals[i];
+    };
+    auto tlsaddr = [&](usize i) -> Address {
+        const Global& g = m.globals[i];
+        if (!g.exported && g.runtime && g.weak && !g.external && global_symbols[i]) return {global_symbols[i], 0};
+        return tls_symbols[i] ? Address{tls_symbols[i], 0} : globals[i];
+    };
     auto fix = [&](u32 k, u64 at, u32 type, Address a, i64 addend) {
         rel[k].push_back({at, (u64(a.symbol) << 32) | type, a.offset + addend});
     };
@@ -169,7 +178,7 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
                 fix(globals[i].symbol, globals[i].offset + r.offset, abs64, {Text, fn->text_pos}, r.addend);
             } else
                 fix(globals[i].symbol, globals[i].offset + r.offset, abs64,
-                    r.global_index >= 0 ? globals[r.global_index] : literals[r.string_index], r.addend);
+                    r.global_index >= 0 ? gaddr(usize(r.global_index)) : literals[r.string_index], r.addend);
     }
     UnorderedMap<String, u32> imports;
     for (const Reloc& r : img.relocs) {
@@ -194,26 +203,14 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
             fix(Text, r.at, abs32, {Text, off}, 0);
             break;
         }
-        case RelocKind::TpOff32: fix(Text, r.at, tpoff32, globals[r.index], r.addend); break;
-        case RelocKind::GotPcRel: {
-            Address a = global_symbols[r.index] ? Address{global_symbols[r.index], 0} : globals[r.index];
-            fix(Text, r.at, gotpc, a, r.addend - 4);
-            break;
-        }
-        case RelocKind::GotTpOff: {
-            Address a = tls_symbols[r.index] ? Address{tls_symbols[r.index], 0} : globals[r.index];
-            fix(Text, r.at, gottpoff, a, r.addend - 4);
-            break;
-        }
-        case RelocKind::TlsGd: {
-            Address a = tls_symbols[r.index] ? Address{tls_symbols[r.index], 0} : globals[r.index];
-            fix(Text, r.at, tlsgd, a, r.addend - 4);
-            break;
-        }
+        case RelocKind::TpOff32: fix(Text, r.at, tpoff32, gaddr(r.index), r.addend); break;
+        case RelocKind::GotPcRel: fix(Text, r.at, gotpc, gaddr(r.index), r.addend - 4); break;
+        case RelocKind::GotTpOff: fix(Text, r.at, gottpoff, tlsaddr(r.index), r.addend - 4); break;
+        case RelocKind::TlsGd: fix(Text, r.at, tlsgd, tlsaddr(r.index), r.addend - 4); break;
         case RelocKind::Abs32Code: fix(Text, r.at, abs32, {Text, 0}, r.addend); break;
         case RelocKind::Abs32: case RelocKind::Rel32: {
             bool pc = r.kind == RelocKind::Rel32;
-            fix(Text, r.at, pc ? pc32 : abs32, r.is_string ? literals[r.index] : globals[r.index], r.addend - (pc ? 4 : 0));
+            fix(Text, r.at, pc ? pc32 : abs32, r.is_string ? literals[r.index] : gaddr(r.index), r.addend - (pc ? 4 : 0));
             break;
         }
         default: fatal("unsupported relocation in native object");

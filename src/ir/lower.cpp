@@ -440,10 +440,11 @@ class Lowerer {
             gl.size = u32(max<usize>(g->ty->size, gl.data.size()));
             u32 by_size = gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : 1;
             gl.align = max<u32>(max<u32>(g->ty->align, g->align), by_size);
-            gl.external = g->undefined || g->weak_undef || (Ftl::external_runtime && g->runtime);
+            const bool runtime_external = Ftl::external_runtime && g->runtime;
+            gl.external = g->undefined || g->weak_undef;
             gl.internal = g->internal;
             gl.runtime = g->runtime;
-            gl.weak = g->weak || g->weak_undef;
+            gl.weak = g->weak || g->weak_undef || (runtime_external && !gl.external);
             gl.common = g->common && !gl.external && !gl.weak && !gl.internal;
             gl.zero = !gl.external && g->relocs.empty()
                 && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
@@ -451,7 +452,7 @@ class Lowerer {
             gl.lazy_guard = g->lazy_guard;
             gl.readonly = !gl.external && g->ro_image && !g->tls && !g->lazy_guard && !has_mutable(g->ty);
             if (gl.external) gl.data.clear();
-            if ((Ftl::runtime_object && !gl.external) || (Ftl::external_runtime && g->runtime))
+            if ((Ftl::runtime_object && !gl.external) || runtime_external)
                 gl.link_name = runtime_symbol_name(gl.name);
             if (Ftl::native_object && g->host_names[2] && !gl.external)
                 gl.link_name = String(interner().name(g->host_names[2] - 1));
@@ -463,6 +464,7 @@ class Lowerer {
                    && !gl.name.starts_with("__ftl_") && gl.name[0] != '.'
                    && gl.name.find_first_of(".<> :") == StringView::npos);
             if (Ftl::native_object && g->host_names[2] && !gl.external) gl.exported = true;
+            if (runtime_external && !gl.external) gl.exported = false;
             mod.lazy_guards |= g->lazy_guard;
             for (auto& r : g->relocs) {
                 if (r.target && r.target->weak_undef) [[unlikely]] {

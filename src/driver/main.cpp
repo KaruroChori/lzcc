@@ -250,13 +250,30 @@ String ftlc_profile_path(const String& spec) {
     return spec;
 }
 
+static constexpr StringView lzcc_default_libc_profile =
+    "dlopen=dlopen\n"
+    "dlsym=dlsym\n"
+    "dlclose=dlclose\n"
+    "dlerror=dlerror\n"
+    "pthread_create=pthread_create\n"
+    "pthread_join=pthread_join\n"
+    "pthread_detach=pthread_detach\n"
+    "pthread_exit=pthread_exit\n";
+
 bool ftlc_read_forward_profile(const String& spec, Vec<Pair<String, String>>& out, String& err) {
     String path = ftlc_profile_path(spec);
+    String data;
+    bool builtin = false;
     if (access(path.c_str(), R_OK) != 0) {
-        err = String("cannot open profile '") + spec + "': " + std::strerror(errno);
-        return false;
+        if (spec != "libc" && spec != "libc.forward") {
+            err = String("cannot open profile '") + spec + "': " + std::strerror(errno);
+            return false;
+        }
+        builtin = true;
+        data = String(lzcc_default_libc_profile);
+    } else {
+        data = read_file(path.c_str());
     }
-    String data = read_file(path.c_str());
     usize at = 0;
     while (at <= data.size()) {
         usize end = data.find('\n', at);
@@ -275,7 +292,7 @@ bool ftlc_read_forward_profile(const String& spec, Vec<Pair<String, String>>& ou
         StringView from = trim(eq == StringView::npos ? line : line.substr(0, eq));
         StringView to = trim(eq == StringView::npos ? line : line.substr(eq + 1));
         if (from.empty() || to.empty()) {
-            err = String("malformed forwarding profile '") + path + "'";
+            err = String("malformed forwarding profile '") + (builtin ? String("libc (built-in)") : path) + "'";
             return false;
         }
         out.push_back({String(from), String(to)});

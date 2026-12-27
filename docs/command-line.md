@@ -34,8 +34,9 @@ ftlc --module-object --forward-profile=profiles/libc.forward -o mod.o mod.c
 ```
 
 `profiles/libc.forward` is a plain text mapping file (`runtime_symbol[=host_symbol]`, one per line,
-`#` comments). Runtime-object builds (`--runtime-object` / `libftlc.so`) ignore forwarding and keep
-their own implementations ready.
+`#` comments). The default `libc` profile is also embedded in the driver, so copied binaries work
+without a `profiles/` directory. Runtime-object builds (`--runtime-object` / `libftlc.so`) ignore
+forwarding and keep their own implementations ready.
 
 ## Output
 

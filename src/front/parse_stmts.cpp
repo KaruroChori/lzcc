@@ -1490,7 +1490,7 @@ void Parser::bind_names(Var* obj, const Vec<u32>& names, Vec<Stmt*>& out, SrcLoc
     auto add_local = [&](u32 name, Type* ty, SrcLoc at) {
         if (!global) return Parser::add_local(name, ty, at);
         String gn(interner().name(name));
-        if (depth()) gn += "." + std::to_string(static_counter_++);
+        if (depth()) gn = static_global_name(gn, at);
         Var* g = new_global(gn, ty);
         g->tls = obj->tls;
         declare(name, EntryKind::Var, g, 0, at);
@@ -1777,7 +1777,7 @@ Stmt* Parser::local_decl() {
                 bind_names(hv, names, group->list(), loc);
                 return group;
             }
-            Var* done = new_global("__sb.once." + std::to_string(static_counter_++), int_type);
+            Var* done = new_global(static_global_name("__sb.once", loc), int_type);
             done->tls = hv->tls;
             Stmt* once = mk_stmt(StmtKind::If, loc);
             once->expr = bin(ExprKind::Eq, int_type, var_ref(done, loc), int_lit(0, int_type, loc));
@@ -1950,7 +1950,7 @@ Stmt* Parser::local_decl() {
             bool again = fs && fs->first;
             Var* g = again ? fs->first : arena().make<Var>();
             if (fs) fs->first = g, g->relocs.clear();
-            String uname = String(interner().name(name)) + "." + std::to_string(static_counter_++);
+            String uname = static_global_name(interner().name(name), dloc);
             g->name = interner().intern(uname);
             g->ty = ty, g->loc = dloc;
             g->global = true;

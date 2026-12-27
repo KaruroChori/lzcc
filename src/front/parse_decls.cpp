@@ -7025,7 +7025,7 @@ void Parser::static_dtor_only(Var* g, usize n_objs, SrcLoc loc, bool lazy, bool 
 
 void Parser::to_static(Var* v, Func* f, const String& prefix) {
     std::erase(f->locals, v), std::erase(temps_, v);
-    v->name = interner().intern(prefix + "." + std::to_string(static_counter_++));
+    v->name = interner().intern(static_global_name(prefix, v->loc, f));
     v->global = true, v->is_temp = false, v->data.assign(v->ty->size, 0);
     prog_.globals.push_back(v);
 }

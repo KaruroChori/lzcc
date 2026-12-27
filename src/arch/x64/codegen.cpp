@@ -2839,7 +2839,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
     bool is_imm32(Inst* v) const { return v->op == Op::Const && fits_i32(v->imm); }
     static constexpr i32 sym_placeholder = INT32_MAX;
     bool is_got_global(i32 idx) const {
-        return Ftl::pic && idx >= 0 && usize(idx) < mod_.globals.size() && mod_.globals[idx].external && !mod_.globals[idx].tls;
+        if (!Ftl::pic || idx < 0 || usize(idx) >= mod_.globals.size()) return false;
+        const Global& g = mod_.globals[idx];
+        return !g.tls && (g.external || (g.runtime && g.weak && !g.exported));
     }
     bool is_got_sym(Inst* v) const { return v->op == Op::GlobalAddr && is_got_global(v->imm); }
     void emit_got_tp(i32 sym, Reg r) {
@@ -8622,7 +8624,7 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
     h.w.clear();
     h.field("ftlc function code 3").field(salt);
     key_u64(h, o.isa & (Avx | Bmi | Bmi2 | Lzcnt));
-    key_u64(h, u64(o.optimize) | u64(o.stack_protector) << 5 | u64(o.frame_pointer) << 9);
+    key_u64(h, u64(o.optimize) | u64(o.stack_protector) << 5 | u64(o.frame_pointer) << 9 | u64(Ftl::pic) << 10);
     key_u64(h, u64(m.avx2) | u64(m.zmm) << 1 | u64(m.popcnt) << 2 | u64(m.fma) << 3 | u64(m.avx512) << 4
                    | u64(m.null_checks) << 5 | u64(m.optimize_size) << 6);
     if (f.raises_isa) key_u64(h, f.target_isa);

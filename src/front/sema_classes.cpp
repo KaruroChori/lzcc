@@ -8627,7 +8627,7 @@ Expr* Parser::static_ref_init(Var* g, Expr* init, SrcLoc loc) {
                 && is_base_of(bt, Types::unqual(init->ty), nullptr)
             ? Types::unqual(init->ty)
             : bt;
-        Var* t = new_global(String(interner().name(g->name)) + ".ref" + std::to_string(static_counter_++), tt);
+        Var* t = new_global(static_global_name(String(interner().name(g->name)) + ".ref", loc), tt);
         t->tls = g->tls;
         Expr* c = tt->is_class()                                                  ? init_object(t, init, loc)
             : tt->kind == TypeKind::Array && init->kind == ExprKind::InitList ? class_array_init(var_ref(t, loc), init, loc)
@@ -8667,7 +8667,7 @@ void Parser::flex_storage(Var* g, Type* ty, Expr* init) {
 Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u8& dcv, Type*& auto_first) {
     bool is_const = ds.is_const || ds.is_constexpr, tls = ds.is_tls;
     bool no_ptr_int = exchange(ce_no_ptr_int_, false);
-    String uname = String(interner().name(name)) + "." + std::to_string(static_counter_++);
+    String uname = static_global_name(interner().name(name), loc);
     Pair<Var*, Var*>* fs = field_static();
     Var* g = fs && fs->first ? fs->first : new_global(uname, ty);
     g->loc = loc;

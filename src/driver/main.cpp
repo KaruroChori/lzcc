@@ -222,6 +222,68 @@ struct LinkFlags {
     bool frame_pointer = false;
 };
 
+String ftlc_profile_path(const String& spec) {
+    if (spec.empty()) return spec;
+    if (access(spec.c_str(), R_OK) == 0) return spec;
+    String name = spec;
+    if (!name.ends_with(".forward")) name += ".forward";
+    Vec<String> dirs;
+    if (const char* d = std::getenv("LZCC_PROFILE_DIR"); d && *d) dirs.push_back(String(d));
+    dirs.push_back("profiles");
+    char exe[4096];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n > 0) {
+        exe[n] = 0;
+        String path(exe, usize(n));
+        usize slash = path.rfind('/');
+        if (slash != String::npos) {
+            String dir = path.substr(0, slash);
+            dirs.push_back(dir + "/profiles");
+            dirs.push_back(dir + "/../profiles");
+            dirs.push_back(dir + "/../../profiles");
+        }
+    }
+    for (const String& d : dirs) {
+        String p = d + "/" + name;
+        if (access(p.c_str(), R_OK) == 0) return p;
+    }
+    return spec;
+}
+
+bool ftlc_read_forward_profile(const String& spec, Vec<Pair<String, String>>& out, String& err) {
+    String path = ftlc_profile_path(spec);
+    if (access(path.c_str(), R_OK) != 0) {
+        err = String("cannot open profile '") + spec + "': " + std::strerror(errno);
+        return false;
+    }
+    String data = read_file(path.c_str());
+    usize at = 0;
+    while (at <= data.size()) {
+        usize end = data.find('\n', at);
+        if (end == String::npos) end = data.size();
+        StringView line(data.data() + at, end - at);
+        at = end + 1;
+        auto trim = [](StringView v) {
+            while (!v.empty() && (v.front() == ' ' || v.front() == '\t' || v.front() == '\r')) v.remove_prefix(1);
+            while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r')) v.remove_suffix(1);
+            return v;
+        };
+        if (usize hash = line.find('#'); hash != StringView::npos) line = line.substr(0, hash);
+        line = trim(line);
+        if (line.empty()) continue;
+        usize eq = line.find('=');
+        StringView from = trim(eq == StringView::npos ? line : line.substr(0, eq));
+        StringView to = trim(eq == StringView::npos ? line : line.substr(eq + 1));
+        if (from.empty() || to.empty()) {
+            err = String("malformed forwarding profile '") + path + "'";
+            return false;
+        }
+        out.push_back({String(from), String(to)});
+        if (end == data.size()) break;
+    }
+    return true;
+}
+
 struct Options {
     const char* input = nullptr;
     Vec<const char*> inputs;
@@ -267,6 +329,7 @@ struct Options {
     Vec<Pair<String, String>> forward_symbols;
     bool freestanding = false;
     String entry = "_start";
+    bool entry_set = false;
     bool compile_only = false;
     bool syntax_only = false;
     u8 test_crash = 0;
@@ -352,6 +415,9 @@ static u64 target_attr_isa_x64(StringView spec) {
 #define FTLC_VERSION_FULL ""
 #endif
 
+bool lzcc_cli_mode = false;
+String cli_display_name;
+
 String target_triple() {
     const char* wasm = Ftl::target_ptr_size == 8 ? "wasm64" : "wasm32";
     String arch = Ftl::per_arch<const char*>("x86_64", Ftl::target_os_macos ? "arm64" : "aarch64", wasm);
@@ -361,7 +427,7 @@ String target_triple() {
 
 void print_version(FILE* to) {
     const char* stamp = std::getenv("FTLC_BUILD_STAMP") && *FTLC_VERSION_FULL ? FTLC_VERSION_FULL : nullptr;
-    std::fprintf(to, "ftlc %s (%s%s)%s%s\n", ftlc_public_version, Ftl::target_name().c_str(),
+    std::fprintf(to, "%s %s (%s%s)%s%s\n", lzcc_cli_mode ? "lzcc" : "ftlc", ftlc_public_version, Ftl::target_name().c_str(),
                  !(Ftl::target_is_x64 && Ftl::target_os_linux) ? ", experimental" : "", stamp ? ", build " : "",
                  stamp ? stamp : "");
 }
@@ -398,19 +464,14 @@ constexpr bool cross_compiler = !(Ftl::arch_info.arch == Ftl::Arch::A64 && Ftl::
 #else
 constexpr bool cross_compiler = true;
 #endif
-String program_name() { return cross_compiler ? "ftlc-" + Ftl::target_name() : String("ftlc"); }
+String program_name() {
+    if (!cli_display_name.empty()) return cli_display_name;
+    return cross_compiler ? "ftlc-" + Ftl::target_name() : String("ftlc");
+}
 
 constexpr Pair<const char*, const char*> help_topics[] = {
     {"output",
      "-o <file>\twrite the program to <file> (default: a.out)\n"
-#if defined(FTL_ARCH_X64) && defined(FTL_OS_LINUX)
-     "--native-object\twrite one ELF object for cc -no-pie (requires -o)\n"
-     "--runtime-object\twrite the FTLC runtime once as a native object\n"
-     "--external-runtime\tnative object expects a separate --runtime-object\n"
-     "--forward-symbol=<from>[=<to>]\tforward a runtime symbol to a host symbol\n"
-     "--module-object\twrite a PIC main-less native module with external runtime\n"
-     "--shared-object\talias for --module-object that explicitly enables PIC\n"
-#endif
      "-c\tcompile only: one .o file per source file\n"
      "-S\twrite an assembly listing (.s)\n"
      "-g\tadd debug information (-O0 unless -O is given)\n"
@@ -429,7 +490,17 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "--cache=off\tdo not use the cache (wins over FTLC_CACHE=1)\n"
      "--cache=stats\tshow where the cache is and how large\n"
      "--cache=clear\tempty the cache\n"
-     "--version, -V\tprint the version\n"},
+     "--version, -V\tprint the version\n"
+#if defined(FTL_ARCH_X64) && defined(FTL_OS_LINUX)
+     "@Native objects (x86-64 Linux)\n"
+     "--native-object\twhole-program ELF object for cc -no-pie (requires -o)\n"
+     "--external-runtime\tnative object references a separate --runtime-object\n"
+     "--runtime-object\temit the FTLC runtime as a native object (no inputs)\n"
+     "--module-object\tmain-less PIC native module (implies --external-runtime)\n"
+     "-fPIC\temit position-independent code for native/module objects\n"
+     "--forward-symbol=<from>[=<to>]\tforward a runtime symbol to a host symbol\n"
+#endif
+     },
     {"language",
      "-x <lang>\ttreat the next inputs as c, c++, assembler or\n"
      "\tassembler-with-cpp (default: by extension)\n"
@@ -705,8 +776,8 @@ String help_lines(StringView text, bool c) {
     const char* B = c ? "\x1b[1m" : "";
     const char* R = c ? "\x1b[0m" : "";
     std::fprintf(
-        stderr, "%sftlc:%s %serror:%s %s%s%s\n", B, R, c ? "\x1b[1;31m" : "", R, problem, arg ? " " : "",
-        arg ? arg : ""
+        stderr, "%s%s:%s %serror:%s %s%s%s\n", B, lzcc_cli_mode ? "lzcc" : "ftlc", R, c ? "\x1b[1;31m" : "", R,
+        problem, arg ? " " : "", arg ? arg : ""
     );
     if (!usage_line) std::exit(2);
     String p = program_name();
@@ -963,8 +1034,19 @@ Options parse_args(int argc, char** argv) {
             if (from.empty() || to.empty()) option_error("'%s': forward-symbol expects <from>[=<to>]", a.c_str());
             o.forward_symbols.push_back({from, to});
         }
-        else if ((a == "-e" || a == "--entry") && i + 1 < argc) o.entry = argv[++i];
-        else if (a.starts_with("--entry=")) o.entry = a.substr(8);
+        else if (a.starts_with("--forward-profile=")) {
+            String spec = a.substr(18);
+            if (spec == "none") o.forward_symbols.clear();
+            else {
+                Vec<Pair<String, String>> loaded;
+                String err;
+                if (!ftlc_read_forward_profile(spec, loaded, err)) option_error("'%s': %s", a.c_str(), err.c_str());
+                for (auto& p : loaded) o.forward_symbols.push_back(std::move(p));
+            }
+        }
+        else if (a == "--no-forward" || a == "-fno-forward-runtime") o.forward_symbols.clear();
+        else if ((a == "-e" || a == "--entry") && i + 1 < argc) o.entry = argv[++i], o.entry_set = true;
+        else if (a.starts_with("--entry=")) o.entry = a.substr(8), o.entry_set = true;
         else if (a == "-c") o.compile_only = true;
         else if (a == "-E") o.preprocess = true;
         else if (a == "-P") o.linemarkers = false;
@@ -1325,6 +1407,12 @@ Options parse_args(int argc, char** argv) {
         option_error("--external-runtime cannot be combined with -ffreestanding");
     if (o.module_object && o.freestanding)
         option_error("--module-object cannot be combined with -ffreestanding");
+    if (o.module_object && o.pic_given && o.pic == 0)
+        option_error("--module-object requires PIC; remove -fno-pic");
+    if (!o.forward_symbols.empty() && (!o.native_object || o.freestanding))
+        option_error("--forward-symbol requires native-object mode (--native-object, --runtime-object, or --module-object)");
+    if (o.entry_set && !o.freestanding)
+        option_error("-e/--entry is only valid with -ffreestanding");
     if (o.inputs.empty() && !o.runtime_object) usage("no input files", nullptr, true);
     if (o.native_object && (o.compile_only || o.assembly || o.preprocess || !o.output_set))
         option_error("--native-object requires -o app.o and a whole program");
@@ -3755,10 +3843,45 @@ static void catch_crashes(const Vec<const char*>& inputs) {
 #endif
 }
 
+#include "driver/lzcc.cpp"
+
 int main_on_large_stack(int argc, char** argv) {
     using namespace Ftl;
     auto [rsp_argc, rsp_argv] = expand_response_files(argc, argv);
     argc = rsp_argc, argv = rsp_argv;
+    StringView base_name = argv[0] ? StringView(argv[0]) : StringView("");
+    if (usize slash = base_name.rfind('/'); slash != StringView::npos) base_name = base_name.substr(slash + 1);
+    bool invoked_lzcc = base_name.starts_with("lzcc");
+    if (invoked_lzcc) lzcc_cli_mode = true, cli_display_name = String(base_name.empty() ? "lzcc" : base_name);
+    Vec<const char*> filtered;
+    filtered.reserve(usize(argc));
+    filtered.push_back(argv[0]);
+    int driver_override = 0;
+    for (int i = 1; i < argc; ++i) {
+        StringView a(argv[i]);
+        if (a.starts_with("--driver=")) {
+            StringView v = a.substr(9);
+            if (v == "ftlc") driver_override = 1;
+            else if (v == "cc") driver_override = 2;
+            else option_error("'--driver=' expects ftlc or cc");
+            continue;
+        }
+        filtered.push_back(argv[i]);
+    }
+    argc = int(filtered.size());
+    filtered.push_back(nullptr);
+    argv = const_cast<char**>(filtered.data());
+    bool native_flag = false;
+    for (int i = 1; i < argc; ++i) {
+        StringView a(argv[i]);
+        if (a == "--native-object" || a == "--runtime-object" || a == "--external-runtime" || a == "--module-object" ||
+            a == "--shared-object")
+            native_flag = true;
+    }
+    bool use_lzcc_driver = (driver_override == 2 || (driver_override == 0 && invoked_lzcc)) && !native_flag;
+    if (std::getenv("LZCC_BACKEND") && *std::getenv("LZCC_BACKEND")) use_lzcc_driver = false;
+    if (driver_override == 1) use_lzcc_driver = false;
+    if (use_lzcc_driver) return lzcc_driver(argc, argv);
     if (argc >= 2 && std::strcmp(argv[1], "help") == 0) help(argc > 2 ? argv[2] : nullptr);
     if (argc >= 2 && std::strcmp(argv[1], "run") == 0) return Run::main(argc, argv, 2, false);
     if (argc >= 2 && std::strcmp(argv[1], "upgrade") == 0)

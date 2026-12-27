@@ -305,7 +305,7 @@ struct LowerShared {
         u32 index;
     };
     StringView forward_target(const Func* f) const {
-        if (!Ftl::c_abi || !f || !f->runtime) return {};
+        if (!Ftl::c_abi || Ftl::runtime_object || !f || !f->runtime) return {};
         StringView name = interner().name(f->name);
         auto it = Ftl::runtime_forward_symbols.find(String(name));
         if (it != Ftl::runtime_forward_symbols.end()) return it->second;
@@ -556,9 +556,6 @@ class Lowerer {
                 continue;
             }
             if (g->runtime && target_host_function(irf->name)) continue;
-            constexpr StringView libc = "__ftl_libc_";
-            if (native_object && g->runtime && irf->name.starts_with(libc))
-                mod.host_imports[irf].second = irf->name.substr(libc.size());
             if (mod.host_imports.contains(irf)) continue;
             opts.undefined->push_back({g, u, irf});
         }

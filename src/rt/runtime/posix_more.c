@@ -918,24 +918,19 @@ void syslog(int pri, const char* f, ...) {
 }
 typedef struct { const char* dli_fname; void* dli_fbase; const char* dli_sname; void* dli_saddr; } Dl_info;
 static int __ftl_dl_failed;
-void* __ftl_libc_dlopen(const char*, int);
-void* __ftl_libc_dlsym(void*, const char*);
-int __ftl_libc_dlclose(void*);
-char* __ftl_libc_dlerror(void);
 void* dlopen(const char* file, int mode) {
-  if (__builtin_ftl_native_object()) return __ftl_libc_dlopen(file, mode);
+  (void)file; (void)mode;
   return __ftl_dl_failed = 1, (void*)0;
 }
 void* dlsym(void* handle, const char* name) {
-  if (__builtin_ftl_native_object()) return __ftl_libc_dlsym(handle, name);
+  (void)handle; (void)name;
   return __ftl_dl_failed = 1, (void*)0;
 }
 int dlclose(void* handle) {
-  if (__builtin_ftl_native_object()) return __ftl_libc_dlclose(handle);
+  (void)handle;
   return __ftl_dl_failed = 1, -1;
 }
 char* dlerror(void) {
-  if (__builtin_ftl_native_object()) return __ftl_libc_dlerror();
   int failed = __ftl_dl_failed;
   __ftl_dl_failed = 0;
   return failed ? "FTLC does not support dynamic loading" : 0;

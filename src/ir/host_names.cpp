@@ -34,21 +34,25 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
     auto text = [](u32 sym) { return String(interner().name(sym - 1)); };
     for (auto [irf, f] : named) {
         const Array<u32, 3>& names = prog.host_names.at(f);
-        auto number = [](const Type* t) { return t->is_scalar() && t->size <= 8; };
+        auto number = [](const Type* t) {
+            return (t->is_scalar() && t->size <= 8)
+                || (Ftl::c_abi && ((t->is_struct() && t->size > 0)
+                                   || (t->kind == TypeKind::Ref && t->copy_in && t->base && t->base->is_struct())));
+        };
         bool numbers =
             (f->ty->base->kind == TypeKind::Void || number(f->ty->base)) && std::ranges::all_of(f->ty->params, number);
-        if (f->va || !numbers)
+        if (f->va || !numbers || (native_object && f->ty->variadic && !Ftl::c_abi))
             fatal(f->loc, "'{}' is imported or exported: its parameters and result must be numbers or pointers",
                   irf->name);
         if constexpr (target_os_unix) {
             auto code = [](const Type* t) { return t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func; };
-            if (any_of(f->ty->params, code))
+            if (any_of(f->ty->params, code) || (native_object && code(f->ty->base)))
                 fatal(
                     f->loc,
                     "'{}' is named to the host: a function pointer of FTLC's is no address the host can call: "
                     "declare the parameter void* and pass the address the system finds for a function with "
                     "export_name ({})",
-                    irf->name, arch_info.arch == Arch::A64 ? "dlsym" : "GetProcAddress");
+                    irf->name, target_os_windows ? "GetProcAddress" : "dlsym");
             for (int left[2] = {8, 8}; const Type* t : f->ty->params)
                 if (arch_info.arch == Arch::A64 && --left[t->is_float()] < 0 && t->size < 8)
                     fatal(
@@ -58,9 +62,13 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
         if (!f->body && (names[0] || names[1]))
             mod.host_imports[irf] = {names[0] ? text(names[0]) : String("env"), names[1] ? text(names[1]) : irf->name};
         if (f->body && names[2]) {
-            Function* w = host_wrapper(irf);
-            mod.funcs.push_back(w);
-            mod.host_exports.push_back({w, text(names[2])});
+            if (irf->c_abi) {
+                mod.host_exports.push_back({irf, text(names[2])});
+            } else {
+                Function* w = host_wrapper(irf);
+                mod.funcs.push_back(w);
+                mod.host_exports.push_back({w, text(names[2])});
+            }
         }
     }
 }

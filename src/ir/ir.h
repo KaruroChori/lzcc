@@ -480,6 +480,8 @@ struct Function {
     bool cross_valid = false;
     bool float_selects = true;
     bool reg_ret = false;
+    bool c_variadic = false;
+    bool c_abi = false;
     bool no_popcnt = false;
     Vec<Inst*> cross_users;
     struct RetPiece {
@@ -494,6 +496,7 @@ struct Function {
     bool ret_bool = false;
     bool profiled = false;
     i32 byval_plan = -1;
+    i32 c_byval_plan = -1;
 #ifdef FTL_CHECKED
     i32 edits_checked_ids = 0;
 #endif
@@ -504,6 +507,13 @@ struct Function {
         RetPiece p;
     };
     Vec<ArgPiece> arg_pieces;
+    struct StackAgg {
+        u8 param;
+        u8 align;
+        u32 size;
+    };
+    Vec<StackAgg> stack_aggs;
+    Vec<u8> param_stack;
     Vec<Function*> fnptr_table;
     Vec<Vec<u8>> local_consts;
     Vec<i32> local_const_globals;
@@ -742,6 +752,10 @@ struct Global {
     bool tls = false;
     bool lazy_guard = false;
     bool readonly = false;
+    bool internal = false;
+    bool external = false;
+    bool exported = false;
+    bool weak = false;
     struct Reloc {
         u32 offset;
         i32 string_index;

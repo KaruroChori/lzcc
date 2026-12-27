@@ -137,6 +137,7 @@ struct LinkImage {
     u8* code = nullptr;
     usize code_size = 0;
     i64 entry = 0;
+    const char* entry_name = nullptr;
     u32 code_align = 16;
     Vec<Reloc> relocs;
     i32 tcb = -1;

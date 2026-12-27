@@ -2,6 +2,10 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "backend/backend.h"
+#if defined(FTL_ARCH_X64) && defined(FTL_OS_LINUX)
+#include <elf.h>
+#include "os/linux/native.h"
+#endif
 
 namespace Ftl::Backend {
 
@@ -159,6 +163,13 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             work.push_back(r.index);
         }
     }
+    if (native_object)
+        for (usize i = 0; i < m.globals.size(); ++i) {
+            const Global& g = m.globals[i];
+            if (glob_live[i] || !g.exported) continue;
+            glob_live[i] = 1;
+            work.push_back(i32(i));
+        }
     while (!work.empty()) {
         i32 g = take_back(work);
         for (auto& r : m.globals[g].relocs) {
@@ -176,6 +187,9 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     for (usize i = 0; i < m.globals.size(); ++i)
         ro_glob[i] = m.globals[i].readonly && !m.globals[i].zero && !m.globals[i].tls;
     for (i32 g : m.const_pool) ro_glob[g] = 1;
+#if defined(FTL_ARCH_X64) && defined(FTL_OS_LINUX)
+    if (native_object) return write_native_object(path, img, m, glob_live, str_live, ro_glob);
+#endif
     Vec<u8> ro, data;
     {
         usize ro_bytes = 0, bytes = 64 + 64 + 64;

@@ -4034,10 +4034,20 @@ class Parser {
     void escalate();
     UnorderedSet<const Func*> escalated_;
     Var* constant_object(Type* t, Vec<u8> img, Vec<Var::Reloc> relocs, SrcLoc loc);
-    static bool packs_varargs(const Func* f) {
+    bool c_abi_fn(const Func* f) const {
+        if (!Ftl::c_abi || !f || f->runtime) return false;
+        if (!prog_.cxx) return true;
+        return f == prog_.main || f->extern_c || f->c_linkage || !f->body || prog_.host_names.contains(f);
+    }
+    bool c_varargs_fn(const Func* f) const { return c_abi_fn(f) && f->ty && f->ty->variadic; }
+    bool packs_varargs(const Func* f) const {
+        if (c_varargs_fn(f)) return false;
         return f->ty->variadic && (!f->cls || !f->runtime);
     }
     Vec<Expr*> pack_varargs(Vec<Expr*> args, usize fixed, SrcLoc loc);
+    Expr* c_va_start(Expr* ap, SrcLoc loc);
+    Expr* c_va_arg(Expr* ap, Type* t, SrcLoc loc);
+    Expr* c_va_copy(Expr* dst, Expr* src, SrcLoc loc);
     Expr* rt_call(StringView name, Vec<Expr*> args, SrcLoc loc) { return call(rt(name), std::move(args), loc); }
     Expr* rt_call(HookId h, Vec<Expr*> args, SrcLoc loc) { return call(rt(h), std::move(args), loc); }
     Expr* ref_bind_addr(Expr* e, Type* rt = nullptr);

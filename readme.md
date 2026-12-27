@@ -11,8 +11,18 @@ mainline gets an entry, newest first, saying what changed, why, and where (branc
 - **2026-12-27 — freestanding mode (`feature/freestanding`)**: `-ffreestanding` (also
   `--no-runtime`, `-nostdlib`, `-nodefaultlibs`, `-nostartfiles`) skips the embedded runtime and
   library prelude, sets `__STDC_HOSTED__` to 0, and links a static ELF with the entry from
-  `-e`/`--entry` (default `_start`) instead of the hosted startup. Initially x86-64 Linux only;
-  the hosted default is unchanged.
+  `-e`/`--entry` (default `_start`) instead of the hosted startup. With `--native-object`, it
+  instead emits a runtime-free ELF `ET_REL` object (no `main`/startup/runtime; external user
+  functions are global symbols and undefined C calls are imports) usable with `ld`,
+  `cc -nostdlib`, and linker scripts. Initially x86-64 Linux only; hosted default is unchanged.
+- **2026-12-27 — native object linking (`feature/native-object`)**: x86-64 Linux `--native-object`
+  emits one relocatable ELF object for the system linker (`cc -no-pie ...`) so external C libraries
+  (SDL3, Vulkan, etc.) can be linked. The FTLC runtime stays private; `import_name`/`export_name`
+  expose a SysV C ABI for scalars, data pointers, structs by value (including stack-passed and
+  mixed INTEGER/SSE aggregates) and C variadics (SysV `va_list`, register save area and `%al`),
+  and pthreads, `dlopen`/`dlsym` and `exit` delegate to the host libc. The C ABI compatibility mode
+  is separate from the legacy hosted ABI and also applies to `-ffreestanding` object output. The
+  default hosted build remains static and keeps the existing internal ABI.
 - **2026-12-27 — disable autoupdate (`feature/disable-update`)**: the `upgrade` command is disabled and
   reports that lzcc is updated from the fork; the upgrade implementation in
   `src/driver/upgrade.cpp` is kept but unreachable.

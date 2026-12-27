@@ -258,6 +258,7 @@ struct Options {
     bool reactor = false;
     bool c_before_c23 = false;
     bool gnu89_inline = false;
+    bool native_object = false;
     bool freestanding = false;
     String entry = "_start";
     bool compile_only = false;
@@ -396,6 +397,9 @@ String program_name() { return cross_compiler ? "ftlc-" + Ftl::target_name() : S
 constexpr Pair<const char*, const char*> help_topics[] = {
     {"output",
      "-o <file>\twrite the program to <file> (default: a.out)\n"
+#if defined(FTL_ARCH_X64) && defined(FTL_OS_LINUX)
+     "--native-object\twrite one ELF object for cc -no-pie (requires -o)\n"
+#endif
      "-c\tcompile only: one .o file per source file\n"
      "-S\twrite an assembly listing (.s)\n"
      "-g\tadd debug information (-O0 unless -O is given)\n"
@@ -915,6 +919,7 @@ Options parse_args(int argc, char** argv) {
             o.opt_level = a.find_first_not_of('0', 2) == String::npos ? 0 : 3, level_given = true;
         else if (a == "-o" && i + 1 < argc) o.output = argv[++i], o.output_set = true;
         else if (a.starts_with("-o") && a.size() > 2) o.output = a.substr(2), o.output_set = true;
+        else if (a == "--native-object" && Ftl::target_is_x64 && Ftl::target_os_linux) o.native_object = true;
         else if ((a == "-e" || a == "--entry") && i + 1 < argc) o.entry = argv[++i];
         else if (a.starts_with("--entry=")) o.entry = a.substr(8);
         else if (a == "-c") o.compile_only = true;
@@ -1264,6 +1269,8 @@ Options parse_args(int argc, char** argv) {
         if (o.inputs.empty()) std::exit(0);
     }
     if (o.inputs.empty()) usage("no input files", nullptr, true);
+    if (o.native_object && (o.compile_only || o.assembly || o.preprocess || !o.output_set))
+        option_error("--native-object requires -o app.o and a whole program");
     if (o.freestanding && !(Ftl::target_is_x64 && Ftl::target_os_linux))
         option_error("freestanding is not implemented for %s yet", Ftl::target_name().c_str());
     for (usize k = 0; k < o.inputs.size(); ++k) {
@@ -1886,6 +1893,8 @@ void code_flags(const Options& opt) {
     Ftl::lex_options.optimize = opt.opt_level > 0, Ftl::lex_options.optimize_size = opt.opt_level == 2, Ftl::lex_options.hardened = l.hardened;
     Ftl::stack_protector = Ftl::target_has_stack_protector ? (l.ssp_all ? 3 : l.ssp_strong ? 2 : l.ssp ? 1 : 0) : 0;
     Ftl::freestanding = opt.freestanding;
+    Ftl::native_object = opt.native_object;
+    Ftl::c_abi = Ftl::target_is_x64 && Ftl::target_os_linux && (opt.native_object || opt.freestanding);
     Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
     Ftl::rounding_math = l.rounding_math;
 }
@@ -3020,6 +3029,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     bool from_image = false;
     if (opt.freestanding) {
         init_keywords();
+        if (Ftl::c_abi) {
+            lex_options.cxx = cxx;
+            set_diag_file("<ftlc freestanding prelude>");
+            lex(StringView("typedef char* va_list; typedef char* __builtin_va_list;\n"), lx);
+        }
     } else {
         from_image = load_library_image(img, img_size, cxx, opt.strict_std, sel.headers, sel.all, lx, load,
                                         !Ftl::debug_env().libimage);
@@ -3047,7 +3061,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         mixed_lib.extras = lx.tokens.size() - at;
         lx.tokens.push_back(eof);
     }
-    usize user_start = opt.freestanding ? 0 : from_image ? 0 : lx.tokens.size() - 1;
+    usize user_start = opt.freestanding ? (Ftl::c_abi ? lx.tokens.size() - 1 : 0)
+                                        : from_image ? 0 : lx.tokens.size() - 1;
     set_diag_file(std::strcmp(opt.input, "-") == 0 ? "<stdin>" : opt.input);
     diag_set_source(src.data(), src.size());
     diag_resolve_warning_groups(cxx);
@@ -3244,8 +3259,15 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                 entry = f;
                 break;
             }
-        if (!entry) fatal("undefined entry symbol '{}'", opt.entry);
-        if (!contains(prog.roots, entry)) prog.roots.push_back(entry);
+        if (opt.native_object) {
+            for (Func* f : prog.funcs)
+                if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit
+                    && !contains(prog.roots, f))
+                    prog.roots.push_back(f);
+        } else {
+            if (!entry) fatal("undefined entry symbol '{}'", opt.entry);
+            if (!contains(prog.roots, entry)) prog.roots.push_back(entry);
+        }
     }
     if (!prog.main && !opt.assembly && !opt.reactor && !opt.freestanding)
         fatal("undefined reference to 'main'");
@@ -3353,7 +3375,21 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (diag_errors()) diag_finish();
     if (!undefined_uses.empty()) {
         erase_if(undefined_uses, [](const IR::UndefinedUse& u) { return !u.irf->undefined_called; });
-        if (!undefined_uses.empty() && !opt.assembly) {
+        if (opt.native_object) {
+            for (auto u : undefined_uses) {
+                Func* f = u.fn;
+                auto scalar = [](const Type* t) {
+                    return (t->is_scalar() && t->size <= 8 && !(t->is_ptr() && t->base->kind == TypeKind::Func))
+                        || (Ftl::c_abi && ((t->is_struct() && t->size > 0)
+                                           || (t->kind == TypeKind::Ref && t->copy_in && t->base && t->base->is_struct())));
+                };
+                if ((cxx && !f->extern_c && f->c_linkage != 1) || (f->ty->variadic && !Ftl::c_abi) ||
+                    (f->ty->base->kind != TypeKind::Void && !scalar(f->ty->base))
+                    || !std::ranges::all_of(f->ty->params, scalar))
+                    fatal(f->loc, "native import '{}' needs a C signature using scalars, data pointers or C structs", u.irf->name);
+                mod.host_imports[u.irf].second = interner().name(f->name);
+            }
+        } else if (!undefined_uses.empty() && !opt.assembly) {
             link_again(prog, undefined_uses);
             IR::report_undefined(prog, undefined_uses, lo.units);
         }
@@ -3544,7 +3580,7 @@ StringView uncached_variable() {
 
 bool cache_key(const Options& opt, int argc, char** argv, const Ftl::BuildCache::Config& cfg, Ftl::Hash128& key,
                Ftl::Hash128& pack) {
-    if (opt.emit_ir || opt.syntax_only || opt.preprocess || opt.assembly || opt.time_phases
+    if (opt.native_object || opt.emit_ir || opt.syntax_only || opt.preprocess || opt.assembly || opt.time_phases
         || opt.time_json || opt.plugin_trace || !opt.facts.empty()
         || opt.pgo != Options::Pgo::None || !opt.pgo_train.empty()
         || opt.fix != Ftl::FixMode::Off)

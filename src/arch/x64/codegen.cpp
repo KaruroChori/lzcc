@@ -348,7 +348,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
 
     void run() {
         if (dbg_) [[unlikely]] out_.dbg = std::make_unique<FuncDebug>();
-        for (int gi = 0, fi = 0; Ty t : f_.params) param_reg_.push_back(next_arg_reg(sse_arg(t), gi, fi));
+        for (int gi = 0, fi = 0, k = 0; k < i64(f_.params.size()); ++k) {
+            Ty t = f_.params[k];
+            param_reg_.push_back(input_stack_only(k) ? NoReg : next_arg_reg(sse_arg(t), gi, fi));
+        }
         compact_ids(f_);
         prepare();
         analyze();
@@ -384,6 +387,23 @@ class FuncGen : public FuncAlloc<FuncGen> {
     bool bmi_, bmi2_, lzcnt_, keep_fp_;
     bool dbg_;
     Vec<Reg> param_reg_;
+    i32 va_save_off_ = 0;
+    struct FixedArgCounts { int gp = 0, fp = 0, stack = 0; };
+    FixedArgCounts fixed_arg_counts() const {
+        FixedArgCounts c;
+        int gi = 0, fi = 0;
+        for (usize k = 0; k < f_.params.size(); ++k) {
+            bool fp = sse_arg(f_.params[k]);
+            Reg r = input_stack_only(k) ? NoReg : next_arg_reg(fp, gi, fi);
+            if (r == NoReg) ++c.stack;
+        }
+        c.gp = gi, c.fp = fi;
+        return c;
+    }
+    bool input_stack_only(usize k) const { return k < f_.param_stack.size() && f_.param_stack[k]; }
+    bool call_arg_stack_only(const Inst* c, usize k) const {
+        return c && c->callee && k < c->callee->param_stack.size() && c->callee->param_stack[k];
+    }
     int ssp_level_;
     Function* ssp_fail_;
     bool ssp_ = false;
@@ -1614,10 +1634,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return true;
     }
 
-    static bool has_stack_args(const Inst* call) {
-        if (call->ops.size() <= 6) return false;
+    bool has_stack_args(const Inst* call) const {
         int gi = 0, fi = 0;
-        for (const Inst* o : call->ops) ++(sse_arg(o->ty) ? fi : gi);
+        for (usize k = 0; k < call->ops.size(); ++k) {
+            if (call_arg_stack_only(call, k)) return true;
+            ++(sse_arg(call->ops[k]->ty) ? fi : gi);
+        }
         return gi > 6 || fi > 8;
     }
     void compute_scratch_points() {
@@ -1625,7 +1647,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
         alloc_scratch_.clear();
         const u32 rax = 1u << RAX, rcx = 1u << RCX, rdx = 1u << RDX, r11 = 1u << R11;
         int int_params = 0;
-        for (Ty t : f_.params) int_params += !sse_arg(t);
+        for (usize k = 0; k < f_.params.size(); ++k)
+            if (!input_stack_only(k)) int_params += !sse_arg(f_.params[k]);
         for (Inst* i : fixed_insts_) {
             if (i->op == Op::Arg) {
                 if (int_params < 5) continue;
@@ -1815,7 +1838,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
         if (i->op == Op::Call) {
             int gi = 0, fi = 0;
-            for (Inst* o : i->ops) {
+            for (usize k = 0; k < i->ops.size(); ++k) {
+                Inst* o = i->ops[k];
+                if (call_arg_stack_only(i, k)) continue;
                 i32 r = next_arg_reg(sse_arg(o->ty), gi, fi);
                 if (r >= 0 && !skip_[o->id] && intervals_[o->id].fixed_hint < 0)
                     intervals_[o->id].fixed_hint = i8(r);
@@ -2616,6 +2641,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         i32 n8 = i32(saved_regs_.size()) * 8;
         i32 off = n8;
         if (ssp_) off += 8, canary_off_ = -off;
+        if (f_.c_variadic) {
+            off = (off + 15) & ~15;
+            off += 176;
+            va_save_off_ = -off;
+        }
         alloca_off_.assign(usize(f_.next_id), 0);
         struct Local {
             Inst* a;
@@ -3805,6 +3835,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case AsmOp::Barrier: fence_bytes(k); break;
             case AsmOp::Trap: a_.ud2(); return;
             case AsmOp::FrameAddr: a_.mov_rr(RAX, RBP, true); return;
+            case AsmOp::CvaRegs: a_.lea(RAX, frame_mem(va_save_off_)); return;
+            case AsmOp::CvaOverflow: a_.lea(RAX, frame_mem(16 + 8 * fixed_arg_counts().stack)); return;
+            case AsmOp::CvaGpOffset: a_.mov_r_i32(RAX, u32(8 * fixed_arg_counts().gp)); return;
+            case AsmOp::CvaFpOffset: a_.mov_r_i32(RAX, u32(48 + 16 * fixed_arg_counts().fp)); return;
             case AsmOp::Blob: {
                 const String& s = mod_.strings[size & ~asm_blob_dual];
                 usize from = 0, to = s.size();
@@ -4007,7 +4041,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         Vec<Pair<Inst*, i32>> from_stack;
         for (i64 k = 0; k < i64(f_.params.size()); ++k) {
             bool fp = sse_arg(f_.params[k]);
-            Reg src = next_arg_reg(fp, gi, fi);
+            Reg src = input_stack_only(usize(k)) ? NoReg : next_arg_reg(fp, gi, fi);
             Inst* arg = nullptr;
             for (Inst* x : args)
                 if (x->imm == k) arg = x;
@@ -4825,6 +4859,15 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (dbg_) [[unlikely]] cfi_saved(k + 1, 0);
         }
         grow_frame(i32(frame_size_));
+        if (f_.c_variadic) {
+            Mem base = frame_mem(va_save_off_);
+            static constexpr Reg gps[] = {RDI, RSI, RDX, RCX, R8, R9};
+            for (int k = 0; k < 6; ++k)
+                a_.mov_mr(Mem{base.base, NoReg, base.scale, base.disp + k * 8}, gps[k], 8);
+            for (int k = 0; k < 8; ++k)
+                a_.movups_mr(Mem{base.base, NoReg, base.scale, base.disp + 48 + k * 16},
+                             static_cast<Reg>(XMM0 + k));
+        }
         if (ssp_) {
             a_.rm({0x8B}, R11, tcb_canary, true, false, tcb_prefix);
             a_.mov_mr(frame_mem(canary_off_), R11, 8);
@@ -4872,8 +4915,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (dbg_) [[unlikely]] cfi(dw_rsp, 8, 0);
     }
     static inline const Vec<Function*> no_table_;
+    bool narrow_import(const Inst* c) const {
+        return native_object && c->callee && c->callee->undefined && (c->mem == Ty::I8 || c->mem == Ty::I16);
+    }
     bool tail_call(const Inst* c) const {
-        if (!opt_ || c->op != Op::Call || !c->callee || has_stack_args(c)) return false;
+        if (!opt_ || c->op != Op::Call || !c->callee || c->callee->c_variadic || has_stack_args(c) || narrow_import(c))
+            return false;
         const Vec<Inst*>& in = c->block->insts;
         usize n = in.size();
         const Inst* hi = n >= 3 && in[n - 2]->op == Op::CallHi && in[n - 2]->ops[0] == c ? in[n - 2] : nullptr;
@@ -5015,6 +5062,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
         usize nb = f_.blocks.size();
         if (frame_required_by_block_.empty()) {
             frame_required_by_block_.assign(nb, 0);
+            if (f_.c_variadic) {
+                std::ranges::fill(frame_required_by_block_, 1);
+                return frame_required_by_block_;
+            }
             bool allocas = any_of(f_.blocks[0]->insts, [](const Inst* i) { return i->op == Op::Alloca; });
             for (Block* b : f_.blocks) {
                 for (Inst* i : b->insts)
@@ -6433,12 +6484,15 @@ class FuncGen : public FuncAlloc<FuncGen> {
     Block* edge_to_ = nullptr;
     RegMask edge_busy_ = 0;
     static constexpr Reg syscall_regs[] = {RAX, RDI, RSI, RDX, R10, R8, R9};
-    static RegMask arg_regs(const Inst* c) {
+    RegMask arg_regs(const Inst* c) const {
         RegMask m = 0;
         if (c->op == Op::Call) {
             int gi = 0, fi = 0;
-            for (const Inst* o : c->ops)
+            for (usize k = 0; k < c->ops.size(); ++k) {
+                if (call_arg_stack_only(c, k)) continue;
+                const Inst* o = c->ops[k];
                 if (Reg r = next_arg_reg(sse_arg(o->ty), gi, fi); r != NoReg) m |= RegMask{1} << r;
+            }
         } else if (c->op == Op::Syscall && !is_inline_atomic_op(c)) {
             for (usize k = 0; k < c->ops.size() && k < std::size(syscall_regs); ++k) m |= RegMask{1} << syscall_regs[k];
         }
@@ -6604,7 +6658,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             at_addr(i->ops[1], GTmp, [&](const Mem& m) { a_.mov_mr(m, s, size); });
         }
     }
-    static bool owns_r11(const Inst* i) {
+    bool owns_r11(const Inst* i) const {
         return (i->op == Op::Syscall && !is_inline_atomic_op(i)) || i->op == Op::MemCopy || (i->op == Op::Call && has_stack_args(i));
     }
     static_assert(NoReg == -1);
@@ -7431,12 +7485,17 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 const Vec<Function*>& table = i->callee ? i->callee->fnptr_table : no_table_;
                 bool bound = !table.empty() && !i->callee->fnptr_unchecked;
                 Reg id = NoReg;
-                for (int gi = 0, fi = 0, k = 0; !table.empty() && k <= i->callee->dispatch_arg; ++k)
-                    id = next_arg_reg(sse_arg(i->ops[k]->ty), gi, fi);
+                for (int gi = 0, fi = 0, k = 0; !table.empty() && k <= i->callee->dispatch_arg; ++k) {
+                    if (!call_arg_stack_only(i, k)) id = next_arg_reg(sse_arg(i->ops[k]->ty), gi, fi);
+                }
                 if (tail_call(i)) {
                     Vec<Move> moves;
                     int gi = 0, fi = 0;
-                    for (Inst* o : i->ops) moves.push_back({next_arg_reg(sse_arg(o->ty), gi, fi), o});
+                    for (usize k = 0; k < i->ops.size(); ++k) {
+                        Inst* o = i->ops[k];
+                        Reg r = call_arg_stack_only(i, k) ? NoReg : next_arg_reg(sse_arg(o->ty), gi, fi);
+                        if (r != NoReg) moves.push_back({r, o});
+                    }
                     parallel_move(moves);
                     release_tmps();
                     leave_avx();
@@ -7461,8 +7520,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 moves.reserve(i->ops.size());
                 Vec<Inst*> stack_args;
                 int gi = 0, fi = 0;
-                for (Inst* o : i->ops) {
-                    if (Reg r = next_arg_reg(sse_arg(o->ty), gi, fi); r != NoReg) moves.push_back({r, o});
+                for (usize k = 0; k < i->ops.size(); ++k) {
+                    Inst* o = i->ops[k];
+                    if (call_arg_stack_only(i, k)) stack_args.push_back(o);
+                    else if (Reg r = next_arg_reg(sse_arg(o->ty), gi, fi); r != NoReg) moves.push_back({r, o});
                     else stack_args.push_back(o);
                 }
                 i32 stack_bytes = i32(stack_args.size()) * 8;
@@ -7487,6 +7548,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 call_moves_ = std::move(moves);
                 release_tmps();
                 leave_avx();
+                if (i->callee && i->callee->c_variadic) a_.mov_r_i32(RAX, u32(fi));
                 if (!table.empty()) {
                     if (bound) {
                         a_.alu_ri(Alu::Cmp, id, i32(table.size()), true);
@@ -7500,6 +7562,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     out_.calls.push_back({a_.call(), i->callee});
                 }
                 if (stack_bytes) a_.alu_ri(Alu::Add, RSP, stack_bytes, true);
+                // SysV leaves the high bits of narrow results unspecified.
+                if (narrow_import(i)) {
+                    if (i->mem == Ty::I8) i->mem_signed ? a_.movsx8(RAX, RAX) : a_.movzx8(RAX, RAX);
+                    else i->mem_signed ? a_.movsx16(RAX, RAX) : a_.movzx16(RAX, RAX);
+                }
                 load_pinned_masks();
                 if (i->ty != Ty::None) finish(i, sse_arg(i->ty) ? XMM0 : RAX);
                 restore_after_call(i);
@@ -7953,7 +8020,16 @@ void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode
         out.a.byte(0xFF), out.a.byte(0xE2);
         return;
     }
-    if (f->is_runtime && !target_os_windows && (f->name == "__ftl_clone" || f->name == "__ftl_spawn_clone")) {
+    if (native_object && f->is_runtime && f->name == "__ftl_host_entry") {
+        // pthread_create needs a real code address, independent of FTLC function IDs.
+        Function* worker = find_function(m, "__ftl_thread_main");
+        if (!worker) fatal("missing native thread entry");
+        out.a.mov_r_i32(RAX, 0);
+        out.asm_calls.push_back({u32(out.a.pos() - 4), RelocKind::FuncAbs32, false, -1, 0, worker});
+        return out.a.ret();
+    }
+    if (f->is_runtime && !target_os_windows
+        && ((!native_object && f->name == "__ftl_clone") || f->name == "__ftl_spawn_clone")) {
         const char* child = f->name == "__ftl_clone" ? "__ftl_thread_main" : "__ftl_spawn_child";
         for (u8 b : {0x49, 0x89, 0xCA, 0xB8, 0x38, 0, 0, 0, 0x0F, 0x05, 0x48, 0x85, 0xC0, 0x75, 0x0C, 0x31, 0xED,
                      0x4C, 0x89, 0xCF})
@@ -8146,6 +8222,19 @@ static usize emit_cpu_check(Asm& a, u64 isa, StringView& msg) {
 static void emit_start(Image& img, const Module& m, bool stack_protector) {
     if (Ftl::freestanding) return;
     Function* exit_fn = find_function(m, "__ftl_exit");
+    if (native_object) {
+        // The system CRT calls main(argc, argv, envp) with libc TLS already set up.
+        img.a.push(RBP);
+        for (usize g = 0; g < m.globals.size(); ++g)
+            if (m.globals[g].name == "environ" || m.globals[g].name == "__ftl_envp") {
+                img.a.mov_mr(Mem{NoReg, NoReg, 1, 0}, RDX, 8);
+                img.add_abs({u32(img.a.last_abs_disp), i32(g), 0, false});
+            }
+        img.add_call(img.a.call(), m.main);
+        img.a.mov_rr(RDI, RAX, false);
+        img.add_call(img.a.call(), exit_fn);
+        return img.a.ud2();
+    }
     if constexpr (target_os_windows) {
         for (u8 b : {0x48, 0x83, 0xEC, 0x28, 0xDB, 0xE3, 0xBF})
             img.a.byte(b);
@@ -8271,7 +8360,7 @@ u64 key_flags(const Function& f) {
          | u64(f.declared_inline) << 5 | u64(f.in_class) << 6 | u64(f.always_inline) << 7 | u64(f.never_entered) << 8
          | u64(f.reg_ret) << 9 | u64(f.has_call_hi) << 10 | u64(f.weak_inline) << 11
          | u64(u8(f.allocator)) << 16 | u64(f.attrs) << 24 | u64(u8(f.dispatch_arg)) << 40
-         | u64(f.ret_align) << 48 | u64(u8(f.ret_ty)) << 56;
+         | u64(f.ret_align) << 48 | u64(u8(f.ret_ty)) << 56 | u64(f.c_variadic) << 63 | u64(f.c_abi) << 62;
 }
 
 void key_signature(KeyWords& h, const Function& f) {
@@ -8281,8 +8370,10 @@ void key_signature(KeyWords& h, const Function& f) {
     key_u64(h, key_flags(f) | u64(f.reachable) << 12);
     key_bytes(h, f.restrict_params);
     key_bytes(h, f.params);
+    key_bytes(h, f.param_stack);
     key_pieces(h, f);
     key_u64(h, u64(f.byval_plan));
+    key_u64(h, u64(f.c_byval_plan));
     h.add_u64(f.local_consts.size());
     for (const Vec<u8>& c : f.local_consts) key_bytes(h, c);
 }
@@ -8866,8 +8957,12 @@ void Executable::write(const char* path) {
                 entry = f;
                 break;
             }
-        if (!entry) fatal("undefined entry symbol '{}'", want);
-        img.link.entry = entry->text_pos;
+        if (entry) {
+            img.link.entry = entry->text_pos;
+            img.link.entry_name = want;
+        } else if (!Ftl::native_object) {
+            fatal("undefined entry symbol '{}'", want);
+        }
     }
 #if defined(FTL_OS_WINDOWS)
     append_host_thunks(img, m);

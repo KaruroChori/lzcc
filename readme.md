@@ -5,6 +5,9 @@
 lzcc is a fork of upstream FTLC. Keep this section up to date: every change made here relative to
 mainline gets an entry, newest first, saying what changed, why, and where (branch/date/doc).
 
+- **2026-12-27 — disable autoupdate (`feature/disable-update`)**: the `upgrade` command is disabled and
+  reports that lzcc is updated from the fork; the upgrade implementation in
+  `src/driver/upgrade.cpp` is kept but unreachable.
 - **2026-12-27 — plugin pragma hooks (`feature/pragma-hooks`)**: plugins can claim `#pragma` /
   `_Pragma` names with `.pragmas` and handle them with `.pragma` (`PragmaIn { name, text, full, pos }`).
   Both `#pragma` and `_Pragma` (including macro-generated `_Pragma`) are dispatched during

@@ -23,7 +23,7 @@ bool exact_in_double(const Inst* i) {
 }
 
 bool rounded_arith(Op op) {
-#define FTL_ROUNDED(b) (b(Op::FAdd) | b(Op::FSub) | b(Op::FMul) | b(Op::FDiv) | b(Op::FSqrt))
+#define FTL_ROUNDED(b) (b(Op::FAdd) | b(Op::FSub) | b(Op::FMul) | b(Op::FDiv) | b(Op::FFma) | b(Op::FSqrt))
     return op_in(op, FTL_ROUNDED(op_bit_lo), FTL_ROUNDED(op_bit_hi));
 #undef FTL_ROUNDED
 }

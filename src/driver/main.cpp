@@ -3252,8 +3252,15 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                 entry = f;
                 break;
             }
-        if (!entry) fatal("undefined entry symbol '{}'", opt.entry);
-        if (!contains(prog.roots, entry)) prog.roots.push_back(entry);
+        if (opt.native_object) {
+            for (Func* f : prog.funcs)
+                if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit
+                    && !contains(prog.roots, f))
+                    prog.roots.push_back(f);
+        } else {
+            if (!entry) fatal("undefined entry symbol '{}'", opt.entry);
+            if (!contains(prog.roots, entry)) prog.roots.push_back(entry);
+        }
     }
     if (!prog.main && !opt.assembly && !opt.reactor && !opt.freestanding)
         fatal("undefined reference to 'main'");

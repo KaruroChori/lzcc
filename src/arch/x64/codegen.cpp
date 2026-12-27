@@ -8896,8 +8896,12 @@ void Executable::write(const char* path) {
                 entry = f;
                 break;
             }
-        if (!entry) fatal("undefined entry symbol '{}'", want);
-        img.link.entry = entry->text_pos;
+        if (entry) {
+            img.link.entry = entry->text_pos;
+            img.link.entry_name = want;
+        } else if (!Ftl::native_object) {
+            fatal("undefined entry symbol '{}'", want);
+        }
     }
 #if defined(FTL_OS_WINDOWS)
     append_host_thunks(img, m);

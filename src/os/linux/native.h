@@ -18,11 +18,25 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     for (u16 k = Text; k <= Bss; ++k) symbols.push_back({0, STT_SECTION, 0, k, 0, 0});
     // LLD calculates TPOFF32 from a TLS symbol.
     symbols[Tdata] = {name(".Lftlc_tls"), STT_TLS, 0, Tdata, 0, 0};
-    symbols.push_back({name("main"), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, 0, 0});
+    if (img.entry_name && *img.entry_name)
+        symbols.push_back({name(img.entry_name), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, u64(max<i64>(img.entry, 0)), 0});
+    else if (!Ftl::freestanding)
+        symbols.push_back({name("main"), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, 0, 0});
 
+    UnorderedSet<String> symbol_names;
     for (const auto& [fn, label] : m.host_exports) {
         if (fn->text_pos < 0) fatal("missing native export '{}'", label);
+        symbol_names.insert(label);
         symbols.push_back({name(label), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, u64(fn->text_pos), 0});
+    }
+    if (img.entry_name && *img.entry_name) symbol_names.insert(String(img.entry_name));
+    for (const Function* fn : m.funcs) {
+        if (!Ftl::freestanding || fn->text_pos < 0 || fn->is_runtime
+            || (fn->attrs & FnAttr::Internal) || fn->in_class || fn->fnptr_thunk || fn->dispatch_arg >= 0
+            || fn->name.starts_with("__ftl_") || fn->name.find_first_of(".<> ") != String::npos)
+            continue;
+        if (!symbol_names.insert(fn->name).second) continue;
+        symbols.push_back({name(fn->name), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, u64(fn->text_pos), 0});
     }
 
     struct Address { u32 symbol; i64 offset; };

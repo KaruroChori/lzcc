@@ -384,6 +384,10 @@ ParamCv Parser::param_cv(Type* fty, const Vec<Var*>& params) {
 void Parser::set_defaults(Func* f, Vec<Var*>& params) {
     if (params.size() < f->hidden) return;
     usize n = params.size() - f->hidden;
+    if (f->param_names.size() != n) f->param_names.resize(n, 0);
+    for (usize i = 0; i < n; ++i)
+        if (!f->param_names[i] && params[f->hidden + i])
+            f->param_names[i] = params[f->hidden + i]->name;
     if (f->defaults.empty() && none_of(params.begin() + f->hidden, params.end(), &Var::dflt_pos))
         return;
     if (f->defaults.size() < n) f->defaults.resize(n, 0);

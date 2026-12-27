@@ -643,22 +643,37 @@ class Parser {
     UnorderedMap<Stmt*, Type*> bigint_switch_ty_;
     UnorderedMap<Stmt*, Expr*> wide_case_;
     int hidden_counter_ = 0;
+    struct PtrPairHash {
+        template <class A, class B> usize operator()(const Pair<A, B>& k) const {
+            return uptr(k.first) * 0x9E3779B97F4A7C15ULL ^ uptr(k.second);
+        }
+    };
     struct MetaInfo {
-        enum Kind : u8 { Type, Member, Annotation } kind = Type;
+        enum Kind : u8 { Type, Member, Annotation, Function, Param, Enumerator, Namespace, Template } kind = Type;
         Type* type = nullptr;
         Type* owner = nullptr;
         u32 field = 0;
         Expr* expr = nullptr;
+        Func* fn = nullptr;
+        TemplateDef* tmpl = nullptr;
+        u32 ns = 0;
+        u32 sym = 0;
     };
     Vec<MetaInfo> meta_infos_;
     UnorderedMap<Type*, u64> meta_type_ids_;
     UnorderedMap<Expr*, u64> meta_annotation_ids_;
+    UnorderedMap<Func*, u64> meta_func_ids_;
+    UnorderedMap<Pair<Func*, u32>, u64, PtrPairHash> meta_param_ids_;
+    UnorderedMap<Pair<Type*, u32>, u64, PtrPairHash> meta_enum_ids_;
+    UnorderedMap<TemplateDef*, u64> meta_template_ids_;
+    UnorderedMap<u32, u64> meta_ns_ids_;
+    UnorderedMap<u64, Vec<u64>> meta_member_lists_, meta_param_lists_, meta_enum_lists_, meta_annot_lists_;
     UnorderedMap<u32, i64> meta_ident_strs_;
     u64 meta_type_info(Type* t) {
         if (!t) return 0;
         if (auto it = meta_type_ids_.find(t); it != meta_type_ids_.end()) return it->second;
         u64 id = meta_infos_.size() + 1;
-        meta_infos_.push_back(MetaInfo{MetaInfo::Type, t, nullptr, 0, nullptr});
+        meta_infos_.push_back(MetaInfo{MetaInfo::Type, t});
         meta_type_ids_.emplace(t, id);
         return id;
     }
@@ -670,7 +685,7 @@ class Parser {
             if (meta_infos_[i].kind == MetaInfo::Member && meta_infos_[i].owner == owner && meta_infos_[i].field == field)
                 return i + 1;
         u64 id = meta_infos_.size() + 1;
-        meta_infos_.push_back(MetaInfo{MetaInfo::Member, nullptr, owner, field, nullptr});
+        meta_infos_.push_back(MetaInfo{MetaInfo::Member, nullptr, owner, field});
         return id;
     }
     u64 meta_annotation_info(Expr* expr) {
@@ -681,22 +696,38 @@ class Parser {
         meta_annotation_ids_.emplace(expr, id);
         return id;
     }
+    u64 meta_function_info(Func* f);
+    u64 meta_param_info(Func* f, u32 index);
+    u64 meta_enumerator_info(Type* enum_ty, u32 index);
+    u64 meta_namespace_info(u32 ns);
+    u64 meta_template_info(TemplateDef* td);
+    u32 meta_ident_sym(u64 id) const;
+    const Vec<u64>& meta_member_list(u64 id);
+    const Vec<u64>& meta_param_list(u64 id);
+    const Vec<u64>& meta_enum_list(u64 id);
+    const Vec<u64>& meta_annot_list(u64 id);
     Type* meta_reflected_type(u64 id) const {
         const MetaInfo* m = meta_info(id);
         if (!m) return nullptr;
-        if (m->kind == MetaInfo::Type) return m->type;
-        if (m->kind == MetaInfo::Member) {
-            const MetaInfo* mm = m;
-            if (!mm->owner || !mm->owner->is_struct() || !mm->owner->sd || mm->field >= mm->owner->sd->fields.size()) return nullptr;
-            return mm->owner->sd->fields[mm->field].ty;
+        switch (m->kind) {
+            case MetaInfo::Type: return m->type;
+            case MetaInfo::Member:
+                if (!m->owner || !m->owner->is_struct() || !m->owner->sd || m->field >= m->owner->sd->fields.size())
+                    return nullptr;
+                return m->owner->sd->fields[m->field].ty;
+            case MetaInfo::Function: return m->fn ? m->fn->ty : nullptr;
+            default: return m->type;
         }
-        return m->type;
     }
     bool reflection_enabled() const { return cxx() && lex_options.cxx26 && lex_options.reflection; }
     Expr* reflect_type_expr(SrcLoc loc);
     Expr* splice_expr(SrcLoc loc);
+    Expr* resolve_expression_splice(SrcLoc loc, Expr* raw);
     Expr* parse_annotation_expr(const LexResult::AnnotationRec& rec);
+    void attach_annotations_to(Vec<Expr*>& out, usize from, usize to);
     void attach_annotations(Field& field, usize from, usize to);
+    void attach_annotations(Func* f, usize from, usize to);
+    void attach_annotations(StructDef* sd, usize from, usize to);
     Type* splice_type(SrcLoc loc) {
         Expr* x = splice_expr(loc);
         i64 v = 0;
@@ -759,11 +790,6 @@ class Parser {
     u32 ce_hit_gen_ = 0;
     u32 bounds_quiet_ = 0;
     u32 local_classes_ = 0;
-    struct PtrPairHash {
-        template <class A, class B> usize operator()(const Pair<A, B>& k) const {
-            return uptr(k.first) * 0x9E3779B97F4A7C15ULL ^ uptr(k.second);
-        }
-    };
     UnorderedMap<Pair<const Func*, u32>, u32, PtrPairHash> local_names_;
     UnorderedMap<const StructDef*, u32> local_disc_;
     u32 int_div_next_ = 0;

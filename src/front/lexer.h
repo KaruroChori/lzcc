@@ -224,6 +224,7 @@ struct LexResult {
         u32 at = 0;
         SrcLoc loc;
         Vec<Token> toks;
+        bool used = false;
     };
     Vec<AnnotationRec> annotations;
     Vec<String> attr_texts;

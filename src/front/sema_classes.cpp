@@ -1980,13 +1980,30 @@ Expr* Parser::parse_annotation_expr(const LexResult::AnnotationRec& rec) {
     return e;
 }
 
-void Parser::attach_annotations(Field& field, usize from, usize to) {
+void Parser::attach_annotations_to(Vec<Expr*>& out, usize from, usize to) {
     if (!cxx() || in_runtime() || lx_.annotations.empty()) return;
-    for (const LexResult::AnnotationRec& rec : lx_.annotations)
-        if (rec.at >= from && rec.at <= to) {
+    for (usize i = 0; i < lx_.annotations.size(); ++i) {
+        if (lx_.annotations[i].used) continue;
+        usize at = lx_.annotations[i].at;
+        if (at >= from && at <= to) {
+            lx_.annotations[i].used = true;
+            LexResult::AnnotationRec rec = lx_.annotations[i];
             Expr* e = parse_annotation_expr(rec);
-            if (e) field.annotations.push_back(e);
+            if (e) out.push_back(e);
         }
+    }
+}
+
+void Parser::attach_annotations(Field& field, usize from, usize to) {
+    attach_annotations_to(field.annotations, from, to);
+}
+
+void Parser::attach_annotations(Func* f, usize from, usize to) {
+    if (f && !f->runtime) attach_annotations_to(f->annotations, from, to);
+}
+
+void Parser::attach_annotations(StructDef* sd, usize from, usize to) {
+    if (sd && !sd->tmpl) attach_annotations_to(sd->annotations, from, to);
 }
 
 Type* Parser::class_body(Type* st, u32 name) {
@@ -3040,6 +3057,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 f->strict_noexcept = last_noexcept_strict_ && !in_runtime();
                 if (nx_at) defer_nx(f, st, nx_at, params);
                 declaration_attrs(f, member_from);
+                attach_annotations(f, member_from, decl_end);
                 if (ds.is_inline) f->declared_inline = true;
                 if (!in_runtime() || is_consteval || ds.is_consteval)
                     f->constexpr_kind = max<u8>(

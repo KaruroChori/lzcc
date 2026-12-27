@@ -341,6 +341,7 @@ struct StructDef {
     Vec<Func*> vtable;
     String key_text;
     u32 key_name = 0, key_ns = 0;
+    Vec<Expr*> annotations;
 };
 inline void sym_bit_set(Vec<u64>& v, u32 sym) {
     if ((sym >> 6) >= v.size()) v.resize((sym >> 6) + 1 + (sym >> 7), 0);
@@ -725,6 +726,8 @@ struct Func {
     Var* va = nullptr;
     Var* raw_jump_slot = nullptr;
     Vec<Var*> params;
+    Vec<u32> param_names;
+    Vec<Expr*> annotations;
     Vec<Var*> locals;
     Vec<u32> pack_syms;
     ParamCv param_cv;

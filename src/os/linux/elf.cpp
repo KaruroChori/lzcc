@@ -154,7 +154,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     Vec<i32> work;
     for (auto& r : img.relocs) {
         if (r.kind != RelocKind::Abs32 && r.kind != RelocKind::Rel32 && r.kind != RelocKind::GotPcRel
-            && r.kind != RelocKind::GotTpOff && r.kind != RelocKind::TpOff32
+            && r.kind != RelocKind::GotTpOff && r.kind != RelocKind::TlsGd && r.kind != RelocKind::TpOff32
             && r.kind != RelocKind::A64MovAbs32
             && r.kind != RelocKind::A64MovTpOff32 && r.kind != RelocKind::A64AdrPage21)
             continue;
@@ -186,7 +186,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     }
     Vec<u8> ro_glob(m.globals.size(), 0);
     for (usize i = 0; i < m.globals.size(); ++i)
-        ro_glob[i] = m.globals[i].readonly && !m.globals[i].zero && !m.globals[i].tls;
+        ro_glob[i] = m.globals[i].readonly && !m.globals[i].zero && !m.globals[i].tls
+            && !(Ftl::pic && !m.globals[i].relocs.empty());
     for (i32 g : m.const_pool) ro_glob[g] = 1;
 #if defined(FTL_ARCH_X64) && defined(FTL_OS_LINUX)
     if (native_object) return write_native_object(path, img, m, glob_live, str_live, ro_glob);
@@ -363,6 +364,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             }
             case RelocKind::GotPcRel:
             case RelocKind::GotTpOff:
+            case RelocKind::TlsGd:
                 fatal("internal: PIC relocation in a non-PIC executable");
             case RelocKind::Abs32Code:
                 patch_i32(r.at, i64(image_base + text_off + u64(r.addend)), "text");

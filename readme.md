@@ -18,8 +18,11 @@ mainline gets an entry, newest first, saying what changed, why, and where (branc
 - **2026-12-27 — native object linking (`feature/native-object`)**: x86-64 Linux `--native-object`
   emits one relocatable ELF object for the system linker (`cc -no-pie ...`) so external C libraries
   (SDL3, Vulkan, etc.) can be linked. The FTLC runtime stays private; `import_name`/`export_name`
-  expose a fixed C ABI (scalars up to 64 bits and data pointers), and pthreads, `dlopen`/`dlsym`
-  and `exit` delegate to the host libc. The default build remains static.
+  expose a SysV C ABI for scalars, data pointers, structs by value (including stack-passed and
+  mixed INTEGER/SSE aggregates) and C variadics (SysV `va_list`, register save area and `%al`),
+  and pthreads, `dlopen`/`dlsym` and `exit` delegate to the host libc. The C ABI compatibility mode
+  is separate from the legacy hosted ABI and also applies to `-ffreestanding` object output. The
+  default hosted build remains static and keeps the existing internal ABI.
 - **2026-12-27 — disable autoupdate (`feature/disable-update`)**: the `upgrade` command is disabled and
   reports that lzcc is updated from the fork; the upgrade implementation in
   `src/driver/upgrade.cpp` is kept but unreachable.

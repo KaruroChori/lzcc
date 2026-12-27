@@ -790,7 +790,8 @@ static bool shareable(const Module& m, const Function& f) {
 static u64 facts_key(const Function& f) {
     Hasher h;
     auto bytes = [&h](const auto& v) { h.field({reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0])}); };
-    bytes(f.params), bytes(f.no_capture), bytes(f.restrict_params), bytes(f.deref_params), bytes(f.switch_weights);
+    bytes(f.params), bytes(f.no_capture), bytes(f.restrict_params), bytes(f.deref_params), bytes(f.param_stack),
+        bytes(f.switch_weights);
     h.add_u64(f.written_params).add_u64(f.asm_impossible_at).add_u64(u64(f.next_id));
     h.add_u64(u64(f.ret_ty) | u64(f.attrs) << 8 | u64(f.sret_size) << 24 | u64(f.ret_align) << 56);
     h.add_u64(u64(f.writes_other) | u64(f.reachable) << 1 | u64(f.avx512_target) << 2 | u64(f.is_runtime) << 3
@@ -801,7 +802,7 @@ static u64 facts_key(const Function& f) {
               | u64(f.calls_setjmp) << 19 | u64(f.never_entered) << 20 | u64(f.weak_inline) << 21
               | u64(f.exc_entry_clear) << 22 | u64(f.keeps_exc_flag) << 23 | u64(f.exc_always) << 24
               | u64(f.loops) << 25 | u64(f.constant_p) << 26 | u64(f.reg_ret) << 27 | u64(f.has_call_hi) << 28
-              | u64(f.ret_bool) << 29 | u64(u8(f.allocator)) << 30 | u64(f.align) << 40);
+              | u64(f.ret_bool) << 29 | u64(u8(f.allocator)) << 30 | u64(f.c_variadic) << 31 | u64(f.align) << 40);
     h.add_u64(u64(f.dispatch_arg) << 32 | f.dispatch_targets).add_u64(u64(f.byval_plan));
     h.add_u64(u64(f.no_popcnt));
     if (f.raises_isa) h.add_u64(f.target_isa | 1ull << 63);
@@ -1072,7 +1073,8 @@ void optimize(Module& m, int level, FunctionSink* sink) {
         fold_unwritten_globals(m);
     }
     if (level >= 2) propagate_constant_arguments(m);
-    pass_in_registers(m);
+    if (Ftl::c_abi) pass_in_registers_c(m);
+    else pass_in_registers(m);
     if constexpr (target_has_two_word_return) return_in_registers(m);
     else
         for (Function* f : m.funcs) f->reg_ret = false;

@@ -34,10 +34,14 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
     auto text = [](u32 sym) { return String(interner().name(sym - 1)); };
     for (auto [irf, f] : named) {
         const Array<u32, 3>& names = prog.host_names.at(f);
-        auto number = [](const Type* t) { return t->is_scalar() && t->size <= 8; };
+        auto number = [](const Type* t) {
+            return (t->is_scalar() && t->size <= 8)
+                || (Ftl::c_abi && ((t->is_struct() && t->size > 0)
+                                   || (t->kind == TypeKind::Ref && t->copy_in && t->base && t->base->is_struct())));
+        };
         bool numbers =
             (f->ty->base->kind == TypeKind::Void || number(f->ty->base)) && std::ranges::all_of(f->ty->params, number);
-        if (f->va || !numbers || (native_object && f->ty->variadic))
+        if (f->va || !numbers || (native_object && f->ty->variadic && !Ftl::c_abi))
             fatal(f->loc, "'{}' is imported or exported: its parameters and result must be numbers or pointers",
                   irf->name);
         if constexpr (target_os_unix) {
@@ -58,9 +62,13 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
         if (!f->body && (names[0] || names[1]))
             mod.host_imports[irf] = {names[0] ? text(names[0]) : String("env"), names[1] ? text(names[1]) : irf->name};
         if (f->body && names[2]) {
-            Function* w = host_wrapper(irf);
-            mod.funcs.push_back(w);
-            mod.host_exports.push_back({w, text(names[2])});
+            if (Ftl::c_abi) {
+                mod.host_exports.push_back({irf, text(names[2])});
+            } else {
+                Function* w = host_wrapper(irf);
+                mod.funcs.push_back(w);
+                mod.host_exports.push_back({w, text(names[2])});
+            }
         }
     }
 }

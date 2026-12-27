@@ -181,50 +181,73 @@ bool flatten_ret(Type* t, u32 off, SmallVec<Function::RetPiece, 2>& out, u32 lim
 enum class SysvClass : u8 { None, Integer, Sse, SseUp, X87, Memory };
 void sysv_merge(SysvClass& a, SysvClass b) {
     using enum SysvClass;
-    if (a == b || b == None) return;
-    if (a == None) a = b;
-    else if (a == Memory || b == Memory) a = Memory;
-    else if (a == Integer || b == Integer) a = Integer;
-    else if (a == X87 || b == X87) a = Memory;
-    else a = Sse;
+    if (b == None || a == b) return;
+    if (a == None) { a = b; return; }
+    if (a == Memory || b == Memory) { a = Memory; return; }
+    if (a == Integer || b == Integer) { a = Integer; return; }
+    if (a == X87 || b == X87) { a = Memory; return; }
+    if (a == SseUp || b == SseUp) { a = SseUp; return; }
+    a = Sse;
 }
-void sysv_classify(const Type* t, u32 off, SysvClass* cls) {
+void sysv_classify(const Type* t, u32 off, SysvClass* cls, bool& bad) {
     using enum SysvClass;
-    u32 first = off / 8, last = t->size ? (off + t->size - 1) / 8 : first;
-    if (!t->size || last > 1) return;
+    if (!t || !t->size) return;
+    if (off + t->size > 16) { bad = true; cls[0] = cls[1] = Memory; return; }
+    u32 first = off / 8, last = (off + t->size - 1) / 8;
+    if (last > 1) { bad = true; cls[0] = cls[1] = Memory; return; }
     if (t->kind == TypeKind::Array) {
-        for (i64 k = 0; k < t->count; ++k) sysv_classify(t->base, off + u32(k) * t->base->size, cls);
+        if (t->count <= 0 || !t->base || !t->base->size) return;
+        for (i64 k = 0; k < t->count && k < 64; ++k)
+            sysv_classify(t->base, off + u32(k) * t->base->size, cls, bad);
         return;
     }
     if (!t->is_struct()) {
         Ty m = mem_ty(t);
-        for (u32 w = first; w <= last; ++w) sysv_merge(cls[w], m == Ty::F32 || m == Ty::F64 ? Sse : Integer);
+        bool fp = m == Ty::F32 || m == Ty::F64 || m == Ty::V128;
+        for (u32 w = first; w <= last; ++w) sysv_merge(cls[w], fp ? Sse : Integer);
         return;
     }
     const StructDef* sd = t->sd;
-    bool vec = !vector_lanes(sd).empty();
     bool ld = sd && interner().name(sd->name) == "__ftl_ld";
-    if (vec || ld || (sd && interner().name(sd->name) == "__ftl_f128")) {
-        for (u32 w = first; w <= last; ++w) sysv_merge(cls[w], ld ? X87 : w == first ? Sse : SseUp);
+    bool f128 = sd && interner().name(sd->name) == "__ftl_f128";
+    bool vec = !vector_lanes(sd).empty() || (t->size == 16 && vector_object_align(t) >= 16);
+    if (ld || f128) {
+        for (u32 w = first; w <= last; ++w) sysv_merge(cls[w], X87);
         return;
     }
-    if (!sd) return sysv_merge(cls[first], Memory);
+    if (vec) {
+        for (u32 w = first; w <= last; ++w) sysv_merge(cls[w], w == first ? Sse : SseUp);
+        return;
+    }
+    if (!sd) { sysv_merge(cls[first], Memory); bad = true; return; }
     for (const BaseSpec& b : sd->bases)
-        if (!b.ty) continue;
-        else if (b.is_virtual) sysv_merge(cls[first], Memory);
-        else sysv_classify(b.ty, off + b.offset, cls);
-    for (const Field& fd : sd->fields)
+        if (b.ty) {
+            if (b.is_virtual) { sysv_merge(cls[first], Memory); bad = true; }
+            else sysv_classify(b.ty, off + b.offset, cls, bad);
+        }
+    for (const Field& fd : sd->fields) {
         if (!fd.ty || !fd.ty->size) continue;
-        else if (!fd.bit_width && fd.offset % max<u32>(fd.ty->align, 1)) sysv_merge(cls[first], Memory);
-        else sysv_classify(fd.ty, off + fd.offset, cls);
+        if (!fd.bit_width && fd.offset % max<u32>(fd.ty->align, 1)) {
+            sysv_merge(cls[first], Memory);
+            bad = true;
+            continue;
+        }
+        sysv_classify(fd.ty, off + fd.offset, cls, bad);
+    }
 }
-bool sysv_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out) {
+bool sysv_arg_classes(Type* t, SysvClass* cls) {
     using enum SysvClass;
-    if (!t->is_struct() || !t->size || t->size > 16 || !trivially_copyable(t)) return false;
-    SysvClass cls[2] = {None, None};
-    sysv_classify(t, 0, cls);
-    if (cls[0] == SseUp) cls[0] = Sse;
-    if (cls[1] == SseUp && cls[0] == Sse) {
+    if (!t || !t->size || t->size > 16 || !trivially_copyable(t)) return false;
+    cls[0] = cls[1] = None;
+    bool bad = false;
+    sysv_classify(t, 0, cls, bad);
+    if (bad || cls[0] == Memory || cls[1] == Memory || cls[0] == X87 || cls[1] == X87) return false;
+    if (cls[0] == None && cls[1] != None) return false;
+    return true;
+}
+bool sysv_pieces_from_classes(const Type* t, const SysvClass* cls, SmallVec<Function::RetPiece, 2>& out) {
+    using enum SysvClass;
+    if (t->size == 16 && cls[0] == Sse && cls[1] == SseUp) {
         out.push_back({0, Ty::V128, false});
         return true;
     }
@@ -233,7 +256,7 @@ bool sysv_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out) {
         if (cls[w] == Sse || cls[w] == SseUp) {
             if (len != 8 && len != 4) return false;
             out.push_back({static_cast<u8>(at), len == 8 ? Ty::F64 : Ty::F32, false});
-        } else if (cls[w] == Integer) {
+        } else if (cls[w] == Integer || cls[w] == None) {
             for (u32 c = 8; len; c /= 2)
                 for (; len >= c; at += c, len -= c)
                     out.push_back({static_cast<u8>(at), c == 8 ? Ty::I64 : c == 4 ? Ty::I32 : c == 2 ? Ty::I16 : Ty::I8, false});
@@ -242,6 +265,11 @@ bool sysv_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out) {
         }
     }
     return true;
+}
+bool sysv_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out) {
+    SysvClass cls[2];
+    if (!t->is_struct() || !sysv_arg_classes(t, cls)) return false;
+    return sysv_pieces_from_classes(t, cls, out);
 }
 
 bool reg_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out, u32 limit) {
@@ -674,8 +702,15 @@ class Lowerer {
         irf->name = String(interner().name(f->name));
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
+        irf->c_variadic = Ftl::c_abi && f->ty->variadic && !f->runtime;
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
-        if (f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
+        if (Ftl::c_abi && f->ty->base->is_aggregate() && !f->ty->params.empty()
+            && f->ty->params[0]->kind == TypeKind::Ptr) {
+            irf->reg_ret = target_is_x64 && sysv_ret_pieces(f->ty->base, irf->ret_pieces);
+            if (!irf->reg_ret) irf->ret_pieces.clear();
+            irf->ret_align = u8(std::min<u32>(f->ty->base->align, 16));
+            irf->sret_size = f->ty->base->size;
+        } else if (f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
             && f->ty->params[0]->kind == TypeKind::Ptr) {
             irf->reg_ret = target_is_x64 && (f->attrs & FnAttr::Naked) ? sysv_ret_pieces(f->ty->base, irf->ret_pieces)
                                                                          : reg_ret_pieces(f->ty->base, irf->ret_pieces, 16);
@@ -683,7 +718,43 @@ class Lowerer {
             irf->ret_align = u8(std::min<u32>(f->ty->base->align, 16));
             irf->sret_size = f->ty->base->size;
         }
-        if (f->body && !f->va && !f->dispatcher && !f->runtime)
+        if (Ftl::c_abi && target_is_x64) {
+            int gi = 0, fi = 0;
+            for (usize i = 0; i < f->ty->params.size(); ++i) {
+                Type* pt = f->ty->params[i];
+                Type* base = pt->kind == TypeKind::Ref && pt->copy_in ? pt->base : nullptr;
+                if (base && base->is_aggregate()) {
+                    SysvClass cls[2];
+                    SmallVec<Function::RetPiece, 2> ps;
+                    bool ok = sysv_arg_classes(base, cls) && sysv_pieces_from_classes(base, cls, ps);
+                    int ngp = 0, nxs = 0;
+                    if (ok) {
+                        if (base->size == 16 && cls[0] == SysvClass::Sse && cls[1] == SysvClass::SseUp) {
+                            nxs = 1;
+                        } else {
+                            for (u32 w = 0; w * 8 < base->size && w < 2; ++w) {
+                                if (cls[w] == SysvClass::Integer || cls[w] == SysvClass::None) ++ngp;
+                                else if (cls[w] == SysvClass::Sse || cls[w] == SysvClass::SseUp) ++nxs;
+                                else { ok = false; break; }
+                            }
+                        }
+                    }
+                    if (ok && i <= 250 && gi + ngp <= target_int_arg_regs && fi + nxs <= target_fp_arg_regs) {
+                        for (const Function::RetPiece& rp : ps)
+                            irf->arg_pieces.push_back({static_cast<u8>(i), u8(min<u32>(max<u32>(base->align, 8), 16)), rp});
+                        gi += ngp, fi += nxs;
+                    } else if (i <= 250) {
+                        irf->stack_aggs.push_back(
+                            {static_cast<u8>(i), u8(min<u32>(max<u32>(base->align, 1), 16)), base->size});
+                    }
+                } else {
+                    Ty t = irf->params[i];
+                    bool fp = t == Ty::F32 || t == Ty::F64 || t == Ty::V128;
+                    if (fp) { if (fi < target_fp_arg_regs) ++fi; }
+                    else { if (gi < target_int_arg_regs) ++gi; }
+                }
+            }
+        } else if (f->body && !f->va && !f->dispatcher && !f->runtime) {
             for (usize i = f->hidden; i < f->ty->params.size(); ++i) {
                 Type* p = f->ty->params[i];
                 SmallVec<Function::RetPiece, 2> ps;
@@ -693,6 +764,7 @@ class Lowerer {
                     irf->arg_pieces.push_back(
                         {static_cast<u8>(i), u8(max<u32>(p->align, 8)), rp});
             }
+        }
         if (f->va) irf->params.push_back(Ty::I64);
         irf->is_runtime = f->runtime;
         irf->c_runtime = f->c_runtime;
@@ -3112,6 +3184,67 @@ class Lowerer {
                         for (usize i = args.size(); i-- > first;) early[i] = value(args[i]);
                     }
                 }
+                bool c_varargs = Ftl::c_abi && target_is_x64 && e->fn->ty->variadic && !e->fn->runtime;
+                usize c_fixed_ast = e->fn->ty->params.size();
+                int c_gi = 0, c_fi = 0;
+                if (c_varargs) {
+                    bool ret_reg = false;
+                    if (e->fn->ty->base->is_aggregate()) {
+                        SmallVec<Function::RetPiece, 2> rp;
+                        ret_reg = target_is_x64 && sysv_ret_pieces(e->fn->ty->base, rp);
+                    }
+                    usize first = e->fn->ty->base->is_aggregate() && ret_reg ? 1 : 0;
+                    for (usize pi = first; pi < e->fn->ty->params.size(); ++pi) {
+                        Type* pt = e->fn->ty->params[pi];
+                        Type* base = pt->kind == TypeKind::Ref && pt->copy_in ? pt->base : nullptr;
+                        if (base && base->is_aggregate()) {
+                            SysvClass cls[2];
+                            SmallVec<Function::RetPiece, 2> ps;
+                            bool ok = sysv_arg_classes(base, cls) && sysv_pieces_from_classes(base, cls, ps);
+                            int ngp = 0, nxs = 0;
+                            if (ok) {
+                                if (base->size == 16 && cls[0] == SysvClass::Sse && cls[1] == SysvClass::SseUp) nxs = 1;
+                                else for (u32 w = 0; w * 8 < base->size && w < 2; ++w) {
+                                    if (cls[w] == SysvClass::Integer || cls[w] == SysvClass::None) ++ngp;
+                                    else if (cls[w] == SysvClass::Sse || cls[w] == SysvClass::SseUp) ++nxs;
+                                    else { ok = false; break; }
+                                }
+                            }
+                            if (ok && c_gi + ngp <= target_int_arg_regs && c_fi + nxs <= target_fp_arg_regs)
+                                c_gi += ngp, c_fi += nxs;
+                        } else {
+                            bool fp = pt->is_float() || abi_ty(pt) == Ty::F32 || abi_ty(pt) == Ty::F64;
+                            if (fp) { if (c_fi < target_fp_arg_regs) ++c_fi; }
+                            else { if (c_gi < target_int_arg_regs) ++c_gi; }
+                        }
+                    }
+                }
+                auto load_raw_i64 = [&](Inst* base, u32 off, u32 len) -> Inst* {
+                    Inst* addr = offset(base, off);
+                    if (len == 8) {
+                        Inst* l = emit(Op::Load, Ty::I64, {addr});
+                        l->mem = Ty::I64, l->mem_signed = false;
+                        return l;
+                    }
+                    Inst* l = emit(Op::Load, Ty::I32, {addr});
+                    l->mem = len == 4 ? Ty::I32 : len == 2 ? Ty::I16 : Ty::I8;
+                    l->mem_signed = false;
+                    return emit(Op::ZExt, Ty::I64, {l});
+                };
+                auto load_chunk_i64 = [&](Inst* base, u32 off, u32 len) -> Inst* {
+                    if (len == 1 || len == 2 || len == 4 || len == 8) return load_raw_i64(base, off, len);
+                    Inst* r = nullptr;
+                    u32 at = 0, left = len;
+                    for (u32 c = 4; c; c /= 2)
+                        while (left >= c) {
+                            Inst* v = load_raw_i64(base, off + at, c);
+                            if (at) v = emit(Op::Shl, Ty::I64, {v, iconst(i64(at) * 8, Ty::I64)});
+                            r = r ? emit(Op::Or, Ty::I64, {r, v}) : v;
+                            at += c, left -= c;
+                        }
+                    return r;
+                };
+                Vec<Inst*> c_var_regs, c_var_stack;
                 for (usize ai = 0; ai < args.size(); ++ai) {
                     Expr* a = args[ai];
                     Inst* v = early.empty() ? value(a) : early[ai];
@@ -3121,14 +3254,96 @@ class Lowerer {
                         ret_dst = v;
                         v = ret_tmp = new_alloca(e->fn->ty->base->size, e->fn->ty->base->align);
                     }
+                    if (c_varargs && ai >= c_fixed_ast) {
+                        Type* at = a->ty;
+                        Type* base = at->kind == TypeKind::Ref && at->copy_in ? at->base : at;
+                        if (base && base->is_aggregate()) {
+                            SysvClass cls[2];
+                            SmallVec<Function::RetPiece, 2> ps;
+                            bool ok = sysv_arg_classes(base, cls) && sysv_pieces_from_classes(base, cls, ps);
+                            int ngp = 0, nxs = 0;
+                            bool vec128 = ok && base->size == 16 && cls[0] == SysvClass::Sse && cls[1] == SysvClass::SseUp;
+                            if (ok && !vec128)
+                                for (u32 w = 0; w * 8 < base->size && w < 2; ++w) {
+                                    if (cls[w] == SysvClass::Integer || cls[w] == SysvClass::None) ++ngp;
+                                    else if (cls[w] == SysvClass::Sse || cls[w] == SysvClass::SseUp) ++nxs;
+                                    else { ok = false; break; }
+                                }
+                            else if (vec128) nxs = 1;
+                            if (ok && c_gi + ngp <= target_int_arg_regs && c_fi + nxs <= target_fp_arg_regs) {
+                                if (vec128) {
+                                    Inst* l = emit(Op::Load, Ty::V128, {v});
+                                    l->mem = Ty::V128;
+                                    c_var_regs.push_back(l);
+                                    ++c_fi;
+                                } else {
+                                    for (u32 w = 0; w * 8 < base->size && w < 2; ++w) {
+                                        u32 off = w * 8, len = std::min<u32>(8, base->size - off);
+                                        if (cls[w] == SysvClass::Integer || cls[w] == SysvClass::None) {
+                                            c_var_regs.push_back(load_chunk_i64(v, off, len));
+                                            ++c_gi;
+                                        } else {
+                                            Inst* b = nullptr;
+                                            if (len == 8) b = emit(Op::Bitcast, Ty::F64, {load_raw_i64(v, off, 8)});
+                                            else {
+                                                Inst* l = emit(Op::Load, Ty::I32, {offset(v, off)});
+                                                l->mem = Ty::I32, l->mem_signed = false;
+                                                b = emit(Op::Bitcast, Ty::F32, {l});
+                                            }
+                                            c_var_regs.push_back(b);
+                                            ++c_fi;
+                                        }
+                                    }
+                                }
+                            } else {
+                                for (u32 off = 0; off < base->size; off += 8)
+                                    c_var_stack.push_back(load_chunk_i64(v, off, std::min<u32>(8, base->size - off)));
+                            }
+                        } else {
+                            bool fp = at->is_float() || v->ty == Ty::F64 || v->ty == Ty::F32;
+                            if (fp) {
+                                if (c_fi < target_fp_arg_regs) {
+                                    c_var_regs.push_back(v);
+                                    ++c_fi;
+                                } else {
+                                    Inst* raw = v->ty == Ty::F32
+                                        ? emit(Op::ZExt, Ty::I64, {emit(Op::Bitcast, Ty::I32, {v})})
+                                        : emit(Op::Bitcast, Ty::I64, {v});
+                                    c_var_stack.push_back(raw);
+                                }
+                            } else {
+                                if (c_gi < target_int_arg_regs) {
+                                    c_var_regs.push_back(v);
+                                    ++c_gi;
+                                } else {
+                                    Inst* raw = v;
+                                    if (raw->ty == Ty::I32) raw = emit(Op::ZExt, Ty::I64, {raw});
+                                    else if (raw->ty == Ty::F64) raw = emit(Op::Bitcast, Ty::I64, {raw});
+                                    else if (raw->ty == Ty::F32) raw = emit(Op::ZExt, Ty::I64, {emit(Op::Bitcast, Ty::I32, {raw})});
+                                    c_var_stack.push_back(raw);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if (k < callee->params.size() && callee->params[k] == Ty::F32 && v->ty == Ty::F64)
                         v = to_f32(v);
                     c->ops.push_back(v);
                 }
+                if (c_varargs) {
+                    for (Inst* v : c_var_regs) c->ops.push_back(v);
+                    if (!c_var_stack.empty()) {
+                        while (c_gi < target_int_arg_regs) {
+                            c->ops.push_back(iconst(0, Ty::I64));
+                            ++c_gi;
+                        }
+                        for (Inst* v : c_var_stack) c->ops.push_back(v);
+                    }
+                }
                 for (usize k = c->ops.size(); e->fn->link && k < callee->params.size(); ++k)
                     c->ops.push_back(zero_of(callee->params[k]));
                 if constexpr (target_has_host_names)
-                    if (e->fn->ty->variadic && !e->fn->body && args.size() > e->fn->ty->params.size()
+                    if (!Ftl::c_abi && e->fn->ty->variadic && !e->fn->body && args.size() > e->fn->ty->params.size()
                         && args.back()->kind == ExprKind::Comma && prog_.host_names.contains(e->fn)) {
                         StringView n = interner().name(e->fn->name);
                         fatal(e->loc, "'{}' is imported from the host, which cannot receive variadic arguments: pass only "

@@ -480,6 +480,7 @@ struct Function {
     bool cross_valid = false;
     bool float_selects = true;
     bool reg_ret = false;
+    bool c_variadic = false;
     bool no_popcnt = false;
     Vec<Inst*> cross_users;
     struct RetPiece {
@@ -504,6 +505,13 @@ struct Function {
         RetPiece p;
     };
     Vec<ArgPiece> arg_pieces;
+    struct StackAgg {
+        u8 param;
+        u8 align;
+        u32 size;
+    };
+    Vec<StackAgg> stack_aggs;
+    Vec<u8> param_stack;
     Vec<Function*> fnptr_table;
     Vec<Vec<u8>> local_consts;
     Vec<i32> local_const_globals;

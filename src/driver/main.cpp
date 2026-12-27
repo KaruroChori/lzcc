@@ -1894,6 +1894,7 @@ void code_flags(const Options& opt) {
     Ftl::stack_protector = Ftl::target_has_stack_protector ? (l.ssp_all ? 3 : l.ssp_strong ? 2 : l.ssp ? 1 : 0) : 0;
     Ftl::freestanding = opt.freestanding;
     Ftl::native_object = opt.native_object;
+    Ftl::c_abi = Ftl::target_is_x64 && Ftl::target_os_linux && (opt.native_object || opt.freestanding);
     Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
     Ftl::rounding_math = l.rounding_math;
 }
@@ -3028,6 +3029,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     bool from_image = false;
     if (opt.freestanding) {
         init_keywords();
+        if (Ftl::c_abi) {
+            lex_options.cxx = cxx;
+            set_diag_file("<ftlc freestanding prelude>");
+            lex(StringView("typedef char* va_list; typedef char* __builtin_va_list;\n"), lx);
+        }
     } else {
         from_image = load_library_image(img, img_size, cxx, opt.strict_std, sel.headers, sel.all, lx, load,
                                         !Ftl::debug_env().libimage);
@@ -3055,7 +3061,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         mixed_lib.extras = lx.tokens.size() - at;
         lx.tokens.push_back(eof);
     }
-    usize user_start = opt.freestanding ? 0 : from_image ? 0 : lx.tokens.size() - 1;
+    usize user_start = opt.freestanding ? (Ftl::c_abi ? lx.tokens.size() - 1 : 0)
+                                        : from_image ? 0 : lx.tokens.size() - 1;
     set_diag_file(std::strcmp(opt.input, "-") == 0 ? "<stdin>" : opt.input);
     diag_set_source(src.data(), src.size());
     diag_resolve_warning_groups(cxx);
@@ -3372,12 +3379,14 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             for (auto u : undefined_uses) {
                 Func* f = u.fn;
                 auto scalar = [](const Type* t) {
-                    return t->is_scalar() && t->size <= 8 && !(t->is_ptr() && t->base->kind == TypeKind::Func);
+                    return (t->is_scalar() && t->size <= 8 && !(t->is_ptr() && t->base->kind == TypeKind::Func))
+                        || (Ftl::c_abi && ((t->is_struct() && t->size > 0)
+                                           || (t->kind == TypeKind::Ref && t->copy_in && t->base && t->base->is_struct())));
                 };
-                if ((cxx && !f->extern_c && f->c_linkage != 1) || f->ty->variadic ||
+                if ((cxx && !f->extern_c && f->c_linkage != 1) || (f->ty->variadic && !Ftl::c_abi) ||
                     (f->ty->base->kind != TypeKind::Void && !scalar(f->ty->base))
                     || !std::ranges::all_of(f->ty->params, scalar))
-                    fatal(f->loc, "native import '{}' needs a fixed C signature using scalars or data pointers", u.irf->name);
+                    fatal(f->loc, "native import '{}' needs a C signature using scalars, data pointers or C structs", u.irf->name);
                 mod.host_imports[u.irf].second = interner().name(f->name);
             }
         } else if (!undefined_uses.empty() && !opt.assembly) {

@@ -58,7 +58,8 @@ enum class AsmOp : u8 {
     AtomicStore,   AtomicXchg,    AtomicXadd,    AtomicCas,     AtomicAnd,     AtomicOr,
     AtomicXor,     ThreadPtr,     ReturnAddr,    X87,           Fenv,          AtomicNand,
     NakedBlob,     Blob,          AtomicCas16,   ConstantP,     AsmImpossible, AsmStmt,
-    Trap,          Isb,           Nop,
+    Trap,          Isb,           Nop,           CvaRegs,       CvaOverflow,   CvaGpOffset,
+    CvaFpOffset,
 };
 [[nodiscard]] constexpr bool asm_op_is_x86_only(AsmOp k) {
     switch (k) {
@@ -268,6 +269,7 @@ inline bool int_conversion_off = false;
 inline bool implicit_decl_off = false;
 inline bool freestanding = false;
 inline bool native_object = false;
+inline bool c_abi = false;
 inline bool profiling = false;
 inline int stack_protector = 0;
 inline bool rounding_math = false;

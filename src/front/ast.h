@@ -472,6 +472,7 @@ struct Var {
         i32 string_index;
         Var* target = nullptr;
         i64 addend = 0;
+        Func* func_target = nullptr;
     };
     Vec<Reloc> relocs;
 };

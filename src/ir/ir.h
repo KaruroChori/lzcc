@@ -763,6 +763,7 @@ struct Global {
         i32 string_index;
         i32 global_index = -1;
         i64 addend = 0;
+        String func_name;
     };
     Vec<Reloc> relocs;
 };

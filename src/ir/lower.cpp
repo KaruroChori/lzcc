@@ -365,7 +365,7 @@ static void place_sections(LowerShared& sh, const Vec<Pair<Var*, u32>>& bounds) 
         obj.data.resize(obj.size, 0);
         obj.align = max(obj.align, al);
         obj.zero &= g.zero, obj.readonly &= g.readonly;
-        for (const Global::Reloc& r : g.relocs) obj.relocs.push_back({r.offset + at, r.string_index, r.global_index, r.addend});
+        for (const Global::Reloc& r : g.relocs) obj.relocs.push_back({r.offset + at, r.string_index, r.global_index, r.addend, r.func_name});
         g.relocs.clear();
         moved[v->id] = {it->second, at};
         sh.section_at[v] = at;
@@ -441,9 +441,12 @@ class Lowerer {
                     std::memcpy(gl.data.data() + r.offset, &v, target_ptr_size);
                     continue;
                 }
-                gl.relocs.push_back(
-                    {r.offset, r.target ? -1 : r.string_index, r.target ? r.target->id : -1, r.addend}
-                );
+                if (r.func_target)
+                    gl.relocs.push_back({r.offset, -1, -1, r.addend, String(interner().name(r.func_target->name))});
+                else
+                    gl.relocs.push_back(
+                        {r.offset, r.target ? -1 : r.string_index, r.target ? r.target->id : -1, r.addend}
+                    );
                 if (!r.target) mod.string_used[r.string_index] = true;
             }
         }

@@ -3451,7 +3451,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                 auto scalar = [](const Type* t) {
                     return (t->is_scalar() && t->size <= 8 && !(t->is_ptr() && t->base->kind == TypeKind::Func))
                         || (Ftl::c_abi && ((t->is_struct() && t->size > 0)
-                                           || (t->kind == TypeKind::Ref && t->copy_in && t->base && t->base->is_struct())));
+                                           || (t->kind == TypeKind::Ref && t->copy_in && t->base && t->base->is_struct())
+                                           || (t->is_ptr() && t->base && t->base->kind == TypeKind::Func)));
                 };
                 if ((cxx && !f->extern_c && f->c_linkage != 1) || (f->ty->variadic && !Ftl::c_abi) ||
                     (f->ty->base->kind != TypeKind::Void && !scalar(f->ty->base))

@@ -5,6 +5,13 @@
 lzcc is a fork of upstream FTLC. Keep this section up to date: every change made here relative to
 mainline gets an entry, newest first, saying what changed, why, and where (branch/date/doc).
 
+- **2026-12-27 — C callbacks and function-pointer bridging (`feature/callbacks`)**: Native-object C ABI
+  now converts FTLC function-pointer IDs to raw SysV callback addresses when passing callbacks to host
+  imports, native exports and externalized shared-runtime functions, using generated C ABI thunks and
+  function-address data relocations. Raw host callbacks are accepted through scalar dispatch fallback,
+  including C functions returning callbacks, exported functions taking/returning callbacks, shared-runtime
+  `atexit`/static destructors and `pthread_create`. Aggregate/varargs inbound raw callbacks and pointers
+  embedded in aggregate arguments remain follow-ups.
 - **2026-12-27 — shared static runtime for native objects (`feature/shared-runtime`)**: `--runtime-object`
   emits the hosted FTLC runtime once as a native object with `__ftlc_rt_*` symbols; `--external-runtime`
   builds a native object that references that runtime instead of embedding its own copy, and `--module-object`

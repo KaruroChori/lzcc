@@ -294,6 +294,12 @@ Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc) {
         exc_calls_.push_back({e, fn_, temps_.size(), nullptr, outer, slot});
     }
     e->set_args(std::move(args));
+    if (Ftl::c_abi && Ftl::native_object && !f->ty->params.empty())
+        for (usize i = 0; i < e->cargs().size() && i < f->ty->params.size(); ++i)
+            if (fp_type(f->ty->params[i])) {
+                fp_host_calls_.push_back(e);
+                break;
+            }
     if (f->constexpr_kind == 3 && cxx()) return immediate_call(e);
     return e;
 }

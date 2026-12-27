@@ -102,11 +102,21 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
         rel[k].push_back({at, (u64(a.symbol) << 32) | type, a.offset + addend});
     };
     constexpr u32 abs64 = 1, pc32 = 2, plt32 = 4, abs32 = 11, tpoff32 = 23;
+    auto find_fn = [&](StringView name) -> const Function* {
+        for (const Function* f : m.funcs)
+            if (f->name == name) return f;
+        return nullptr;
+    };
     for (usize i = 0; i < live.size(); ++i) {
         if (!live[i]) continue;
         for (const auto& r : m.globals[i].relocs)
-            fix(globals[i].symbol, globals[i].offset + r.offset, abs64,
-                r.global_index >= 0 ? globals[r.global_index] : literals[r.string_index], r.addend);
+            if (!r.func_name.empty()) {
+                const Function* fn = find_fn(r.func_name);
+                if (!fn || fn->text_pos < 0) fatal("native object: missing function address target '{}'", r.func_name);
+                fix(globals[i].symbol, globals[i].offset + r.offset, abs64, {Text, fn->text_pos}, r.addend);
+            } else
+                fix(globals[i].symbol, globals[i].offset + r.offset, abs64,
+                    r.global_index >= 0 ? globals[r.global_index] : literals[r.string_index], r.addend);
     }
     UnorderedMap<String, u32> imports;
     for (const Reloc& r : img.relocs) {

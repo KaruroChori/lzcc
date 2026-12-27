@@ -1741,6 +1741,19 @@ class Parser {
     Expr* fp_wide_call(Expr* id, const Vec<Expr*>& args, bool sse, SrcLoc loc);
     Expr* fp_raw_call(Func* raw, Func* in, Type* rt, SrcLoc loc);
     Stmt* fp_raw_test(Func* raw, Func* in, Type* rt, SrcLoc loc);
+    static bool fp_type(const Type* t) {
+        return t && t->kind == TypeKind::Ptr && t->base && t->base->kind == TypeKind::Func;
+    }
+    bool host_fp_callee(Func* f) const;
+    Func* raw_callback_thunk(Func* target, Type* fty, SrcLoc loc);
+    Var* raw_fn_slot(Func* target, SrcLoc loc);
+    Func* fp_to_raw_helper(Type* fty, SrcLoc loc);
+    Expr* fp_to_raw_arg(Expr* e, Type* param_ty, SrcLoc loc);
+    void finish_host_fp_calls();
+    void finish_host_fp_exports();
+    Vec<Expr*> fp_host_calls_;
+    UnorderedMap<String, Func*> fp_to_raw_;
+    u32 fp_raw_serial_ = 0;
     bool build_fp_wide();
     Func* fp_wide_[2] = {nullptr, nullptr};
     Vec<Func*> fp_wide_fns_, fp_data_fns_;

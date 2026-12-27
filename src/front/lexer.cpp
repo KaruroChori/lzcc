@@ -779,6 +779,7 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     out.collect_uses.clear();
     out.collect_errors.clear();
     if (lex_options.cxx && before_output) find_collects(out, raw, store), find_plugin_attributes(out, raw, store);
+    if (before_output) find_plugin_pragmas(out, raw, store);
     if (!out.plugin_uses.empty()) prepend_support(out, raw);
     TokenSpan in =
         store.empty() ? TokenSpan(raw) : TokenSpan(reinterpret_cast<const Token*>(store.data()), store.size());

@@ -1344,7 +1344,7 @@ Options parse_args(int argc, char** argv) {
 
 struct TextScan {
     Vec<usize> includes;
-    Vec<const Ftl::Plugin::Plugin*> scoped, ticked;
+    Vec<const Ftl::Plugin::Plugin*> scoped, ticked, pragma;
     bool unsure = false;
 };
 TextScan scan_text(StringView src, bool plugins = true) {
@@ -1357,7 +1357,7 @@ TextScan scan_text(StringView src, bool plugins = true) {
         Names r;
         for (const Ftl::Plugin::Plugin* p : Ftl::Plugin::all())
             if (p->support_headers[0] || p->collects[0] || p->uses[0] || p->derives[0] || p->attributes[0]
-                || p->named_use) {
+                || p->pragmas[0] || p->named_use) {
                 usize n = std::strlen(p->name);
                 auto c = u8(p->name[n - 1]);
                 r.cands.push_back(p);
@@ -1392,6 +1392,25 @@ TextScan scan_text(StringView src, bool plugins = true) {
                 while (d < e && (*d == ' ' || *d == '\t')) ++d;
                 if (usize(e - d) >= 7 && std::memcmp(d, "include", 7) == 0)
                     r.includes.push_back(usize(d - 1 - b));
+                else if (usize(e - d) >= 6 && std::memcmp(d, "pragma", 6) == 0
+                         && (d + 6 == e || !ident[u8(d[6])])) {
+                    const char* w = d + 6;
+                    for (;;) {
+                        while (w < e && (*w == ' ' || *w == '\t')) ++w;
+                        if (w + 1 < e && *w == '\\' && (w[1] == '\n' || (w[1] == '\r' && w + 2 < e && w[2] == '\n'))) {
+                            w += w[1] == '\r' ? 3 : 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    const char* ws = w;
+                    while (w < e && ident[u8(*w)]) ++w;
+                    StringView word(ws, usize(w - ws));
+                    if (plugins && !word.empty())
+                        for (usize i = 0; i < nc; ++i)
+                            for (const char* pn : names.cands[i]->pragmas)
+                                if (pn && word == pn) r.spelled[i] |= 4;
+                }
                 continue;
             }
             bool tick = *q == '`';
@@ -1443,6 +1462,7 @@ TextScan scan_text(StringView src, bool plugins = true) {
         for (const Part& part : parts) any |= part.spelled[i];
         if (any & 1) r.scoped.push_back(names.cands[i]);
         if (any & 2) r.ticked.push_back(names.cands[i]);
+        if (any & 4) r.pragma.push_back(names.cands[i]);
     }
     for (const Part& part : parts) r.unsure |= part.unsure;
     return r;
@@ -1698,7 +1718,7 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
     i8 attrs = -1;
     for (const Ftl::Plugin::Plugin* p : Ftl::Plugin::all()) {
         if (sel.all || !(p->support_headers[0] || p->collects[0] || p->uses[0])) continue;
-        bool used = contains(sel.scan.ticked, p);
+        bool used = contains(sel.scan.ticked, p) || contains(sel.scan.pragma, p);
         if (!used && contains(sel.scan.scoped, p)) {
             if (attrs < 0)
                 attrs = src.find("[[") != StringView::npos || src.find("__collect") != StringView::npos;

@@ -76,6 +76,34 @@ struct LiteralIn {
     StringView part(const Part& p) const { return text.substr(p.begin, p.end - p.begin); }
 };
 
+struct PragmaIn {
+    StringView name;
+    StringView text;
+    StringView full;
+    Pos pos;
+};
+
+inline bool pragma_name(StringView text, StringView& name, StringView& rest) {
+    const char* b = text.data();
+    usize n = text.size(), i = 0;
+    auto space = [](char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
+    };
+    auto ident = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$';
+    };
+    while (i < n && space(b[i])) ++i;
+    usize s = i;
+    while (i < n && ident(b[i])) ++i;
+    if (i == s) return false;
+    name = text.substr(s, i - s);
+    while (i < n && space(b[i])) ++i;
+    usize e = n;
+    while (e > i && space(b[e - 1])) --e;
+    rest = text.substr(i, e - i);
+    return true;
+}
+
 struct Doc;
 struct FileIn {
     StringView path;
@@ -288,6 +316,8 @@ struct Plugin {
     void (*shape)(const FileIn&, const Target&, Doc&) = nullptr;
     const char* providers[8] = {};
     void (*provide)(const FileIn&, Out&) = nullptr;
+    const char* pragmas[8] = {};
+    void (*pragma)(const PragmaIn&, Out&) = nullptr;
     const char* derives[8] = {};
     void (*derive)(const DeriveIn&, Out&) = nullptr;
     void (*collect)(const Program&, StringView attr, Out&) = nullptr;
@@ -333,6 +363,7 @@ const Plugin* find_literal(StringView tag);
 bool iequal(StringView a, StringView b);
 const Plugin* find_loader(StringView ext);
 const Plugin* find_provider(StringView path, const char** ext = nullptr);
+const Plugin* find_pragma(StringView name);
 const Plugin* find(StringView name);
 usize utf8_invalid(const u8* b, const u8* e);
 void add_uses(Vec<const Plugin*>& used);

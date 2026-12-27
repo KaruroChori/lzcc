@@ -34,7 +34,15 @@ static void check_registry() {
                 for (const char* b : v[j]->providers)
                     if (a && b && iequal(a, b))
                         fatal("plugins '{}' and '{}' both provide '{}'", v[i]->name, v[j]->name, a);
+            for (const char* a : v[i]->pragmas)
+                for (const char* b : v[j]->pragmas)
+                    if (a && b && StringView(a) == b)
+                        fatal("plugins '{}' and '{}' both provide the pragma '{}'", v[i]->name, v[j]->name, a);
         }
+    for (const Plugin* p : v)
+        for (const char* name : p->pragmas)
+            if (name && *name && !p->pragma)
+                fatal("plugin '{}' claims the pragma '{}' but has no pragma handler", p->name, name);
 }
 
 usize utf8_invalid(const u8* b, const u8* e) {
@@ -164,6 +172,15 @@ const Plugin* find_provider(StringView path, const char** ext) {
                 best = p, best_len = s.size(), ext ? void(*ext = e) : void();
         }
     return best;
+}
+
+const Plugin* find_pragma(StringView name) {
+    check_registry();
+    for (const Plugin* p : all())
+        if (p->pragma)
+            for (const char* n : p->pragmas)
+                if (n && name == n) return p;
+    return nullptr;
 }
 
 namespace {

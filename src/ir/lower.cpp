@@ -879,7 +879,7 @@ class Lowerer {
         } else if (!f->runtime) {
             irf->attrs = f->attrs & u16(~(FnAttr::Avx512 | FnAttr::NoPopcnt | FnAttr::RaisesIsa));
             irf->exc_always = f->may_throw && (irf->attrs & FnAttr::NoReturn);
-            if (f->may_throw) irf->attrs &= u16(~FnAttr::NoReturn);
+            if (f->may_throw) irf->attrs &= u16(~(FnAttr::NoReturn | FnAttr::Pure | FnAttr::Const));
         }
         return irf;
     }

@@ -329,6 +329,8 @@ struct Options {
     bool deps_only = false;
     Lang lang = Lang::ByExtension;
     bool cxx26 = false;
+    bool exceptions = true;
+    bool rtti = true;
     Ftl::FixMode fix = Ftl::FixMode::Off;
     enum class Tri : i8 { Default, Off, On };
     Tri contracts_on = Tri::Default;
@@ -536,6 +538,8 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-fstrict-std\tgive libstdc++'s hash values and glibc's random\n"
      "\tnumber sequence (the standard leaves both open)\n"
      "-fno-gnuc-macros\tdo not define __GNUC__ and the other GCC macros\n"
+     "-fno-exceptions\tdisable C++ exception handling\n"
+     "-fno-rtti\tdisable C++ runtime type information\n"
      "-fcontracts\tC++26 contracts (experimental)\n"
      "-pthread\tdefine _REENTRANT (threads need nothing else)\n"},
     {"warnings",
@@ -904,7 +908,7 @@ constexpr AcceptedOption accepted_f_options[] = {
     {"-f[no-]fast-math"}, {"-f[no-]finite-math-only"}, {"-f[no-]signed-zeros"}, {"-f[no-]associative-math"},
     {"-f[no-]reciprocal-math"}, {"-f[no-]unsafe-math-optimizations"}, {"-f[no-]math-errno"}, {"-ffp-contract=*"},
     {"-f[no-]trapping-math"}, {"-fexcess-precision=*"},
-    {"-f[no-]exceptions"}, {"-f[no-]rtti"}, {"-f[no-]asynchronous-unwind-tables"}, {"-f[no-]unwind-tables"},
+    {"-f[no-]asynchronous-unwind-tables"}, {"-f[no-]unwind-tables"},
     {"-f[no-]threadsafe-statics"}, {"-fconcepts"}, {"-fcoroutines"}, {"-fno-short-enums"}, {"-fhosted"},
     {"-f[no-]freestanding"},
     {"-fcontracts-client-check=none"}, {"-fcontracts-definition-check=on"}, {"-f[no-]contract-checks-outlined"},
@@ -970,6 +974,10 @@ Options parse_args(int argc, char** argv) {
     };
     Vec<String> link_warnings;
     Vec<String> unknown_warnings;
+    Vec<String> std_warnings;
+    auto note_std_warning = [&](const String& w) {
+        if (!contains(std_warnings, w)) std_warnings.push_back(w);
+    };
     bool unknown_warning_off = false;
     bool verbose = false;
     bool level_given = false;
@@ -1177,6 +1185,8 @@ Options parse_args(int argc, char** argv) {
             o.x87_long_double = a == "-fx87-long-double" ? Options::Tri::On : Options::Tri::Off;
         else if (a == "-fcontracts" || a == "-fno-contracts")
             o.contracts_on = a == "-fcontracts" ? Options::Tri::On : Options::Tri::Off;
+        else if (a == "-fexceptions" || a == "-fno-exceptions") o.exceptions = a != "-fno-exceptions";
+        else if (a == "-frtti" || a == "-fno-rtti") o.rtti = a != "-fno-rtti";
         else if (constexpr StringView flag = "-fcontract-evaluation-semantic="; a.starts_with(flag)) {
             static constexpr StringView names[] = {"ignore", "observe", "enforce", "quick_enforce"};
             auto n = std::ranges::find(names, StringView(a).substr(flag.size()));
@@ -1349,12 +1359,20 @@ Options parse_args(int argc, char** argv) {
             o.zmm = a == "-mprefer-vector-width=512";
         else if (a.starts_with("-std=") && std_version(a.substr(5)) < 0)
             option_error("'%s': unknown language standard (for example c17, c23, c++20, c++23)", a.c_str());
-        else if (a == "-ansi") o.strict_ansi = 3, o.c_before_c23 = true, o.c_stdc_version = 0;
+        else if (a == "-ansi") {
+            o.strict_ansi = 3, o.c_before_c23 = true, o.c_stdc_version = 0;
+            note_std_warning("-ansi: C standards before C23 are not supported; compiling as C23");
+        }
         else if (a.starts_with("-std=")) {
             bool cxx = a.contains("++"), strict = !a.starts_with("-std=gnu");
+            int ver = std_version(a.substr(5));
             o.strict_ansi = cxx ? (o.strict_ansi & 1) | (strict ? 2 : 0) : (o.strict_ansi & 2) | (strict ? 1 : 0);
-            (cxx ? cxx_year : o.c_stdc_version) = std_version(a.substr(5));
+            (cxx ? cxx_year : o.c_stdc_version) = ver;
             o.c_before_c23 = o.c_stdc_version < 202311;
+            if (cxx && ver < 2023)
+                note_std_warning(a + ": C++ standards before C++23 are not supported; compiling as C++23");
+            else if (!cxx && ver < 202311)
+                note_std_warning(a + ": C standards before C23 are not supported; compiling as C23");
         } else if (a == "-s") continue;
         else if (a == "-pthread") o.predefs.insert(0, "#define _REENTRANT 1\n");
         else if (Ftl::target_is_x64 && a == "-mfpmath=sse") continue;
@@ -1405,6 +1423,7 @@ Options parse_args(int argc, char** argv) {
                                                        ? "stack canaries are not implemented for " + Ftl::target_name()
                                                        : String("FTLC does not implement this hardening")));
         for (const String& w : no_effect) Ftl::diag_driver_message(false, w);
+        for (const String& w : std_warnings) Ftl::diag_driver_message(false, w);
     }
     if (verbose && !getenv("FTLC_LINK_AGAIN")) {
         print_version(o.inputs.empty() && !o.runtime_object ? stdout : stderr);
@@ -2030,6 +2049,8 @@ struct Unit {
     bool cxx = true;
     bool strict_std = false;
     bool cxx26 = false;
+    bool exceptions = true;
+    bool rtti = true;
     bool no_warnings = false;
     LinkFlags link;
     bool summarized = false;
@@ -2054,6 +2075,8 @@ constexpr LinkFlagField link_flag_fields[] = {
 void code_flags(const Options& opt) {
     const LinkFlags& l = opt.link;
     Ftl::lex_options.optimize = opt.opt_level > 0, Ftl::lex_options.optimize_size = opt.opt_level == 2, Ftl::lex_options.hardened = l.hardened;
+    Ftl::lex_options.exceptions = opt.exceptions;
+    Ftl::lex_options.rtti = opt.rtti;
     Ftl::stack_protector = Ftl::target_has_stack_protector ? (l.ssp_all ? 3 : l.ssp_strong ? 2 : l.ssp ? 1 : 0) : 0;
     Ftl::freestanding = opt.freestanding;
     Ftl::native_object = opt.native_object;
@@ -2245,6 +2268,7 @@ Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* d
     u.x87_long_double = i8(opt.x87_long_double), u.zmm = opt.zmm, u.macro_prefix_map = opt.macro_prefix_map;
     u.strict_std = opt.strict_std;
     u.cxx26 = opt.cxx26, u.contracts = u.cxx ? opt.contracts : 0;
+    u.exceptions = opt.exceptions, u.rtti = opt.rtti;
     u.opt_level = opt.opt_level;
     u.isa = opt.isa;
     u.link = opt.link;
@@ -2269,6 +2293,8 @@ String serialize_unit(const Unit& u) {
     if (u.no_warnings) put_field(out, "nowarn", "1");
     if (u.cxx26) put_field(out, "cxx26", "1");
     if (u.contracts) put_field(out, "contracts", std::to_string(u.contracts));
+    if (!u.exceptions) put_field(out, "noexc", "1");
+    if (!u.rtti) put_field(out, "nortti", "1");
     for (const LinkFlagField& f : link_flag_fields)
         if (u.link.*f.flag != LinkFlags{}.*f.flag) put_field(out, f.key, u.link.*f.flag != f.inverted ? "1" : "0");
     if (Ftl::sanitize.checks)
@@ -2309,6 +2335,8 @@ bool deserialize_unit(StringView in, Unit& u) {
         else if (key == "nowarn") u.no_warnings = v == "1";
         else if (key == "cxx26") u.cxx26 = v == "1";
         else if (key == "contracts") u.contracts = u8(std::atoi(v.c_str()));
+        else if (key == "noexc") u.exceptions = v != "1";
+        else if (key == "nortti") u.rtti = v != "1";
         else if (auto f = std::ranges::find(link_flag_fields, key, &LinkFlagField::key); f != std::end(link_flag_fields))
             u.link.*f->flag = (v == "1") != f->inverted;
         else if (key == "san") {

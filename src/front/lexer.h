@@ -335,6 +335,8 @@ struct LexOptions {
     bool optimize = false;
     bool optimize_size = false;
     bool cxx26 = false;
+    bool exceptions = true;
+    bool rtti = true;
     bool hardened = false;
     bool spellings = false;
     bool plugin_trace = false;

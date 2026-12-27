@@ -734,6 +734,7 @@ template <class R, class... A> struct __ftl_function_base<R(A...)> {
     __x = o.__x;
     o.__x = p;
   }
+#if __GXX_RTTI
   const type_info& target_type() const noexcept {
     if (__id < 0) return *(const type_info*)__ftl_callable_manage(__id, __obj, 2);
     if (__id > 0) return typeid(R (*)(A...));
@@ -747,6 +748,7 @@ template <class R, class... A> struct __ftl_function_base<R(A...)> {
     if (__id == 0 || target_type() != typeid(T)) return nullptr;
     return __id < 0 ? (const T*)__ftl_callable_manage(__id, (void*)&__obj, 3) : (const T*)(const void*)&__id;
   }
+#endif
 };
 [[ftl::hooks(exc_obj = __o, exc_type = __t)]];
 struct exception_ptr {
@@ -807,9 +809,15 @@ template <class T> void throw_with_nested(T&& t) {
     throw static_cast<T&&>(t);
 }
 template <class E> void rethrow_if_nested(const E& e) {
+#if __GXX_RTTI
   if constexpr (is_polymorphic_v<E>
                 && (!is_base_of_v<nested_exception, E> || is_convertible_v<const E*, const nested_exception*>))
     if (const nested_exception* p = dynamic_cast<const nested_exception*>(__builtin_addressof(e))) p->rethrow_nested();
+#else
+  if constexpr (is_polymorphic_v<E> && is_base_of_v<nested_exception, E>
+                && is_convertible_v<const E*, const nested_exception*>)
+    if (const nested_exception* p = static_cast<const nested_exception*>(__builtin_addressof(e))) p->rethrow_nested();
+#endif
 }
 using terminate_handler = void (*)();
 inline terminate_handler __ftl_terminate_handler = nullptr;

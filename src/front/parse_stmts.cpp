@@ -4097,11 +4097,16 @@ Stmt* Parser::statement_inner() {
             return cxx() ? not_constant(s, loc) : s;
         }
     }
-    if (stmt_word && exc_active_ && (has_exc_ || !in_runtime()) && is_ident(S_try) && peek(1).kind == Tok::LBrace) {
+    if (stmt_word && cxx() && !lex_options.exceptions && !in_runtime() && is_ident(S_try)
+        && peek(1).kind == Tok::LBrace)
+        fatal(peek().loc(), "exception handling disabled, use '-fexceptions' to enable");
+    if (stmt_word && lex_options.exceptions && exc_active_ && (has_exc_ || !in_runtime())
+        && is_ident(S_try) && peek(1).kind == Tok::LBrace) {
         next();
         return try_stmt(loc);
     }
-    if (stmt_word && cxx() && !has_exc_ && in_runtime() && is_ident(S_try) && peek(1).kind == Tok::LBrace) {
+    if (stmt_word && cxx() && in_runtime() && (!lex_options.exceptions || !has_exc_) && is_ident(S_try)
+        && peek(1).kind == Tok::LBrace) {
         next();
         Stmt* body = block();
         while (is_ident(S_catch)) {

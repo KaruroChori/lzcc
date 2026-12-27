@@ -1758,14 +1758,22 @@ Expr* Parser::unary_full() {
                 next();
                 return exchange(co_ret_val_, nullptr);
             }
-            if (exc_active_ && is_ident(S_throw)) {
-                next();
-                return throw_expr(loc);
-            }
-            if (in_runtime() && is_ident(S_throw)) {
+            if (is_ident(S_throw) && in_runtime()) {
+                if (lex_options.exceptions && exc_active_) {
+                    next();
+                    return throw_expr(loc);
+                }
                 next();
                 if (is(Tok::Semi)) return call(rt(HookId::rt_uncaught), {}, loc);
                 return throw_to_terminate(assignment(), loc);
+            }
+            if (cxx() && is_ident(S_throw)) {
+                if (!lex_options.exceptions)
+                    fatal(loc, "exception handling disabled, use '-fexceptions' to enable");
+                if (exc_active_) {
+                    next();
+                    return throw_expr(loc);
+                }
             }
             if (cxx() && is_ident(S_new) && !lookup(peek().sym)) {
                 next();
@@ -4314,6 +4322,7 @@ Expr* Parser::primary_full() {
         return inf_nan_const(m, t, parse_args(), loc);
     }
     if (!e && peek(1).kind == Tok::LParen && cxx() && name == "typeid") {
+        if (!lex_options.rtti && !in_runtime()) fatal(loc, "cannot use 'typeid' with '-fno-rtti'");
         next();
         next();
         usize open = pos_;
@@ -4805,6 +4814,11 @@ Expr* Parser::primary_full() {
     }
     if (cxx() && (name == "uncaught_exceptions" || name == "uncaught_exception") && peek(1).kind == Tok::LParen
         && !(e && !e->rt)) {
+        if (!lex_options.exceptions) {
+            next();
+            parse_args();
+            return int_lit(0, name == "uncaught_exceptions" ? int_type : bool_type, loc);
+        }
         init_exceptions();
         next();
         parse_args();
@@ -4824,7 +4838,6 @@ Expr* Parser::primary_full() {
         if (!pe || pe->kind != EntryKind::Type)
             fatal(loc, "'std::exception_ptr' needs <exception>, which is not included");
         Type* pt = static_cast<Type*>(pe->p);
-        init_exceptions();
         next();
         Type* et = nullptr;
         if (is(Tok::Lt)) {
@@ -4833,6 +4846,16 @@ Expr* Parser::primary_full() {
             close_angle();
         }
         auto a = parse_args();
+        if (!lex_options.exceptions && name == "current_exception") {
+            Var* r = prvalue_temp(pt, loc);
+            Expr* seq = assign(member(var_ref(r, loc), member_off(pt, HookId::exc_obj), ptr(void_type)),
+                               int_lit(0, ptr(void_type), loc));
+            seq = comma(seq, assign(member(var_ref(r, loc), member_off(pt, HookId::exc_type), int_type),
+                                    int_lit(0, int_type, loc)));
+            temp_dtor(r);
+            return comma(seq, var_ref(r, loc));
+        }
+        init_exceptions();
         return exception_ptr_call(name, pt, et, a, loc);
     }
     if ((name.starts_with("is_") || name.starts_with("has_")) && cxx() && peek(1).kind == Tok::Lt && !(e && !e->rt))
@@ -5347,8 +5370,8 @@ Expr* Parser::exception_ptr_call(StringView name, Type* pt, Type* et, Vec<Expr*>
         seq = comma(seq, assign(var_ref(exc_active_, loc), int_lit(1, int_type, loc)));
         return comma(seq, call(throw_point_, {}, loc));
     }
-    if (name == "make_exception_ptr" && !et && !decltype_depth_ && arg_at(a, 0)->ty->is_class()
-        && !nothrow_special(arg_at(a, 0)->ty, 1))
+    if (name == "make_exception_ptr" && lex_options.exceptions && !et && !decltype_depth_
+        && arg_at(a, 0)->ty->is_class() && !nothrow_special(arg_at(a, 0)->ty, 1))
         return lib_call("__ftl_make_eptr_copy", {arg_at(a, 0)}, loc);
     Var* r = prvalue_temp(pt, loc);
     Expr* seq;

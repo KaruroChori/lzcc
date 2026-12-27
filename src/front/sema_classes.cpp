@@ -4349,6 +4349,9 @@ void Parser::member_tail_rest(Func* f, Vec<Var*>& params, bool listed) {
         if (!listed || !is(Tok::Comma)) expect(Tok::Semi);
         return;
     }
+    if (cxx() && !lex_options.exceptions && !in_runtime() && is_ident(S_try)
+        && (peek(1).kind == Tok::LBrace || peek(1).kind == Tok::Colon))
+        fatal(peek().loc(), "exception handling disabled, use '-fexceptions' to enable");
     if (is(Tok::LBrace) || is(Tok::Colon)
         || (is_ident(S_try) && (peek(1).kind == Tok::LBrace || peek(1).kind == Tok::Colon))) {
         f->lazy = f->req_pos ? arena().make<LazyBody>(pos_, params) : arena().make<LazyBody>(pos_, std::move(params));
@@ -7023,6 +7026,8 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
         Vec<Pair<u32, Vec<Expr*>>> inits;
         Vec<Pair<Type*, Vec<Expr*>>> base_inits;
         fn_try_ctor = !synthesized && is_ident(S_try);
+        if (fn_try_ctor && !lex_options.exceptions && !in_runtime())
+            fatal(peek().loc(), "exception handling disabled, use '-fexceptions' to enable");
         if (fn_try_ctor) next();
         init_mark = outer->list().size();
         Vec<MemInitAt> init_at;
@@ -7880,6 +7885,7 @@ Expr* Parser::dynamic_cast_to(Expr* v, Type* to, SrcLoc loc) {
         Expr* r = upcast(p, target);
         return is_ref ? un(ExprKind::Deref, target, r) : cast(r, to);
     }
+    if (!lex_options.rtti && !to_void && !in_runtime()) fatal(loc, "'dynamic_cast' not permitted with '-fno-rtti'");
     if (!from->sd->polymorphic) fatal(loc, "dynamic_cast from a non-polymorphic class");
     if (is_ref) ++not_noexcept_;
     if (to_void) {

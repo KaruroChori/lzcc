@@ -473,8 +473,9 @@ class Parser {
             bool lib_words = lx.exc_coro_words != 3;
             for (usize i = lx.exc_coro_words == 1 ? toks_.size() : user_start; i < toks_.size(); ++i) {
                 if (toks_[i].kind != Tok::Ident) continue;
-                if (toks_[i].sym == S_throw || toks_[i].sym == S_try
-                    || (lib_words && !has_exc_ && exc_library_word(toks_[i].sym)))
+                if (lex_options.exceptions
+                    && (toks_[i].sym == S_throw || toks_[i].sym == S_try
+                        || (lib_words && !has_exc_ && exc_library_word(toks_[i].sym))))
                     has_exc_ = true;
                 if (toks_[i].sym - S_contract_assert <= S_pre - S_contract_assert) [[unlikely]]
                     contract_word(i, user_start);

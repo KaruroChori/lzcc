@@ -6415,6 +6415,8 @@ void Parser::top_level() {
                 spec_args_.clear();
             }
             bool fn_try = cxx() && is_ident(S_try) && peek(1).kind == Tok::LBrace;
+            if (fn_try && !lex_options.exceptions && !in_runtime())
+                fatal(peek().loc(), "exception handling disabled, use '-fexceptions' to enable");
             if (is(Tok::LBrace) || is(Tok::LazyBody) || fn_try) {
                 if (!cxx() && !in_runtime()) [[unlikely]] {
                     bool gnu_only =
@@ -6805,6 +6807,8 @@ Stmt* Parser::function_block(u32 fn_depth) {
         b = body_block();
         pos_ = after;
     } else if (fn_try_pending_ || (cxx() && is_ident(S_try) && peek(1).kind == Tok::LBrace)) {
+        if (!fn_try_pending_ && !lex_options.exceptions && !in_runtime())
+            fatal(peek().loc(), "exception handling disabled, use '-fexceptions' to enable");
         SrcLoc tl = peek().loc();
         if (!fn_try_pending_) next();
         Vec<Stmt*> prefix = std::move(fn_try_prefix_);

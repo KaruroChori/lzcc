@@ -4034,10 +4034,13 @@ class Parser {
     void escalate();
     UnorderedSet<const Func*> escalated_;
     Var* constant_object(Type* t, Vec<u8> img, Vec<Var::Reloc> relocs, SrcLoc loc);
-    static bool c_varargs_fn(const Func* f) {
-        return Ftl::c_abi && f && f->ty && f->ty->variadic && !f->runtime;
+    bool c_abi_fn(const Func* f) const {
+        if (!Ftl::c_abi || !f || f->runtime) return false;
+        if (!prog_.cxx) return true;
+        return f == prog_.main || f->extern_c || f->c_linkage || !f->body || prog_.host_names.contains(f);
     }
-    static bool packs_varargs(const Func* f) {
+    bool c_varargs_fn(const Func* f) const { return c_abi_fn(f) && f->ty && f->ty->variadic; }
+    bool packs_varargs(const Func* f) const {
         if (c_varargs_fn(f)) return false;
         return f->ty->variadic && (!f->cls || !f->runtime);
     }

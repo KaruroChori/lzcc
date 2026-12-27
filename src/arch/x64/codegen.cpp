@@ -8360,7 +8360,7 @@ u64 key_flags(const Function& f) {
          | u64(f.declared_inline) << 5 | u64(f.in_class) << 6 | u64(f.always_inline) << 7 | u64(f.never_entered) << 8
          | u64(f.reg_ret) << 9 | u64(f.has_call_hi) << 10 | u64(f.weak_inline) << 11
          | u64(u8(f.allocator)) << 16 | u64(f.attrs) << 24 | u64(u8(f.dispatch_arg)) << 40
-         | u64(f.ret_align) << 48 | u64(u8(f.ret_ty)) << 56 | u64(f.c_variadic) << 63;
+         | u64(f.ret_align) << 48 | u64(u8(f.ret_ty)) << 56 | u64(f.c_variadic) << 63 | u64(f.c_abi) << 62;
 }
 
 void key_signature(KeyWords& h, const Function& f) {
@@ -8373,6 +8373,7 @@ void key_signature(KeyWords& h, const Function& f) {
     key_bytes(h, f.param_stack);
     key_pieces(h, f);
     key_u64(h, u64(f.byval_plan));
+    key_u64(h, u64(f.c_byval_plan));
     h.add_u64(f.local_consts.size());
     for (const Vec<u8>& c : f.local_consts) key_bytes(h, c);
 }

@@ -804,6 +804,7 @@ static u64 facts_key(const Function& f) {
               | u64(f.loops) << 25 | u64(f.constant_p) << 26 | u64(f.reg_ret) << 27 | u64(f.has_call_hi) << 28
               | u64(f.ret_bool) << 29 | u64(u8(f.allocator)) << 30 | u64(f.c_variadic) << 31 | u64(f.align) << 40);
     h.add_u64(u64(f.dispatch_arg) << 32 | f.dispatch_targets).add_u64(u64(f.byval_plan));
+    h.add_u64(u64(f.c_byval_plan) | u64(f.c_abi) << 32);
     h.add_u64(u64(f.no_popcnt));
     if (f.raises_isa) h.add_u64(f.target_isa | 1ull << 63);
     h.add_u64(f.ret_pieces.size() << 32 | f.arg_pieces.size());
@@ -1074,7 +1075,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
     }
     if (level >= 2) propagate_constant_arguments(m);
     if (Ftl::c_abi) pass_in_registers_c(m);
-    else pass_in_registers(m);
+    pass_in_registers(m);
     if constexpr (target_has_two_word_return) return_in_registers(m);
     else
         for (Function* f : m.funcs) f->reg_ret = false;

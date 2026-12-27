@@ -62,7 +62,7 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
         if (!f->body && (names[0] || names[1]))
             mod.host_imports[irf] = {names[0] ? text(names[0]) : String("env"), names[1] ? text(names[1]) : irf->name};
         if (f->body && names[2]) {
-            if (Ftl::c_abi) {
+            if (irf->c_abi) {
                 mod.host_exports.push_back({irf, text(names[2])});
             } else {
                 Function* w = host_wrapper(irf);

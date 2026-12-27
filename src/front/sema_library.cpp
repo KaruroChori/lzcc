@@ -4192,7 +4192,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
     }
     if (name == "va_copy" || name == "__builtin_va_copy") {
         auto a = call_args();
-        if (Ftl::c_abi && fn_ && !fn_->runtime) return c_va_copy(arg_at(a, 0), arg_at(a, 1), loc);
+        if (c_abi_fn(fn_)) return c_va_copy(arg_at(a, 0), arg_at(a, 1), loc);
         return cast(assign(arg_at(a, 0), arg_at(a, 1)), void_type);
     }
     if (name == "va_end" || name == "__builtin_va_end") {
@@ -4207,7 +4207,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         Type* t = type_name();
         expect(Tok::RParen);
         if (t->kind == TypeKind::Void) fatal(loc, "second argument to 'va_arg' is of incomplete type 'void'");
-        if (Ftl::c_abi && fn_ && !fn_->runtime) return c_va_arg(ap, t, loc);
+        if (c_abi_fn(fn_)) return c_va_arg(ap, t, loc);
         bool two = (is_sf(t) && t->size == 16) || is_i128(t);
         i64 step = two ? 16 : 8;
         if (!cxx() && t->is_struct() && t->size > 8) step = (t->size + 7) / 8 * 8;

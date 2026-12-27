@@ -147,7 +147,7 @@ void pass_in_registers(Module& m) {
     bool any = false;
     for (usize fi = 0; fi < m.funcs.size(); ++fi) {
         Function& f = *m.funcs[fi];
-        if (f.arg_pieces.empty() || f.blocks.empty() || f.dispatch_arg >= 0) continue;
+        if (f.c_abi || f.arg_pieces.empty() || f.blocks.empty() || f.dispatch_arg >= 0) continue;
         Plan& pl = plans[fi];
         pl.pieces.resize(f.params.size());
         pl.align.resize(f.params.size(), 8);
@@ -314,7 +314,7 @@ void pass_in_registers(Module& m) {
             bool erase = false;
             for (usize k = 0; k < b->insts.size(); ++k) {
                 Inst* c = b->insts[k];
-                if (c->op != Op::Call || !c->callee || c->callee->byval_plan < 0) continue;
+                if (c->op != Op::Call || !c->callee || c->callee->c_abi || c->callee->byval_plan < 0) continue;
                 const Plan& pl = plans[c->callee->byval_plan];
                 if (c->ops.size() != pl.pieces.size()) fatal("internal: pass_in_registers: call arity");
                 if (uses.empty()) {
@@ -407,6 +407,7 @@ void pass_in_registers_c(Module& m) {
     for (usize fi = 0; fi < funcs.size(); ++fi) {
         Function& f = *funcs[fi];
         CPlan& pl = plans[fi];
+        if (!f.c_abi) { f.c_byval_plan = -1; continue; }
         pl.pieces.resize(f.params.size());
         pl.align.assign(f.params.size(), 8);
         pl.stack_words.assign(f.params.size(), 0);
@@ -425,12 +426,12 @@ void pass_in_registers_c(Module& m) {
             }
         for (usize k = 0; k < pl.pieces.size(); ++k)
             if (!pl.pieces[k].empty() || pl.stack_words[k]) pl.any = true;
-        f.byval_plan = pl.any ? i32(fi) : -1;
+        f.c_byval_plan = pl.any ? i32(fi) : -1;
     }
     for (usize fi = 0; fi < funcs.size(); ++fi) {
         Function& f = *funcs[fi];
         CPlan& pl = plans[fi];
-        if (!pl.any) continue;
+        if (!f.c_abi || !pl.any) continue;
         usize np = f.params.size();
         Vec<Ty> old_params = f.params;
         Vec<Ty> params;
@@ -549,8 +550,8 @@ void pass_in_registers_c(Module& m) {
         for (Block* b : f.blocks) {
             for (usize k = 0; k < b->insts.size(); ++k) {
                 Inst* c = b->insts[k];
-                if (c->op != Op::Call || !c->callee || c->callee->byval_plan < 0) continue;
-                const CPlan& pl = plans[c->callee->byval_plan];
+                if (c->op != Op::Call || !c->callee || c->callee->c_byval_plan < 0) continue;
+                const CPlan& pl = plans[c->callee->c_byval_plan];
                 usize at = k;
                 OpList ops;
                 for (usize j = 0; j < c->ops.size(); ++j) {

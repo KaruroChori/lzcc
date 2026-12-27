@@ -481,6 +481,7 @@ struct Function {
     bool float_selects = true;
     bool reg_ret = false;
     bool c_variadic = false;
+    bool c_abi = false;
     bool no_popcnt = false;
     Vec<Inst*> cross_users;
     struct RetPiece {
@@ -495,6 +496,7 @@ struct Function {
     bool ret_bool = false;
     bool profiled = false;
     i32 byval_plan = -1;
+    i32 c_byval_plan = -1;
 #ifdef FTL_CHECKED
     i32 edits_checked_ids = 0;
 #endif

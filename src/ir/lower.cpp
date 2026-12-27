@@ -702,9 +702,11 @@ class Lowerer {
         irf->name = String(interner().name(f->name));
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
-        irf->c_variadic = Ftl::c_abi && f->ty->variadic && !f->runtime;
+        irf->c_abi = Ftl::c_abi && !f->runtime
+            && (!prog_.cxx || f == prog_.main || f->extern_c || f->c_linkage || !f->body || prog_.host_names.contains(f));
+        irf->c_variadic = irf->c_abi && f->ty->variadic;
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
-        if (Ftl::c_abi && f->ty->base->is_aggregate() && !f->ty->params.empty()
+        if (irf->c_abi && f->ty->base->is_aggregate() && !f->ty->params.empty()
             && f->ty->params[0]->kind == TypeKind::Ptr) {
             irf->reg_ret = target_is_x64 && sysv_ret_pieces(f->ty->base, irf->ret_pieces);
             if (!irf->reg_ret) irf->ret_pieces.clear();
@@ -718,7 +720,7 @@ class Lowerer {
             irf->ret_align = u8(std::min<u32>(f->ty->base->align, 16));
             irf->sret_size = f->ty->base->size;
         }
-        if (Ftl::c_abi && target_is_x64) {
+        if (irf->c_abi && target_is_x64) {
             int gi = 0, fi = 0;
             for (usize i = 0; i < f->ty->params.size(); ++i) {
                 Type* pt = f->ty->params[i];
@@ -3184,7 +3186,7 @@ class Lowerer {
                         for (usize i = args.size(); i-- > first;) early[i] = value(args[i]);
                     }
                 }
-                bool c_varargs = Ftl::c_abi && target_is_x64 && e->fn->ty->variadic && !e->fn->runtime;
+                bool c_varargs = callee->c_abi && target_is_x64 && e->fn->ty->variadic;
                 usize c_fixed_ast = e->fn->ty->params.size();
                 int c_gi = 0, c_fi = 0;
                 if (c_varargs) {
@@ -3343,7 +3345,7 @@ class Lowerer {
                 for (usize k = c->ops.size(); e->fn->link && k < callee->params.size(); ++k)
                     c->ops.push_back(zero_of(callee->params[k]));
                 if constexpr (target_has_host_names)
-                    if (!Ftl::c_abi && e->fn->ty->variadic && !e->fn->body && args.size() > e->fn->ty->params.size()
+                    if (!callee->c_abi && e->fn->ty->variadic && !e->fn->body && args.size() > e->fn->ty->params.size()
                         && args.back()->kind == ExprKind::Comma && prog_.host_names.contains(e->fn)) {
                         StringView n = interner().name(e->fn->name);
                         fatal(e->loc, "'{}' is imported from the host, which cannot receive variadic arguments: pass only "

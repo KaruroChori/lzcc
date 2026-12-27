@@ -11,6 +11,7 @@ namespace Ftl::Backend {
 
 struct CodegenOptions {
     const char* input = nullptr;
+    const char* entry = nullptr;
     bool optimize = false;
     u64 isa = 0;
     bool debug = false;
@@ -135,6 +136,7 @@ inline bool windows_gui = false;
 struct LinkImage {
     u8* code = nullptr;
     usize code_size = 0;
+    i64 entry = 0;
     u32 code_align = 16;
     Vec<Reloc> relocs;
     i32 tcb = -1;

@@ -1513,7 +1513,7 @@ struct Preprocessor {
                 + "INT64_C(__x) __x ## L\n" + pre + "INTMAX_C(__x) __x ## L\n" + pre + "UINT8_C(__x) __x\n" + pre
                 + "UINT16_C(__x) __x\n" + pre + "UINT32_C(__x) __x ## U\n" + pre + "UINT64_C(__x) __x ## UL\n" + pre
                 + "UINTMAX_C(__x) __x ## UL\n");
-        int_macro("__STDC_HOSTED__", 1);
+        int_macro("__STDC_HOSTED__", freestanding ? 0 : 1);
         int_macro("__STDC_EMBED_NOT_FOUND__", 0);
         int_macro("__STDC_EMBED_FOUND__", 1);
         int_macro("__STDC_EMBED_EMPTY__", 2);

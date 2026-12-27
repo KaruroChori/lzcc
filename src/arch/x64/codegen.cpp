@@ -8144,6 +8144,7 @@ static usize emit_cpu_check(Asm& a, u64 isa, StringView& msg) {
 }
 
 static void emit_start(Image& img, const Module& m, bool stack_protector) {
+    if (Ftl::freestanding) return;
     Function* exit_fn = find_function(m, "__ftl_exit");
     if constexpr (target_os_windows) {
         for (u8 b : {0x48, 0x83, 0xEC, 0x28, 0xDB, 0xE3, 0xBF})
@@ -8842,7 +8843,7 @@ void Executable::write(const char* path) {
     img.a.code.reserve(code);
     prefault(img.a.code.data() + img.a.code.size(), img.a.code.capacity() - img.a.code.size());
     img.link.relocs.reserve(relocs);
-    emit_start(img, m, opts_.stack_protector != 0);
+    if (!Ftl::freestanding) emit_start(img, m, opts_.stack_protector != 0);
     img.link.debug = opts_.debug, img.link.input = opts_.input, img.link.cxx = opts_.cxx;
     img.link.symbols = opts_.symbols;
     if (opts_.debug) {
@@ -8856,6 +8857,17 @@ void Executable::write(const char* path) {
         if (func_code_cache) func_code_cache->fresh.push_back(std::move(code_of(f).cached));
         delete &code_of(f);
         f->code = nullptr;
+    }
+    if (Ftl::freestanding) {
+        const char* want = opts_.entry ? opts_.entry : "_start";
+        Function* entry = nullptr;
+        for (Function* f : m.funcs)
+            if (f->text_pos >= 0 && StringView(f->name) == StringView(want)) {
+                entry = f;
+                break;
+            }
+        if (!entry) fatal("undefined entry symbol '{}'", want);
+        img.link.entry = entry->text_pos;
     }
 #if defined(FTL_OS_WINDOWS)
     append_host_thunks(img, m);

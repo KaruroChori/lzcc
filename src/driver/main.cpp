@@ -258,6 +258,8 @@ struct Options {
     bool reactor = false;
     bool c_before_c23 = false;
     bool gnu89_inline = false;
+    bool freestanding = false;
+    String entry = "_start";
     bool compile_only = false;
     bool syntax_only = false;
     u8 test_crash = 0;
@@ -801,6 +803,7 @@ constexpr AcceptedOption accepted_f_options[] = {
     {"-f[no-]trapping-math"}, {"-fexcess-precision=*"},
     {"-f[no-]exceptions"}, {"-f[no-]rtti"}, {"-f[no-]asynchronous-unwind-tables"}, {"-f[no-]unwind-tables"},
     {"-f[no-]threadsafe-statics"}, {"-fconcepts"}, {"-fcoroutines"}, {"-fno-short-enums"}, {"-fhosted"},
+    {"-f[no-]freestanding"},
     {"-fcontracts-client-check=none"}, {"-fcontracts-definition-check=on"}, {"-f[no-]contract-checks-outlined"},
     {"-f[no-]contract-disable-optimized-checks"}, {"-f[no-]contracts-conservative-ipa"},
     {"-fstrong-eval-order"}, {"-fstrong-eval-order=all"}, {"-fsigned-bitfields"}, {"-fuse-cxa-atexit"},
@@ -834,7 +837,7 @@ bool takes_value(StringView a) {
     return a == "-o" || a == "-x" || a == "-I" || a == "-j" || a == "-l" || a == "-L" || a == "-MF" || a == "-MT" || a == "-MQ"
         || a == "-isystem" || a == "-iquote" || a == "-idirafter" || a == "-D" || a == "-U" || a == "-include"
         || a == "--color" || a == "--colour" || a == "-Xlinker" || a == "-Xassembler" || a == "--param"
-        || a == "--pgo-train" || a == "--embed-directory"
+        || a == "--pgo-train" || a == "--embed-directory" || a == "-e" || a == "--entry"
         || (Ftl::target_os_macos && (a == "-arch" || a == "-isysroot"));
 }
 
@@ -912,6 +915,8 @@ Options parse_args(int argc, char** argv) {
             o.opt_level = a.find_first_not_of('0', 2) == String::npos ? 0 : 3, level_given = true;
         else if (a == "-o" && i + 1 < argc) o.output = argv[++i], o.output_set = true;
         else if (a.starts_with("-o") && a.size() > 2) o.output = a.substr(2), o.output_set = true;
+        else if ((a == "-e" || a == "--entry") && i + 1 < argc) o.entry = argv[++i];
+        else if (a.starts_with("--entry=")) o.entry = a.substr(8);
         else if (a == "-c") o.compile_only = true;
         else if (a == "-E") o.preprocess = true;
         else if (a == "-P") o.linemarkers = false;
@@ -1054,6 +1059,9 @@ Options parse_args(int argc, char** argv) {
                 o.pic = a[2] == 'n' ? 0 : p[1] == 'I' ? 2 : 1, o.pie = p[2] == 'e' || p[2] == 'E' ? o.pic : 0;
                 if (o.pic) note_no_effect(a + " has no effect: FTLC's executables load at a fixed address");
             }
+            if (StringView p = StringView(a).substr(a.starts_with("-fno-") ? 5 : 2); p == "freestanding")
+                o.freestanding = a[2] != 'n';
+            else if (p == "hosted") o.freestanding = false;
             if (a == "-fopenmp-simd" || a == "-fno-openmp-simd") continue;
             if (a == "-fopenmp" || a == "-fopenacc" || a.starts_with("-fopenmp-"))
                 option_error("'%s': FTLC does not support OpenMP or OpenACC", a.c_str());
@@ -1217,7 +1225,9 @@ Options parse_args(int argc, char** argv) {
                        a.c_str());
         else if (a == "-m32" || a == "-mx32" || a == "-m16")
             option_error("'%s': this ftlc writes %d-bit programs only", a.c_str(), Ftl::arch_info.ptr_size * 8);
-        else if (a == "-nostdlib" || a == "-nostdlib++" || a == "-nodefaultlibs" || a == "-nostartfiles")
+        else if (a == "-nostdlib" || a == "-nodefaultlibs" || a == "-nostartfiles" || a == "--no-runtime")
+            o.freestanding = true;
+        else if (a == "-nostdlib++")
             option_error("'%s': FTLC does not support it: every program gets FTLC's own C and C++ runtime",
                        a.c_str());
         else if (a[0] == '-' && a.size() > 1) {
@@ -1254,6 +1264,8 @@ Options parse_args(int argc, char** argv) {
         if (o.inputs.empty()) std::exit(0);
     }
     if (o.inputs.empty()) usage("no input files", nullptr, true);
+    if (o.freestanding && !(Ftl::target_is_x64 && Ftl::target_os_linux))
+        option_error("freestanding is not implemented for %s yet", Ftl::target_name().c_str());
     for (usize k = 0; k < o.inputs.size(); ++k) {
         StringView in = o.inputs[k];
         usize slash = in.rfind('/');
@@ -1873,6 +1885,7 @@ void code_flags(const Options& opt) {
     const LinkFlags& l = opt.link;
     Ftl::lex_options.optimize = opt.opt_level > 0, Ftl::lex_options.optimize_size = opt.opt_level == 2, Ftl::lex_options.hardened = l.hardened;
     Ftl::stack_protector = Ftl::target_has_stack_protector ? (l.ssp_all ? 3 : l.ssp_strong ? 2 : l.ssp ? 1 : 0) : 0;
+    Ftl::freestanding = opt.freestanding;
     Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
     Ftl::rounding_math = l.rounding_math;
 }
@@ -3000,34 +3013,41 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     PreludeSelection sel = prelude_selection(src, spliced_known ? &spliced : nullptr, cxx || mixed);
     sel.all |= every_header;
     auto [img, img_size] = library_image();
-    const char* lib_from = Ftl::debug_env().libimage ? "image (FTLC_LIBIMAGE)" : "image (embedded)";
+    const char* lib_from = opt.freestanding
+        ? "none (freestanding)"
+        : Ftl::debug_env().libimage ? "image (FTLC_LIBIMAGE)" : "image (embedded)";
     LibraryLoad load;
-    bool from_image = load_library_image(img, img_size, cxx, opt.strict_std, sel.headers, sel.all, lx, load,
-                                         !Ftl::debug_env().libimage);
-    if (!from_image) {
-        lib_from = "source (no usable image)";
-        if (img && !Ftl::debug_env().libimage && !library_image_current(img, img_size) && !Ftl::diag_no_warnings())
-            Ftl::diag_driver_message(false, "the embedded library image is stale or corrupt (another library source or "
-                                            "layout); the library is lexed from source: rebuild ftlc");
+    bool from_image = false;
+    if (opt.freestanding) {
         init_keywords();
-        lex_options.cxx = cxx;
-        set_diag_file("<ftlc runtime>");
-        lex(StringView(runtime_source), lx, true);
-        lx.runtime_end = lx.tokens.size() - 1;
-        set_diag_file("<ftlc prelude>");
-        lex_prelude(sel, cxx, lx);
+    } else {
+        from_image = load_library_image(img, img_size, cxx, opt.strict_std, sel.headers, sel.all, lx, load,
+                                        !Ftl::debug_env().libimage);
+        if (!from_image) {
+            lib_from = "source (no usable image)";
+            if (img && !Ftl::debug_env().libimage && !library_image_current(img, img_size) && !Ftl::diag_no_warnings())
+                Ftl::diag_driver_message(false, "the embedded library image is stale or corrupt (another library source or "
+                                                "layout); the library is lexed from source: rebuild ftlc");
+            init_keywords();
+            lex_options.cxx = cxx;
+            set_diag_file("<ftlc runtime>");
+            lex(StringView(runtime_source), lx, true);
+            lx.runtime_end = lx.tokens.size() - 1;
+            set_diag_file("<ftlc prelude>");
+            lex_prelude(sel, cxx, lx);
+        }
     }
     lex_options.cxx = cxx;
     MixedLibrary mixed_lib{&load, {}};
-    if (mixed) mixed_lib.runtime = StringView(runtime_source);
-    if (mixed && !from_image) {
+    if (mixed && !opt.freestanding) mixed_lib.runtime = StringView(runtime_source);
+    if (mixed && !from_image && !opt.freestanding) {
         Token eof = take_back(lx.tokens);
         usize at = lx.tokens.size();
         lex_c_runtime_extras(mixed_lib.runtime, lx, lx.tokens);
         mixed_lib.extras = lx.tokens.size() - at;
         lx.tokens.push_back(eof);
     }
-    usize user_start = from_image ? 0 : lx.tokens.size() - 1;
+    usize user_start = opt.freestanding ? 0 : from_image ? 0 : lx.tokens.size() - 1;
     set_diag_file(std::strcmp(opt.input, "-") == 0 ? "<stdin>" : opt.input);
     diag_set_source(src.data(), src.size());
     diag_resolve_warning_groups(cxx);
@@ -3156,7 +3176,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (!object && !lx.plugins_used.empty())
         emitters = Plugin::with_hook(lx.plugins_used, true);
     Plugin::whole_program = !object;
-    parse_setup.main_optional = opt.assembly || object || opt.reactor;
+    parse_setup.main_optional = opt.assembly || object || opt.reactor || opt.freestanding;
     Program prog = parse(lx, user_start, cxx);
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
@@ -3216,8 +3236,20 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             prog.host_names[*it][2] = interner().intern(name) + 1;
             if (!contains(prog.roots, *it)) prog.roots.push_back(*it);
         }
-    if (!prog.main && !opt.assembly && !opt.reactor) fatal("undefined reference to 'main'");
-    if (!prog.main)
+    if (opt.freestanding) {
+        Func* entry = nullptr;
+        for (Func* f : prog.funcs)
+            if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit
+                && interner().name(f->name) == opt.entry) {
+                entry = f;
+                break;
+            }
+        if (!entry) fatal("undefined entry symbol '{}'", opt.entry);
+        if (!contains(prog.roots, entry)) prog.roots.push_back(entry);
+    }
+    if (!prog.main && !opt.assembly && !opt.reactor && !opt.freestanding)
+        fatal("undefined reference to 'main'");
+    if (!prog.main && !opt.freestanding)
         for (Func* f : prog.funcs)
             if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit) prog.roots.push_back(f);
     Vec<Plugin::Emitted> emitted;
@@ -3286,6 +3318,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     mod.isa = opt.isa | (mod.popcnt ? Popcnt : 0);
     mod.fma = (opt.isa & Fma) != 0;
     Backend::CodegenOptions co;
+    co.entry = opt.entry.c_str();
     co.optimize = opt.opt_level > 0;
     co.isa = opt.isa;
     co.debug = opt.link.debug, co.input = opt.input, co.cxx = cxx;

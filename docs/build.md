@@ -11,6 +11,8 @@ build/mkimage build/gen/libimage.bin build/gen/libimage_embed.cpp
 ftlc $flags -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage1
 ```
 
+The compiler chooses its CLI personality from `argv[0]`: `ftlc` keeps the standalone static default, while a symlink/copy named `lzcc` (`ln -sf build/stage2 build/lzcc`) selects the GCC/Clang-compatible driver.
+
 `build/stage1` is a working compiler. The published binary also carries a cache of precompiled runtime code,
 recorded by compiling the programs in `src/tools/train`, and is built twice:
 

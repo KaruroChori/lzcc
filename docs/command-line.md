@@ -1,26 +1,55 @@
 # Command line
 
 ```sh
-ftlc [options] <file.c|file.cpp|file.o>...
-ftlc run [options] <file> [args]...      # several files: ftlc run <files>... -- [args]...
+ftlc [options] <file.c|file.cpp|file.o>...   # standalone static compiler
+lzcc [options] <file.c|file.cpp|file.o>...   # GCC/Clang-compatible toolchain driver
+ftlc run [options] <file> [args]...          # several files: ftlc run <files>... -- [args]...
 ftlc upgrade [<version>] [--check] [--force]
 ftlc help [<topic>]
 ```
 
-Options follow GCC's spelling, so most build systems work with `CC=ftlc CXX=ftlc`. `ftlc help all` lists the main
-ones.
+The compiler selects its personality from `argv[0]`. `ftlc` keeps the standalone static default; a
+symlink or copy named `lzcc` selects the GCC/Clang-compatible driver. `--driver=ftlc|cc` overrides the
+default explicitly, and the low-level `--native-object`/`--runtime-object`/`--module-object` modes
+remain available from both names.
+
+`lzcc` accepts standard GCC/Clang driver options (`-c` for native ELF objects, `-shared` for shared
+libraries, `-fPIC`, `-I/-D/-U`, `-L/-l/-Wl`, `-pthread`, dependency and preprocessing flags) and invokes
+the system linker (`cc`, or `LZCC_LINKER`) for final links. It supplies the FTLC runtime automatically;
+objects produced with `lzcc -c` should be linked with `lzcc` (or explicitly with an FTLC runtime
+object). `lzcc -shared` links against a cached `libftlc.so` (`LZCC_RUNTIME_DIR` overrides its location).
+
+## Runtime symbol forwarding
+
+The runtime always provides its own implementations, including when built as `libftlc.so`. A consumer
+object may instead forward individual runtime symbols to host symbols with `--forward-profile` and
+`--forward-symbol`:
+
+```sh
+lzcc --forward-profile=libc main.c            # default lzcc profile: dlopen/pthread -> host libc
+lzcc --forward-profile=none main.c            # use FTLC runtime implementations
+lzcc --no-forward main.c                      # same, without loading the default profile
+lzcc --forward-symbol=dlopen=my_dlopen main.c # explicit mapping (wins over profiles)
+ftlc --module-object --forward-profile=profiles/libc.forward -o mod.o mod.c
+```
+
+`profiles/libc.forward` is a plain text mapping file (`runtime_symbol[=host_symbol]`, one per line,
+`#` comments). Runtime-object builds (`--runtime-object` / `libftlc.so`) ignore forwarding and keep
+their own implementations ready.
 
 ## Output
 
 ```sh
 ftlc -o app main.c util.c   # a static executable (default name: a.out)
-ftlc -c util.c              # an object, for a later ftlc link only
+ftlc -c util.c              # an FTLC source-payload object, for a later ftlc link only
+lzcc -c util.c              # a native ELF object for an lzcc/external link
 ftlc -S main.c              # writes main.s, an assembly listing for reading (needs objdump)
 ftlc -E main.c              # preprocess only
 ftlc -MD -MF dep.d main.c   # make dependencies (also -MMD -MT -MP)
 ```
 
-`-lm`, `-lpthread`, `-lstdc++` need nothing; any other library: add its sources.
+`-lm`, `-lpthread`, `-lstdc++` need nothing with `ftlc`; any other library: add its sources. With
+`lzcc`, standard `-l`/`-L` libraries are passed to the external linker.
 
 An object file (`-c`) and an archive of them hold the source text, absolute paths and the `-D` definitions:
 treat them as source; only `ftlc` can link them. To share a program without its source, ship the linked executable.

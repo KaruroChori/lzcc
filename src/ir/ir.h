@@ -483,6 +483,7 @@ struct Function {
     bool c_variadic = false;
     bool c_abi = false;
     i32 raw_jump_slot = -1;
+    i32 tls_addr_global = -1;
     bool no_popcnt = false;
     Vec<Inst*> cross_users;
     struct RetPiece {
@@ -795,6 +796,7 @@ struct Module {
     Vec<bool> string_used;
     Function* main = nullptr;
     Function* runtime_exit = nullptr;
+    Function* tls_get_addr = nullptr;
     i64 exc_flag = -1;
     bool lazy_guards = false;
     bool global_uses_ready = false;

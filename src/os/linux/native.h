@@ -23,13 +23,11 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     // LLD calculates TPOFF32 from a TLS symbol.
     symbols[Tdata] = {name(".Lftlc_tls"), STT_TLS, 0, Tdata, 0, 0};
     Vec<u32> tls_symbols(live.size(), 0);
-    u32 local_tls_count = 0;
     if (Ftl::pic) {
         for (usize i = 0; i < live.size(); ++i)
             if (live[i] && m.globals[i].tls && !m.globals[i].external) {
                 tls_symbols[i] = u32(symbols.size());
-                ++local_tls_count;
-                symbols.push_back({name(".Lftlc_tls." + std::to_string(i)), ELF64_ST_INFO(STB_LOCAL, STT_TLS),
+                symbols.push_back({name("__ftl_tls." + std::to_string(i)), ELF64_ST_INFO(STB_GLOBAL, STT_TLS),
                                    0, Tdata, 0, 0});
             }
     }
@@ -48,7 +46,7 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     if (Ftl::runtime_object) {
         for (const Function* fn : m.funcs) {
             if (fn->text_pos < 0 || fn->name.empty()) continue;
-            String sym = String(Ftl::runtime_prefix) + fn->name;
+            String sym = runtime_symbol_name(fn->name);
             if (!symbol_names.insert(sym).second) continue;
             symbols.push_back({name(sym), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, Text, u64(fn->text_pos), 0});
         }
@@ -135,7 +133,7 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     auto fix = [&](u32 k, u64 at, u32 type, Address a, i64 addend) {
         rel[k].push_back({at, (u64(a.symbol) << 32) | type, a.offset + addend});
     };
-    constexpr u32 abs64 = 1, pc32 = 2, plt32 = 4, gotpc = 9, abs32 = 11, gottpoff = 22, tpoff32 = 23;
+    constexpr u32 abs64 = 1, pc32 = 2, plt32 = 4, gotpc = 9, abs32 = 11, tlsgd = 19, gottpoff = 22, tpoff32 = 23;
     bool module_init = false, module_fini = false;
     Vec<u8> init_bytes, fini_bytes;
     if (Ftl::module_object) {
@@ -207,6 +205,11 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
             fix(Text, r.at, gottpoff, a, r.addend - 4);
             break;
         }
+        case RelocKind::TlsGd: {
+            Address a = tls_symbols[r.index] ? Address{tls_symbols[r.index], 0} : globals[r.index];
+            fix(Text, r.at, tlsgd, a, r.addend - 4);
+            break;
+        }
         case RelocKind::Abs32Code: fix(Text, r.at, abs32, {Text, 0}, r.addend); break;
         case RelocKind::Abs32: case RelocKind::Rel32: {
             bool pc = r.kind == RelocKind::Rel32;
@@ -251,7 +254,7 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
         sh[FiniRel].sh_link = Symbols; sh[FiniRel].sh_info = Fini; sh[FiniRel].sh_entsize = sizeof(Elf64_Rela);
     }
     section(Symbols, ".symtab", SHT_SYMTAB, 0, 8, symbols.data(), symbols.size()*sizeof(Elf64_Sym));
-    sh[Symbols].sh_link = Names; sh[Symbols].sh_info = Bss + 1 + local_tls_count; sh[Symbols].sh_entsize = sizeof(Elf64_Sym);
+    sh[Symbols].sh_link = Names; sh[Symbols].sh_info = Bss + 1; sh[Symbols].sh_entsize = sizeof(Elf64_Sym);
     section(Stack, ".note.GNU-stack", SHT_PROGBITS, 0, 1, nullptr, 0);
     section(Names, ".strtab", SHT_STRTAB, 0, 1, nullptr, 0);
     sh[Names].sh_size = names.size();

@@ -5,6 +5,12 @@
 lzcc is a fork of upstream FTLC. Keep this section up to date: every change made here relative to
 mainline gets an entry, newest first, saying what changed, why, and where (branch/date/doc).
 
+- **2026-12-27 — shared `libftlc` runtime (`feature/libftlc`)**: `-fPIC --runtime-object` now emits a PIC
+  runtime object whose non-identifier symbols are escaped and whose TLS accesses use general-dynamic
+  `__tls_get_addr` helpers instead of static TLS. Link it once with `cc -shared -o libftlc.so runtime.o`;
+  module objects link against it with `cc -shared ... -lftlc` and load with `dlopen` without the main
+  executable exporting runtime symbols or reserving static TLS. Verified C, C++, TLS, callbacks,
+  iostream/containers, init/fini lifecycle, and allocator state shared across multiple DSOs.
 - **2026-12-27 — native symbol/DSO follow-ups (`feature/native-symbols`)**: `import_name`/`export_name`/
   `import_module` now work on global variables, and `-fcommon` emits ELF common symbols compatible with
   GCC/Clang objects. Function-pointer follow-ups add TLS trampoline slots, inbound variadic raw host
@@ -12,7 +18,7 @@ mainline gets an entry, newest first, saying what changed, why, and where (branc
   `--module-object` init/fini lifecycle. `-fPIC`/`--shared-object` emit PIC x86-64 ELF module objects using
   GOT/PLT/GOTTPOFF relocations; link them with `cc -shared` against one main-provided `--runtime-object`
   exported with `-rdynamic` to share allocator/TLS/C++ runtime state across `dlopen`ed libraries. A
-  standalone `libftlc.so` is still future work.
+  standalone `libftlc.so` is implemented on `feature/libftlc` (see above).
 - **2026-12-27 — C callbacks and function-pointer bridging (`feature/callbacks`)**: Native-object C ABI
   now converts FTLC function-pointer IDs to raw SysV callback addresses when passing callbacks to host
   imports, native exports and externalized shared-runtime functions, using generated C ABI thunks and

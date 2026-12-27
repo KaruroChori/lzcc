@@ -5,6 +5,7 @@
 
 #include "front/unsupported.h"
 #include "ir/alias.h"
+#include "ir/builder.h"
 #include "ir/passes.h"
 #include "ir/x86_vops.h"
 
@@ -320,7 +321,22 @@ struct LowerShared {
         return r;
     }
     UnorderedMap<const Var*, i64> section_at{};
+    UnorderedMap<i32, Function*> tls_helpers{};
 };
+
+static Function* ensure_tls_get_addr(Module& mod) {
+    if (!mod.tls_get_addr) {
+        Function* g = arena().make<Function>();
+        g->name = "__tls_get_addr";
+        g->undefined = true;
+        g->c_abi = true;
+        g->params = {Ty::I64};
+        g->ret_ty = Ty::I64;
+        mod.tls_get_addr = g;
+        mod.host_imports[g] = {"libc", "__tls_get_addr"};
+    }
+    return mod.tls_get_addr;
+}
 
 static Vec<Pair<Var*, u32>> section_bounds(Program& prog) {
     UnorderedMap<StringView, u32> named;
@@ -429,7 +445,7 @@ class Lowerer {
             gl.readonly = !gl.external && g->ro_image && !g->tls && !g->lazy_guard && !has_mutable(g->ty);
             if (gl.external) gl.data.clear();
             if ((Ftl::runtime_object && !gl.external) || (Ftl::external_runtime && g->runtime))
-                gl.link_name = String(Ftl::runtime_prefix) + gl.name;
+                gl.link_name = runtime_symbol_name(gl.name);
             if (Ftl::native_object && g->host_names[2] && !gl.external)
                 gl.link_name = String(interner().name(g->host_names[2] - 1));
             else if (Ftl::native_object && g->host_names[1] && gl.external)
@@ -512,6 +528,13 @@ class Lowerer {
             user = sh.node[nd].f;
             reach(*sh.node[nd].refs);
         }
+        if (Ftl::pic) {
+            for (Function* f : mod.funcs)
+                if (f->raw_jump_slot >= 0) {
+                    ensure_tls_get_addr(mod);
+                    break;
+                }
+        }
         if (!prog.host_names.empty())
             lower_host_names(prog, mod,
                              [](const Func* f) { return f->lower_node ? LowerShared::node_of(f).irf : nullptr; });
@@ -521,7 +544,7 @@ class Lowerer {
             Function* irf = LowerShared::node_of(g).irf;
             irf->undefined = true;
             if (Ftl::external_runtime && g->runtime && g->c_runtime && g->body && !g->user_def) {
-                mod.host_imports[irf] = {String("ftlc_runtime"), String(Ftl::runtime_prefix) + irf->name};
+                mod.host_imports[irf] = {String("ftlc_runtime"), runtime_symbol_name(irf->name)};
                 continue;
             }
             if (g->runtime && target_host_function(irf->name)) continue;
@@ -543,7 +566,7 @@ class Lowerer {
                 ef->name = "__ftl_exit";
                 ef->undefined = true;
                 ef->is_runtime = true;
-                mod.host_imports[ef] = {String("ftlc_runtime"), String(Ftl::runtime_prefix) + "__ftl_exit"};
+                mod.host_imports[ef] = {String("ftlc_runtime"), runtime_symbol_name("__ftl_exit")};
             }
             mod.runtime_exit = ef;
         }
@@ -905,7 +928,32 @@ class Lowerer {
         i->imm = ty == Ty::I32 ? i32(v) : v;
         return i;
     }
+    Function* tls_addr_helper(i32 id) {
+        Guard lock(sh_.mu);
+        if (auto it = sh_.tls_helpers.find(id); it != sh_.tls_helpers.end()) return it->second;
+        Function* h = arena().make<Function>();
+        h->name = "__ftl_tls_addr." + std::to_string(id);
+        h->ret_ty = Ty::I64;
+        h->params = {};
+        h->tls_addr_global = id;
+        h->is_runtime = true;
+        h->attrs |= FnAttr::NoInline;
+        IRBuilder b(*h, h->new_block());
+        b.make(Op::Ret, Ty::None, {b.constant(Ty::I64, 0)});
+        sh_.mod.funcs.push_back(h);
+        ensure_tls_get_addr(sh_.mod);
+        sh_.tls_helpers[id] = h;
+        return h;
+    }
+    Inst* tls_addr_call(i32 id) {
+        Function* h = tls_addr_helper(id);
+        Inst* c = emit(Op::Call, ptr_ty);
+        c->callee = h;
+        return c;
+    }
     Inst* global_addr(i64 id) {
+        if (Ftl::pic && id >= 0 && usize(id) < sh_.mod.globals.size() && sh_.mod.globals[id].tls)
+            return tls_addr_call(i32(id));
         names_addr_ = true;
         Inst* g = emit(Op::GlobalAddr, ptr_ty);
         g->imm = id;

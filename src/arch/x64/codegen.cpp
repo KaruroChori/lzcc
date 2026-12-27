@@ -35,6 +35,7 @@ struct SymReloc {
     bool rel = false;
     bool got = false;
     bool gottpoff = false;
+    bool tlsgd = false;
 };
 struct CallFix {
     usize at;
@@ -135,7 +136,8 @@ struct Image {
             if (r.local) r.index = f->local_const_globals[r.index];
             if (r.is_string) r.index = first_string(r.index);
             put(r.at), put(u64(r.index)), put(u64(r.addend));
-            put(u64(r.is_string) | u64(r.tls) << 1 | u64(r.pool || r.local) << 2 | u64(r.code) << 3 | u64(r.rel) << 4);
+            put(u64(r.is_string) | u64(r.tls) << 1 | u64(r.pool || r.local) << 2 | u64(r.code) << 3 | u64(r.rel) << 4
+                | u64(r.got) << 5 | u64(r.gottpoff) << 6 | u64(r.tlsgd) << 7);
         }
         for (const CallFix& c : fc.calls) {
             auto it = folded.find(c.target);
@@ -211,7 +213,8 @@ struct Image {
     }
 
     void add_abs(const SymReloc& r) {
-        RelocKind k = r.gottpoff ? RelocKind::GotTpOff
+        RelocKind k = r.tlsgd ? RelocKind::TlsGd
+                    : r.gottpoff ? RelocKind::GotTpOff
                     : r.got  ? RelocKind::GotPcRel
                     : r.code ? RelocKind::Abs32Code
                     : r.tls  ? RelocKind::TpOff32
@@ -7968,20 +7971,66 @@ void emit_memmove_kernel(FuncCode& out, bool avx, Function* memcpy_fn) {
 
 void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode& out) {
     codegen_fn = f->name.c_str();
+    if (f->tls_addr_global >= 0) {
+        out.a.alu_ri(Alu::Sub, RSP, 8, true);
+        out.a.byte(0x66);
+        out.a.byte(0x48);
+        out.a.byte(0x8D);
+        out.a.byte(0x3D);
+        u32 at = u32(out.a.pos());
+        out.a.u32le(0);
+        SymReloc sr{};
+        sr.at = at;
+        sr.index = f->tls_addr_global;
+        sr.tlsgd = true;
+        out.abs.push_back(sr);
+        if (!m.tls_get_addr) fatal("internal: missing __tls_get_addr helper");
+        out.a.byte(0x66);
+        out.a.byte(0x66);
+        out.a.byte(0x48);
+        out.a.byte(0xE8);
+        u32 cat = u32(out.a.pos());
+        out.a.u32le(0);
+        out.calls.push_back({cat, m.tls_get_addr});
+        out.a.alu_ri(Alu::Add, RSP, 8, true);
+        out.a.byte(0xC3);
+        return;
+    }
     if (f->raw_jump_slot >= 0) {
         bool tls = f->raw_jump_slot < i32(m.globals.size()) && m.globals[f->raw_jump_slot].tls;
         if (tls && Ftl::pic) {
-            // mov r11, [rip+slot@GOTTPOFF]; mov r11, fs:[r11]; jmp r11
-            out.a.byte(0x4C);
-            out.a.byte(0x8B);
-            out.a.byte(0x1D);
+            // Save argument registers and XMM0-7, resolve the TLS slot with
+            // general-dynamic TLS, load the host target, restore and tail-jump.
+            for (Reg r : {RAX, RDI, RSI, RDX, RCX, R8, R9}) out.a.push(r);
+            out.a.alu_ri(Alu::Sub, RSP, 128, true);
+            for (int k = 0; k < 8; ++k)
+                out.a.movups_mr(Mem{RSP, NoReg, 1, i32(k * 16)}, static_cast<Reg>(XMM0 + k));
+            out.a.byte(0x66);
+            out.a.byte(0x48);
+            out.a.byte(0x8D);
+            out.a.byte(0x3D);
             u32 at = u32(out.a.pos());
             out.a.u32le(0);
-            out.abs.push_back({at, f->raw_jump_slot, 0, false, false, false, false, false, false, false, true});
-            out.a.byte(0x64);
-            out.a.byte(0x4D);
+            SymReloc sr{};
+            sr.at = at;
+            sr.index = f->raw_jump_slot;
+            sr.tlsgd = true;
+            out.abs.push_back(sr);
+            if (!m.tls_get_addr) fatal("internal: missing __tls_get_addr helper");
+            out.a.byte(0x66);
+            out.a.byte(0x66);
+            out.a.byte(0x48);
+            out.a.byte(0xE8);
+            u32 cat = u32(out.a.pos());
+            out.a.u32le(0);
+            out.calls.push_back({cat, m.tls_get_addr});
+            out.a.byte(0x4C);
             out.a.byte(0x8B);
-            out.a.byte(0x1B);
+            out.a.byte(0x18);
+            for (int k = 0; k < 8; ++k)
+                out.a.movups_rm(static_cast<Reg>(XMM0 + k), Mem{RSP, NoReg, 1, i32(k * 16)});
+            out.a.alu_ri(Alu::Add, RSP, 128, true);
+            for (Reg r : {R9, R8, RCX, RDX, RSI, RDI, RAX}) out.a.pop(r);
             out.a.byte(0x41);
             out.a.byte(0xFF);
             out.a.byte(0xE3);
@@ -9004,7 +9053,7 @@ bool Executable::take_copy(IR::Function& dup, const IR::Function& rep) {
 bool Executable::same_code(const IR::Function& a, const IR::Function& b) {
     const FuncCode &x = *static_cast<const FuncCode*>(a.code), &y = *static_cast<const FuncCode*>(b.code);
     auto abs = [](const SymReloc& r) {
-        return std::tuple(r.at, r.index, r.addend, r.is_string, r.tls, r.pool, r.local, r.code, r.rel);
+        return std::tuple(r.at, r.index, r.addend, r.is_string, r.tls, r.pool, r.local, r.code, r.rel, r.got, r.gottpoff, r.tlsgd);
     };
     auto call = [](const CallFix& c) { return std::tuple(c.at, c.target, c.table); };
     auto pool = [](const PoolReq& p) { return std::pair(p.kind, p.bits); };

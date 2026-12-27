@@ -13,6 +13,7 @@
 
 #include "backend/backend.h"
 #include "front/libimage.h"
+#include "front/freestanding_prelude.h"
 #include "plugin/emit.h"
 #include "plugin/load.h"
 #include "front/parser.h"
@@ -919,7 +920,11 @@ Options parse_args(int argc, char** argv) {
             o.opt_level = a.find_first_not_of('0', 2) == String::npos ? 0 : 3, level_given = true;
         else if (a == "-o" && i + 1 < argc) o.output = argv[++i], o.output_set = true;
         else if (a.starts_with("-o") && a.size() > 2) o.output = a.substr(2), o.output_set = true;
-        else if (a == "--native-object" && Ftl::target_is_x64 && Ftl::target_os_linux) o.native_object = true;
+        else if (a == "--native-object") {
+            if (!(Ftl::target_is_x64 && Ftl::target_os_linux))
+                option_error("'%s': native object output is supported only for x86-64 Linux", a.c_str());
+            o.native_object = true;
+        }
         else if ((a == "-e" || a == "--entry") && i + 1 < argc) o.entry = argv[++i];
         else if (a.starts_with("--entry=")) o.entry = a.substr(8);
         else if (a == "-c") o.compile_only = true;
@@ -1271,8 +1276,8 @@ Options parse_args(int argc, char** argv) {
     if (o.inputs.empty()) usage("no input files", nullptr, true);
     if (o.native_object && (o.compile_only || o.assembly || o.preprocess || !o.output_set))
         option_error("--native-object requires -o app.o and a whole program");
-    if (o.freestanding && !(Ftl::target_is_x64 && Ftl::target_os_linux))
-        option_error("freestanding is not implemented for %s yet", Ftl::target_name().c_str());
+    if (o.freestanding && !(Ftl::target_os_linux || Ftl::target_os_wasi))
+        option_error("freestanding is not implemented for %s yet (supported: x86-64/AArch64 Linux and WebAssembly)", Ftl::target_name().c_str());
     for (usize k = 0; k < o.inputs.size(); ++k) {
         StringView in = o.inputs[k];
         usize slash = in.rfind('/');
@@ -3029,11 +3034,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     bool from_image = false;
     if (opt.freestanding) {
         init_keywords();
-        if (Ftl::c_abi) {
-            lex_options.cxx = cxx;
-            set_diag_file("<ftlc freestanding prelude>");
-            lex(StringView("typedef char* va_list; typedef char* __builtin_va_list;\n"), lx);
-        }
+        lex_options.cxx = cxx;
+        set_diag_file("<ftlc freestanding prelude>");
+        lex(StringView(freestanding_prelude), lx);
+        lx.runtime_end = lx.tokens.size() - 1;
     } else {
         from_image = load_library_image(img, img_size, cxx, opt.strict_std, sel.headers, sel.all, lx, load,
                                         !Ftl::debug_env().libimage);
@@ -3061,8 +3065,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         mixed_lib.extras = lx.tokens.size() - at;
         lx.tokens.push_back(eof);
     }
-    usize user_start = opt.freestanding ? (Ftl::c_abi ? lx.tokens.size() - 1 : 0)
-                                        : from_image ? 0 : lx.tokens.size() - 1;
+    usize user_start = opt.freestanding ? lx.tokens.size() - 1 : from_image ? 0 : lx.tokens.size() - 1;
     set_diag_file(std::strcmp(opt.input, "-") == 0 ? "<stdin>" : opt.input);
     diag_set_source(src.data(), src.size());
     diag_resolve_warning_groups(cxx);

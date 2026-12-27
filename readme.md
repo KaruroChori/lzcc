@@ -5,6 +5,10 @@
 lzcc is a fork of upstream FTLC. Keep this section up to date: every change made here relative to
 mainline gets an entry, newest first, saying what changed, why, and where (branch/date/doc).
 
+- **2026-12-27 — freestanding workflow (`feature/freestanding-workflow`)**: `-ffreestanding` now gets a
+  runtime-free prelude with freestanding headers and minimal memory/bit/`__int128` helpers, supports custom
+  entries/linker scripts and bare wasm modules, and adds AArch64 Linux static ELF; hosted-only runtime
+  features report clear errors.
 - **2026-12-27 — temporary OpenMP pragma plugin (`feature/omp-plugin`)**: `plugins/omp/omp.cpp`
   claims `omp` pragmas and silently drops `#pragma omp` / `_Pragma("omp ...")`, leaving code
   serial while `omp-stub` supplies the headers/API for now. Built into `ftlc-plugins` by default.
@@ -14,7 +18,8 @@ mainline gets an entry, newest first, saying what changed, why, and where (branc
   `-e`/`--entry` (default `_start`) instead of the hosted startup. With `--native-object`, it
   instead emits a runtime-free ELF `ET_REL` object (no `main`/startup/runtime; external user
   functions are global symbols and undefined C calls are imports) usable with `ld`,
-  `cc -nostdlib`, and linker scripts. Initially x86-64 Linux only; hosted default is unchanged.
+  `cc -nostdlib`, and linker scripts. Originally x86-64 Linux only; now extended to AArch64 Linux as
+  described above; hosted default is unchanged.
 - **2026-12-27 — native object linking (`feature/native-object`)**: x86-64 Linux `--native-object`
   emits one relocatable ELF object for the system linker (`cc -no-pie ...`) so external C libraries
   (SDL3, Vulkan, etc.) can be linked. The FTLC runtime stays private; `import_name`/`export_name`

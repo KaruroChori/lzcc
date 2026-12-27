@@ -1285,15 +1285,21 @@ Type* Parser::typedef_named(u32 sym) const {
 
 Func* Parser::rt(StringView name) {
     Func* f = runtime_func(name);
-    if (!f) fatal("internal: runtime function '{}' missing", name);
+    if (!f) {
+        if (Ftl::freestanding)
+            fatal("freestanding mode does not provide runtime helper '{}' (hosted-only language/runtime feature)", name);
+        fatal("internal: runtime function '{}' missing", name);
+    }
     use(f);
     return f;
 }
 
 Func* Parser::rt(HookId h) {
-    if (!hook(h))
-        fatal(
-            "internal: runtime function hook '{}' missing", hook_name(usize(h)));
+    if (!hook(h)) {
+        if (Ftl::freestanding)
+            fatal("freestanding mode does not provide runtime hook '{}'", hook_name(usize(h)));
+        fatal("internal: runtime function hook '{}' missing", hook_name(usize(h)));
+    }
     return rt(interner().name(hook(h)));
 }
 

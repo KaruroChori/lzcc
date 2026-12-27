@@ -163,6 +163,13 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             work.push_back(r.index);
         }
     }
+    if (native_object)
+        for (usize i = 0; i < m.globals.size(); ++i) {
+            const Global& g = m.globals[i];
+            if (glob_live[i] || !g.exported) continue;
+            glob_live[i] = 1;
+            work.push_back(i32(i));
+        }
     while (!work.empty()) {
         i32 g = take_back(work);
         for (auto& r : m.globals[g].relocs) {

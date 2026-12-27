@@ -423,6 +423,8 @@ struct Var {
     static constexpr u8 obj_vol = 4;
     static constexpr u8 closure_const = 8;
     bool global = false;
+    bool internal = false;
+    bool weak = false;
     bool tls = false;
     bool tls_dyn = false;
     bool tls_undef = false;

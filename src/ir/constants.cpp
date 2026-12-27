@@ -342,7 +342,7 @@ static bool fold_unwritten_load(const Module& m, Function& f, Block* b, usize& k
         if (usize(-1 - g->imm) >= f.local_consts.size()) return false;
         local = &f.local_consts[-1 - g->imm];
     } else if (g) {
-        if (usize(g->imm) >= n || written[g->imm]) return false;
+        if (usize(g->imm) >= n || written[g->imm] || m.globals[g->imm].external) return false;
         gl = &m.globals[g->imm];
     } else if (!str) return false;
     u32 w = ty_size(i->mem);
@@ -494,6 +494,7 @@ void fold_unwritten_globals(Module& m) {
         const auto& name = m.globals[g].name;
         if (name == "environ" || name == "__ftl_envp" || name == "__ftl_tls_info") written[g] = taken[g] = 1;
         if (m.globals[g].readonly) written[g] = 0;
+        if (m.globals[g].external || m.globals[g].exported) written[g] = taken[g] = 1;
         if (m.globals[g].tls) taken[g] = 1;
     }
     m.address_taken_globals = std::move(taken);

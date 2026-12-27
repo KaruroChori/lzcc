@@ -52,10 +52,20 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
         ro.insert(ro.end(), s.begin(), s.end());
         ro.push_back(0);
     }
+    UnorderedMap<String, u32> external_globals;
     for (usize i = 0; i < live.size(); ++i) {
         if (!live[i]) continue;
         const auto& g = m.globals[i];
         if (i32(i) == img.tcb) fatal("unexpected private thread control block in native object");
+        if (g.external) {
+            auto [it, fresh] = external_globals.emplace(g.name, u32(symbols.size()));
+            if (fresh)
+                symbols.push_back({name(g.name), ELF64_ST_INFO(g.weak ? STB_WEAK : STB_GLOBAL,
+                                                               g.tls ? STT_TLS : STT_OBJECT),
+                                   0, SHN_UNDEF, 0, 0});
+            globals[i] = {it->second, 0};
+            continue;
+        }
         u32 k = g.tls ? Tdata : g.zero ? Bss : ro_glob[i] ? Rodata : Data;
         u64 size = k == Bss ? sh[Bss].sh_size : bytes[k].size();
         u64 off = (size + g.align - 1) & ~u64(g.align - 1);
@@ -67,6 +77,16 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
             bytes[k].resize(off);
             bytes[k].insert(bytes[k].end(), g.data.begin(), g.data.end());
         }
+    }
+    for (usize i = 0; i < live.size(); ++i) {
+        if (!live[i]) continue;
+        const auto& g = m.globals[i];
+        if (g.external || g.internal || g.name.empty() || g.name.starts_with("__ftl_") || g.name[0] == '.'
+            || g.name.find_first_of(".<> ") != String::npos)
+            continue;
+        if (!symbol_names.insert(g.name).second) continue;
+        symbols.push_back({name(g.name), ELF64_ST_INFO(g.weak ? STB_WEAK : STB_GLOBAL, g.tls ? STT_TLS : STT_OBJECT),
+                           0, u16(globals[i].symbol), u64(max<i64>(globals[i].offset, 0)), g.size});
     }
     symbols[Tdata].st_size = bytes[Tdata].size();
     auto fix = [&](u32 k, u64 at, u32 type, Address a, i64 addend) {

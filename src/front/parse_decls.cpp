@@ -7237,6 +7237,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         Var* g = new_var(name, ty);
         g->loc = loc;
         g->global = true;
+        g->internal = decl_internal_ || in_runtime();
         g->tls = ds.is_tls;
         g->is_const = cxx() ? decl_const(ty, ds) : c_const;
         g->data.assign(ty->size, 0);
@@ -7274,6 +7275,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         }
         if (Var* g = load_variable(name, ty, ds.is_auto, ds.is_const || ds.is_constexpr, loc, into)) {
             if (into) g->undefined = g->weak_undef = g->tls_undef = false;
+            if (decl_internal_ || in_runtime()) g->internal = true;
             g->tls = ds.is_tls;
             g->align = u16(max<u32>(g->align, ds.align));
             if (!into) declare(name, EntryKind::Var, g, 0, loc);
@@ -7360,13 +7362,16 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         if (tu_main_lines_ && (!ds.is_extern || init || paren) && !ds.is_inline && !decl_internal_) tu_var_definition(g, loc, !init && !paren);
     }
     g->align = u16(max<u32>(g->align, ds.align));
+    if (decl_internal_ || in_runtime()) g->internal = true;
     if (lx_.sections) [[unlikely]]
         add_section(g, var_attrs_->section);
     if (ds.is_constinit) constinit_vars_.insert(g);
     if (!ds.is_extern || init || paren) g->undefined = g->weak_undef = false;
     else if (fresh && !in_runtime()) (weak_definition() || pragma_weak(name) ? g->weak_undef : g->undefined) = true;
     else if (g->undefined && weak_definition()) g->undefined = false, g->weak_undef = true;
-    if (weak_definition() || pragma_weak(name)) made_weak(g);
+    if (weak_definition() || pragma_weak(name)) made_weak(g), g->weak = true;
+    if (g->weak_undef) g->weak = true;
+    if (weak_in_unit(g)) g->weak = true;
     if (tu_main_lines_ && ds.is_inline && cxx() && (!ds.is_extern || init || paren)) inline_var_defined_.insert(g);
     if (cxx() && ty->kind == TypeKind::Ref) {
         if (paren && args.size() == 1) init = args[0];

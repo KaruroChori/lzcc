@@ -417,11 +417,18 @@ class Lowerer {
             gl.size = u32(max<usize>(g->ty->size, gl.data.size()));
             u32 by_size = gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : 1;
             gl.align = max<u32>(max<u32>(g->ty->align, g->align), by_size);
-            gl.zero = g->relocs.empty()
+            gl.external = g->undefined || g->weak_undef;
+            gl.internal = g->internal;
+            gl.weak = g->weak || g->weak_undef;
+            gl.zero = !gl.external && g->relocs.empty()
                 && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
             gl.tls = g->tls;
             gl.lazy_guard = g->lazy_guard;
-            gl.readonly = g->ro_image && !g->tls && !g->lazy_guard && !has_mutable(g->ty);
+            gl.readonly = !gl.external && g->ro_image && !g->tls && !g->lazy_guard && !has_mutable(g->ty);
+            if (gl.external) gl.data.clear();
+            gl.exported = Ftl::native_object && !gl.external && !gl.internal && !gl.name.empty()
+                && !gl.name.starts_with("__ftl_") && gl.name[0] != '.'
+                && gl.name.find_first_of(".<> ") == StringView::npos;
             mod.lazy_guards |= g->lazy_guard;
             for (auto& r : g->relocs) {
                 if (r.target && r.target->weak_undef) [[unlikely]] {
@@ -493,7 +500,8 @@ class Lowerer {
         if (!prog.host_names.empty())
             lower_host_names(prog, mod,
                              [](const Func* f) { return f->lower_node ? LowerShared::node_of(f).irf : nullptr; });
-        if (!undefined_vars.empty() && opts.link) report_undefined_vars(undefined_vars);
+        if (!undefined_vars.empty() && opts.link && !(native_object && target_is_x64))
+            report_undefined_vars(undefined_vars);
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
             irf->undefined = true;

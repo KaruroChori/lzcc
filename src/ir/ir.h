@@ -752,6 +752,10 @@ struct Global {
     bool tls = false;
     bool lazy_guard = false;
     bool readonly = false;
+    bool internal = false;
+    bool external = false;
+    bool exported = false;
+    bool weak = false;
     struct Reloc {
         u32 offset;
         i32 string_index;

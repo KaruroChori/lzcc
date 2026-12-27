@@ -652,7 +652,6 @@ String help_lines(StringView text, bool c) {
                                                                      : "compile and link a program (a.out)");
     use("        ", "run <file> [args]...", "compile and run it (also a #! script)");
     use("        ", "help [<topic>]", "more options and details");
-    use("        ", "upgrade [<version>]", "get the newest version, or <version>");
     String run_it = Ftl::target_os_windows ? " && a.exe"
                     : Ftl::target_os_macos ? ""
                     : !Ftl::target_os_unix ? ""
@@ -3598,8 +3597,7 @@ int main_on_large_stack(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "help") == 0) help(argc > 2 ? argv[2] : nullptr);
     if (argc >= 2 && std::strcmp(argv[1], "run") == 0) return Run::main(argc, argv, 2, false);
     if (argc >= 2 && std::strcmp(argv[1], "upgrade") == 0)
-        return argc > 2 && (!std::strcmp(argv[2], "--help") || !std::strcmp(argv[2], "-h")) ? Upgrade::help()
-                                                                                         : Upgrade::main(argc, argv);
+        option_error("upgrade is disabled in lzcc: update from the fork and rebuild");
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--diff-opt") == 0) return Run::main(argc, argv, 1, true);
         if (argv[i][0] != '-') break;

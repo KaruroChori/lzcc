@@ -72,6 +72,7 @@ Expr* Parser::use_var(Var* v, SrcLoc loc) {
         if (none_of(lambdas_.back()->caps, [v](const auto& c) { return c.var == v; }))
             return var_ref(v, loc);
     }
+    if (decltype_depth_ && v->name != S_this && !can_capture(v, lambdas_.size() - 1)) return var_ref(v, loc);
     if (!can_capture(v, lambdas_.size() - 1) && v->name != S_this && v != this_var_ && !v->const_init
         && !v->is_const && !(v->cv & Var::obj_const) && !has_coro_ && !in_runtime()) [[unlikely]] {
         StringView n = interner().name(v->name);
@@ -388,7 +389,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     last_requires_ = 0;
     usize decl_from = pos_;
     if (is(Tok::LParen)) {
-        last_ret_cv_ = 0;
+        last_ret_cv_ = decl_cv_ = spec_cv_ = 0, spec_const_ = spec_const_kw_ = false;
         fty = declarator(void_type, nullptr, &params);
         decl_cv = fty->base == auto_ref_ret_ || fty->base == auto_ret_ ? last_ret_cv_ : 0;
         lam_noexcept = fty->kind == TypeKind::Func && fty->nx;
@@ -443,6 +444,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     f->params = params;
     f->locals.clear();
     push_scope();
+    if (depth() > 1 && any_of(params, [](const Var* p) { return p->dflt_pos != 0; })) outer_local_names(lambda_dflt_names_[f]);
     declare_params(f, params, L->self);
     for (auto& [sym, tv] : init_vars) declare(sym, EntryKind::Var, tv, 0, loc);
     usize enclosing = lambdas_.size();
@@ -536,6 +538,26 @@ void Parser::lambda_isa(Func* f, const Func* outer, usize from, usize to) {
     else if (a.isa) prog_.fn_isa[f] |= a.isa;
 }
 
+// The local names around a lambda that its body or default arguments can use wherever they are read: not variables.
+void Parser::outer_local_names(Vec<Pair<u32, Entry>>& out) {
+    for (u32 d = max<u32>(floor_, 1); d <= depth(); ++d)
+        for (u32 sym : scopes_[d])
+            if (const Entry* e = lookup(sym);
+                e && any_of(out, [&](const auto& o) { return o.first == sym && o.second.p == e->p; })) {
+                // (a class and a variable can share the name)
+            } else if (e && e->depth == d
+                && (e->kind != EntryKind::Var || static_cast<Var*>(e->p)->global
+                    || static_cast<Var*>(e->p)->const_init))
+                out.push_back({sym, *e});
+            else if (e && e->depth == d && !constexpr_image_of_.empty())
+                if (auto it = constexpr_image_of_.find(static_cast<Var*>(e->p)); it != constexpr_image_of_.end()
+                    && none_of(out, [&](const auto& o) { return o.first == sym && o.second.p == it->second; })) {
+                    Entry x = *e;
+                    x.p = it->second;
+                    out.push_back({sym, x});
+                }
+}
+
 Expr* Parser::generic_lambda(LambdaCtx* L, Vec<Pair<u32, Var*>>& init_vars, SrcLoc loc, TemplateDef* td) {
     Type* st = L->cls;
     GenericLambda* g = arena().make<GenericLambda>();
@@ -560,19 +582,7 @@ Expr* Parser::generic_lambda(LambdaCtx* L, Vec<Pair<u32, Var*>>& init_vars, SrcL
     g->outer_cls = cur_class_;
     g->ns = cur_ns_;
     if (fn_ && fn_->lazy && in_body_of(fn_)) g->outer_bindings = fn_->lazy->bindings;
-    for (u32 d = max<u32>(floor_, 1); d <= depth(); ++d)
-        for (u32 sym : scopes_[d])
-            if (const Entry* e = lookup(sym);
-                e && e->depth == d
-                && (e->kind != EntryKind::Var || static_cast<Var*>(e->p)->global
-                    || static_cast<Var*>(e->p)->const_init))
-                g->outer_names.push_back({sym, *e});
-            else if (e && e->depth == d && !constexpr_image_of_.empty())
-                if (auto it = constexpr_image_of_.find(static_cast<Var*>(e->p)); it != constexpr_image_of_.end()) {
-                    Entry x = *e;
-                    x.p = it->second;
-                    g->outer_names.push_back({sym, x});
-                }
+    outer_local_names(g->outer_names);
     for (auto& [d, u] : block_usings_)
         if (d >= floor_) g->outer_usings.push_back(u);
     for (auto& [d, u] : lib_usings_)
@@ -1038,7 +1048,7 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
             declare(c.name, EntryKind::Var, v, 0, loc);
         }
     }
-    last_ret_cv_ = 0;
+    last_ret_cv_ = decl_cv_ = spec_cv_ = 0, spec_const_ = spec_const_kw_ = false;
     Type* fty = declarator(void_type, nullptr, &params);
     u8 decl_cv = fty->base == auto_ref_ret_ || fty->base == auto_ret_ ? last_ret_cv_ : 0;
     bool lam_strict = fty->kind == TypeKind::Func && fty->nx && last_noexcept_strict_;
@@ -1130,6 +1140,8 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
     g->inst[key] = f;
     if (self_ty) lambda_self_tys_[f] = self_ty;
     if (!by_type) g->inst[sig] = f;
+    if (!g->outer_names.empty() && any_of(params, [](const Var* p) { return p->dflt_pos != 0; }))
+        lambda_dflt_names_[f] = g->outer_names;
     if (!tb.empty() || !g->outer_bindings.empty())
         if (any_of(params, [](const Var* p) { return p->dflt_pos != 0; })) {
             Vec<Pair<u32, TArg>> b = g->outer_bindings;

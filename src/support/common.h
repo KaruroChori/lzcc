@@ -58,8 +58,8 @@ enum class AsmOp : u8 {
     AtomicStore,   AtomicXchg,    AtomicXadd,    AtomicCas,     AtomicAnd,     AtomicOr,
     AtomicXor,     ThreadPtr,     ReturnAddr,    X87,           Fenv,          AtomicNand,
     NakedBlob,     Blob,          AtomicCas16,   ConstantP,     AsmImpossible, AsmStmt,
-    Trap,          Isb,           Nop,           CvaRegs,       CvaOverflow,   CvaGpOffset,
-    CvaFpOffset,
+    Trap,          Isb,           Nop,           FenceIo,       Rbit,          VirtualTimer,
+    CvaRegs,       CvaOverflow,   CvaGpOffset,   CvaFpOffset,
 };
 [[nodiscard]] constexpr bool asm_op_is_x86_only(AsmOp k) {
     switch (k) {
@@ -103,6 +103,11 @@ inline constexpr bool skip_teardown = false;
 #else
 inline constexpr bool skip_teardown = true;
 #endif
+
+inline bool repl_worker = false;
+inline bool c_cell = false;
+struct CellError {};
+void reset_cell_diagnostics();
 
 inline constexpr usize arena_chunk_size = usize{2} << 20;
 void* new_arena_chunk();
@@ -294,8 +299,21 @@ inline String runtime_symbol_name(StringView name) {
 }
 inline bool c_abi = false;
 inline UnorderedMap<String, String> runtime_forward_symbols;
+[[nodiscard]] inline bool host_fp_bridge() {
+    return c_abi && native_object && (external_runtime || freestanding || pic);
+}
 inline bool profiling = false;
 inline int stack_protector = 0;
+inline bool dynamic_loading = false;
+// A function pointer's value is a number, from first_fn. With non-PIC --native-object it is an address too, which the
+// system's code can call: that of the number's slot, eight bytes each from native_fns, where the program puts jumps
+// when it starts. PIC module/runtime objects keep numbered function pointers and use C ABI bridges instead.
+inline constexpr i64 first_fn = 16, native_fns = 0x10000, native_fns_end = 0x200000;
+[[nodiscard]] inline bool native_fn_slots() { return native_object && !pic && !freestanding; }
+[[nodiscard]] inline i64 fn_pointer(i64 n) { return native_fn_slots() ? native_fns + 8 * n : n; }
+[[nodiscard]] inline i64 fn_number(i64 p) { return !native_fn_slots() ? p : p % 8 ? -1 : (p - native_fns) / 8; }
+// Values that are no function ids are addresses of the host's functions.
+[[nodiscard]] inline bool raw_function_pointers() { return dynamic_loading || native_fn_slots(); }
 inline bool rounding_math = false;
 inline bool popcnt_insn = false;
 

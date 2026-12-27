@@ -4,7 +4,7 @@
 #include "backend/backend.h"
 
 #include "arch/a64/a64_asm.h"
-#include "backend/funcalloc.h"
+#include "backend/loadstore_gen.h"
 #include "ir/cfg.h"
 #include "ir/passes.h"
 #include "ir/util.h"
@@ -21,7 +21,6 @@ thread_local const char* codegen_fn = "?";
 constexpr u32 X0 = 0, X8 = 8, T0 = 9, T1 = 10;
 constexpr u32 S0 = 15, S1 = 16, S2 = 17;
 constexpr u32 FS0 = 29, FS1 = 30, FS2 = 31;
-constexpr i32 V = 32;
 
 struct DataFix {
     u32 at;
@@ -29,6 +28,7 @@ struct DataFix {
     i64 addend;
     bool is_string;
     RelocKind kind;
+    IR::Function* func = nullptr;
 };
 void mov_addr(A64Asm& a, Vec<DataFix>& fixes, u32 r, i32 index, bool is_string, bool tls) {
     if (target_os_macos && !tls) {
@@ -51,12 +51,8 @@ struct FuncCode {
     Vec<CallFix> calls;
 };
 
-bool is_fp(Ty t) { return t == Ty::F64 || t == Ty::F32; }
-bool in_v(Ty t) { return is_fp(t) || is_vec_ty(t); }
 u32 sf_of(Ty t) { return t == Ty::I32 || t == Ty::I16 || t == Ty::I8 ? 0 : 1; }
 u32 dbl_of(Ty t) { return t == Ty::F64 ? 1 : 0; }
-u32 log2_size(Ty t) { return u32(std::countr_zero(ty_size(t))); }
-i32 next_arg(bool fp, u32 (&n)[3]) { return n[fp] < 8 ? i32(n[fp]++) : -1 - i32(n[2]++); }
 
 const RegisterFile& a64_register_file() {
     static const RegisterFile rf = [] {
@@ -79,17 +75,15 @@ const RegisterFile& a64_register_file() {
     return rf;
 }
 
-enum class Fold : u8 { None, Remat, Fused, Address, Index, Operand, Page, Low };
-bool reads_operands(Fold k) { return k != Fold::None && k != Fold::Remat; }
-
 bool add_imm_ok(i64 v) { return (v >= 0 && v < 4096) || (v >= 0 && v < (1 << 24) && (v & 0xFFF) == 0); }
 
-class FuncGen : public FuncAlloc<FuncGen> {
+class FuncGen : public LoadStoreGen<FuncGen> {
     friend class FuncAlloc<FuncGen>;
+    friend class LoadStoreGen<FuncGen>;
 
    public:
     FuncGen(Function& f, const Module& m, FuncCode& out, bool optimized, bool long_branches)
-        : FuncAlloc(f, false), mod_(m), out_(out), a_(out.a), optimized_(optimized), long_(long_branches) {
+        : LoadStoreGen(f, m, optimized), out_(out), a_(out.a), long_(long_branches) {
         rf_ = &a64_register_file();
     }
 
@@ -104,7 +98,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (opt_) promote_spilled_uses();
         layout_frame();
         shrink_wrap();
+        usize count = 0;
+        for (const Block* b : f_.blocks) count += b->insts.size();
+        small_ = count <= 3072;
         emit();
+        patch_branches();
     }
 
    private:
@@ -114,48 +112,23 @@ class FuncGen : public FuncAlloc<FuncGen> {
         u32 word;
         u8 bits;
     };
-    const Module& mod_;
+    static constexpr i32 first_arg_reg = 0;
     FuncCode& out_;
     A64Asm& a_;
-    bool optimized_, long_;
-    Vec<Fold> skip_;
-    usize at_ = 0;
+    bool long_;
     Vec<bool> post_;
     Vec<bool> ccmp_;
     Vec<bool> chain_;
     Vec<Fix> fixes_;
-    Vec<usize> block_pos_;
-    Vec<i64> alloca_off_;
-    i64 spill_off_ = 0, slot_ = 8;
     u64 upper_ = 0, lower_ = 0;
-    u32 align_ = 16;
-    bool frame_ = false, record_ = true;
-    bool may_tail_ = false;
-    bool facts_ = false, has_call_ = false, needs_fp_ = false, stack_params_ = false;
-    Inst* tail_ret_ = nullptr;
+    bool has_any_call_ = false;
     bool small_ = false;
-    Vec<u32> saved_int_, saved_fp_;
+    Vec<u32> pmr_ws_, pmr_rw_, pmr_out_, pmr_fused_, pmr_sched_;   // (pair_mem_run)
+    Vec<u8> pmr_used_, pmr_done_;
 
-    bool folded(usize id) const { return skip_[id] != Fold::None; }
-    template <class F>
-    void for_each_use(Inst* i, F&& fn) {
-        for_each_use_by(i, [&](Inst*, Inst* o) { fn(o); });
-    }
-    template <class F>
-    void for_each_use_by(Inst* i, F&& fn) {
-        if (i->op == Op::CallHi) return;
-        for (Inst* o : i->ops) {
-            Fold s = skip_[o->id];
-            if (s == Fold::None) fn(i, o);
-            else if (reads_operands(s)) for_each_use_by(o, fn);
-        }
-    }
-    static bool calls(const Inst* i) {
-        return i->op == Op::Call || i->op == Op::Syscall || (i->op == Op::MemCopy && i->imm >= 128);
-    }
-    static bool fixed_reg_op(Op op) { return op == Op::Call || op == Op::Syscall || op == Op::MemCopy; }
     RegMask allowed_regs(Ty t, const RegMask* cls) const {
-        if (is_vec_ty(t)) return cls[RegisterFile::Float] & ~(RegMask{0xFF} << (V + 8));
+        if (is_vec_ty(t))
+            return has_any_call_ ? (cls[RegisterFile::Float] & ~(RegMask{0xFF} << (V + 8))) : cls[RegisterFile::Float];
         return is_fp(t) ? cls[RegisterFile::Float] : cls[RegisterFile::Int];
     }
     static bool cheap_remat(const Inst* o) {
@@ -170,148 +143,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
     void def_hints(Inst* i, LiveInterval& iv, Block*, usize) {
         if ((i->op == Op::Copy || i->op == Op::Trunc || i->op == Op::ZExt) && !folded(i->ops[0]->id))
             iv.add_hint(i->ops[0]->id);
+        if (i->op == Op::FFma && is_vec_ty(i->ty) && !folded(i->ops[2]->id))
+            iv.add_hint(i->ops[2]->id);
         if (calls(i) && i->op != Op::MemCopy) iv.fixed_hint = i8(is_fp(i->ty) ? V : 0);
         if (i->op == Op::CallHi) iv.fixed_hint = i8(result_reg(i->ops[0], i));
-    }
-    void operand_hints(Inst* i) {
-        auto hint = [&](Inst* o, i32 r) {
-            if (!folded(o->id) && intervals_[o->id].fixed_hint < 0) intervals_[o->id].fixed_hint = i8(r);
-        };
-        if (i->op == Op::Ret)
-            for (usize k = 0; k < i->ops.size() && k < 2; ++k) hint(i->ops[k], result_reg(i->ops[0], k ? i->ops[1] : nullptr));
-        if (i->op == Op::Call) {
-            u32 n[3] = {};
-            for (Inst* o : i->ops)
-                if (i32 r = next_arg(is_fp(o->ty), n); r >= 0) hint(o, is_fp(o->ty) ? V + r : r);
-        }
-    }
-    void arg_hints() {
-        Vec<i32> reg(f_.params.size(), -1);
-        u32 n[3] = {};
-        for (usize k = 0; k < f_.params.size(); ++k)
-            if (i32 r = next_arg(is_fp(f_.params[k]), n); r >= 0) reg[k] = is_fp(f_.params[k]) ? V + r : r;
-        for (Inst* i : f_.blocks[0]->insts)
-            if (i->op == Op::Arg && usize(i->imm) < reg.size() && reg[i->imm] >= 0)
-                intervals_[i->id].fixed_hint = i8(reg[i->imm]);
-    }
-    f32 spill_cost(i32 v) {
-        Inst* d = inst_of_[v];
-        f32 c = d && d->block && d->op != Op::Phi ? 0.5f * block_freq(d->block) : 0;
-        for_each_reader(v, [&](const Block* b, const Inst*) { c += block_freq(b); });
-        return c;
-    }
-    template <class F>
-    void for_each_reader(i32 v, F&& fn, int depth = 0) {
-        for (Inst* u : uses_[v]) {
-            if (!u->block || u->op == Op::Phi) continue;
-            if (reads_operands(skip_[u->id]) && depth < 8) for_each_reader(u->id, fn, depth + 1);
-            else fn(u->block, u);
-        }
-    }
-    template <class F>
-    void split_uses(i32 v, F&& add) {
-        const Inst* d = inst_of_[v];
-        for_each_reader(v, [&](const Block* b, const Inst* u) {
-            if (d && d->op == Op::Const && imm_use(u, d)) return;
-            add(b);
-        });
-    }
-    bool lone_switch() const {
-        return any_of(f_.blocks, [](const Block* b) {
-            return b->succs.size() == 1 && b->terminator() && b->terminator()->op == Op::Switch;
-        });
-    }
-    static bool is_xmm_ty(Ty t) { return in_v(t); }
-    static bool reads_slot_operand(const Inst*, const Inst*) { return false; }
-    static const Block* edge_owner(const Block* p, const Block* s) { return p->succs.size() != 1 ? s : p; }
-    static bool table_target(i32) { return false; }
-    static bool is_table_root(const Block*) { return false; }
-    static bool table_touch(const Block*) { return false; }
-    static constexpr bool follow_outer_part = true;
-    static bool rematerializable(const Inst* i) {
-        return i->op == Op::Const || i->op == Op::FConst || i->op == Op::GlobalAddr || i->op == Op::StrAddr;
-    }
-    enum RematKind : u8 { RematValue = 1, RematChild = 2 };
-    void finish_allocation() {
-        for (i32 l : loc_)
-            if (l >= 0) used_mask_ |= RegMask{1} << l;
-        remat_.assign(usize(f_.next_id), 0);
-        for (Inst* i : insts_of(f_))
-            if (rematerializable(i) && skip_[i->id] == Fold::None && is_slot(loc_[i->id]))
-                skip_[i->id] = Fold::Remat, remat_[i->id] = RematValue;
-        if (!opt_) return;
-        if (any_split_)
-            for (const auto& list : region_children_)
-                for (auto& [v, c] : list) {
-                    usize u = usize(v);
-                    const Inst* i = inst_of_[u];
-                    if (!remat_[u] && is_slot(loc_[c]) && loc_[u] >= 0 && skip_[u] == Fold::None && i
-                        && rematerializable(i))
-                        remat_[u] = RematChild;
-                }
-        assign_call_saves();
-        find_def_slots();
-    }
-    void assign_call_saves() {
-        call_saves_.clear();
-        first_save_slot_ = n_spills_;
-        if (call_positions_.empty()) return;
-        const Vec<i32>& c = call_positions_;
-        for (usize v = 0; v < intervals_.size(); ++v) {
-            const LiveInterval& iv = intervals_[v];
-            if (!iv.saved || loc_[v] < 0) continue;
-            if (call_saves_.empty()) call_saves_.assign(c.size(), {});
-            i32 slot = n_spills_++;
-            usize root = v;
-            while (intervals_[root].parent >= 0) root = usize(intervals_[root].parent);
-            Inst* k = inst_of_[root];
-            save_vals_.push_back(k);
-            if (k && !rematerializable(k)) k = nullptr;
-            Vec<i32> stored_in;
-            for (const LiveRange& r : iv.ranges)
-                for (auto it = std::lower_bound(c.begin(), c.end(), r.from); it != c.end() && *it < r.to; ++it) {
-                    usize j = usize(it - c.begin());
-                    call_saves_[j].push_back({k, slot, i8(loc_[v])});
-                    if (iv.parent >= 0 || k) continue;
-                    i32 bj = call_block_[j];
-                    bool stored = any_of(stored_in, [&](i32 q) {
-                        return dom(f_.blocks[q], f_.blocks[bj]);
-                    });
-                    call_saves_[j].back().dom_saved = stored;
-                    if (!stored && stored_in.size() < 8) stored_in.push_back(bj);
-                }
-        }
-    }
-    const Vec<CallSave>* saves_at(const Inst* i) const {
-        if (call_saves_.empty()) return nullptr;
-        auto it = std::ranges::lower_bound(call_positions_, pos_[i->id]);
-        return &call_saves_[it - call_positions_.begin()];
-    }
-    void save_before_call(const Inst* i) {
-        if (const Vec<CallSave>* s = saves_at(i))
-            for (const CallSave& cs : *s)
-                if (!cs.konst && (!cs.dom_saved || wrap_)) move(-1 - cs.slot, cs.reg, saved_val(cs));
-    }
-    void restore_after_call(const Inst* i) {
-        if (const Vec<CallSave>* s = saves_at(i))
-            for (const CallSave& cs : *s) move(cs.reg, cs.konst ? no_loc : -1 - cs.slot, cs.konst ? cs.konst : saved_val(cs));
-    }
-    const Inst* saved_val(const CallSave& cs) const { return save_vals_[cs.slot - first_save_slot_]; }
-    Vec<const Inst*> save_vals_;
-
-    bool tail_call(const Inst* c) const {
-        if (c->op != Op::Call || !may_tail_ || !c->block) return false;
-        const Vec<Inst*>& v = c->block->insts;
-        usize k = v.size();
-        while (k > 0 && v[k - 1]->dead) --k;
-        if (k < 2 || v[k - 1]->op != Op::Ret) return false;
-        const Inst* r = v[--k];
-        while (k > 0 && v[k - 1]->dead) --k;
-        if (!k || v[k - 1] != c || !(r->ops.empty() || (r->ops.size() == 1 && r->ops[0] == c))) return false;
-        if (target_os_macos && c->callee && c->callee->undefined && c->ty == Ty::I32) return false;
-        u32 n[3] = {};
-        for (const Inst* o : c->ops) next_arg(is_fp(o->ty), n);
-        return n[2] == 0;
     }
     void frame_facts() {
         if (facts_) return;
@@ -328,211 +163,23 @@ class FuncGen : public FuncAlloc<FuncGen> {
         u32 n[3] = {};
         for (Ty t : f_.params) next_arg(is_fp(t), n);
         stack_params_ = n[2] > 0;
-        for (Inst* i : insts_of(f_))
-            if (!i->dead && i->op == Op::Call && !tail_call(i)) has_call_ = true;
-    }
-    bool stack_params() { return frame_facts(), stack_params_; }
-    bool frame_can_move() { return frame_facts(), has_call_ && wrappable(); }
-    bool wrappable() const { return opt_ && !stack_params_ && !needs_fp_ && !f_.calls_setjmp; }
-    bool reads_frame(const Inst* i) const {
-        return any_of(i->ops, [&](const Inst* o) {
-            return o->op == Op::Alloca || (o != i && reads_operands(skip_[o->id]) && reads_frame(o));
-        });
-    }
-    Vec<u8> blocks_needing_frame(bool locations) {
-        frame_facts();
-        usize nb = f_.blocks.size();
-        Vec<u8> need(nb, 0);
-        for (Block* b : f_.blocks) {
-            need[b->id] = any_of(b->insts, [&](const Inst* i) {
-                if (i->dead) return false;
-                if (i->op == Op::Call) return !tail_call(i);
-                if (i->op == Op::Phi) return false;
-                return (skip_[i->id] == Fold::None && (i->op == Op::Alloca || reads_frame(i)));
-            });
-            for (Block* s : b->succs) {
-                usize k = pred_index(s, b);
-                for (const Inst* phi : s->phis())
-                    if (phi->ops[k]->op == Op::Alloca) need[b->id] = need[s->id] = 1;
-            }
-        }
-        if (!locations) return need;
-        auto frame_loc = [&](i32 l) { return l != no_loc && (l < 0 || rf_->preserved(l)); };
-        auto slotless = [&](usize v) {
-            if (v < remat_.size()) return remat_[v] == RematValue;
-            i32 p = intervals_[v].parent;
-            while (usize(p) >= remat_.size() && p >= 0) p = intervals_[p].parent;
-            return p >= 0 && remat_[p] != 0;
-        };
-        Vec<i32> depth(nb + 1, 0);
-        for (usize v = 0; v < intervals_.size(); ++v) {
-            if (!frame_loc(loc_[v]) || (loc_[v] < 0 && !remat_.empty() && slotless(v))) continue;
-            for (const LiveRange& r : intervals_[v].ranges) {
-                usize first = usize(std::ranges::upper_bound(block_from_, r.from) - block_from_.begin());
-                first = first ? first - 1 : 0;
-                usize past = usize(std::ranges::lower_bound(block_from_, r.to) - block_from_.begin());
-                if (first < past) ++depth[first], --depth[past];
-            }
-        }
-        for (i32 k = 0, run = 0; k < i32(nb); ++k)
-            if ((run += depth[k]) > 0) need[k] = 1;
-        for (usize k = 0; k < call_saves_.size(); ++k)
-            for (const CallSave& cs : call_saves_[k])
-                if (!cs.konst) need[call_block_[k]] = 1;
-        Vec<PMove> moves;
-        for (Block* b : f_.blocks)
-            for (Block* s : b->succs) {
-                moves.clear();
-                split_moves(b, s, moves);
-                for (const Inst* phi : s->phis()) {
-                    if (frame_loc(loc_[phi->id])) need[b->id] = 1;
-                    if (b->succs.size() != 1) need[s->id] = 1;
-                }
-                if (!moves.empty()) need[edge_owner(b, s)->id] = 1;
-            }
-        for (usize b = 0; b < block_segs_.size(); ++b)
-            if (!block_segs_[b].empty() || !pre_loads_[b].empty()) need[b] = 1;
-        for (usize b = 0; b < entry_loads_.size(); ++b)
-            if (!entry_loads_[b].empty()) need[b] = 1;
-        return need;
-    }
-    Vec<u8> wrap_roots_, framed_blocks_, restore_at_;
-    bool wrap_ = false, framed_ = false;
-    void shrink_wrap() {
-        framed_ = frame_;
-        if (!frame_ || !wrappable()) return;
-        Vec<u8> in;
-        Vec<Block*> roots;
-        bool def_slots = exchange(any_def_slot_, false);
-        if (!wrap_regions(blocks_needing_frame(true), in, roots)) return void(any_def_slot_ = def_slots);
-        wrap_ = true, framed_blocks_ = std::move(in);
-        wrap_roots_.assign(f_.blocks.size(), 0), restore_at_.assign(f_.blocks.size(), 0);
-        for (const Block* r : roots) wrap_roots_[r->id] = 1;
-        for (auto [x, y] : exits_) restore_at_[edge_owner(x, y)->id] = 1;
-    }
-
-    void prepare() {
-        expand_ovf(f_);
-        if (optimized_) form_switches(f_);
-        remove_unreachable(f_);
-        if (any_of(f_.blocks, [](const Block* b) { return !b->insts.empty() && b->insts[0]->op == Op::Phi; })) {
-            remove_trivial_phis(f_);
-            split_critical_edges(f_);
-        }
-        if (optimized_) {
-            Vec<Block*> layout = f_.blocks;
-            compute_rpo(f_);
-            compute_dominators(f_);
-            number_dominators(f_);
-            compute_loop_depth(f_);
-            f_.blocks = std::move(layout);
-        }
-        number_blocks(f_);
-        place_call_hi_insts(f_);
-        f_.cfg_changed();
-        if (optimized_) {
-            compute_block_freq(f_);
-            place_constants();
+        for (Inst* i : insts_of(f_)) {
+            if (i->dead) continue;
+            if (calls(i)) has_any_call_ = true;
+            if (i->op == Op::Call && !tail_call(i)) has_call_ = true;
         }
     }
-
-    void place_constants() {
-        auto wanted = [](const Inst* c) {
-            return c->op == Op::Const || c->op == Op::FConst || c->op == Op::GlobalAddr || c->op == Op::StrAddr;
-        };
-        if (f_.blocks.size() < 2) return;
-        uses_.build(f_);
-        usize nb = f_.blocks.size();
-        struct Node {
-            f32 below = 0;
-            bool direct = false, on = false;
-            i32 depth = 0, first = INT32_MAX;
-            Inst* rep = nullptr;
-        };
-        Vec<Node> node(nb);
-        Vec<Block*> work(1, f_.blocks[0]);
-        while (!work.empty()) {
-            Block* x = take_back(work);
-            for (Block* c : x->dom_children) node[c->id].depth = node[x->id].depth + 1, work.push_back(c);
-        }
-        Vec<i32> at(usize(f_.next_id), 0);
-        for (Block* b : f_.blocks)
-            for (usize k = 0; k < b->insts.size(); ++k) at[b->insts[k]->id] = i32(k);
-        struct New {
-            Block* b;
-            i32 at;
-            Inst* c;
-        };
-        Vec<New> made;
-        Vec<Block*> path;
-        Vec<Pair<Inst*, usize>> sites;
-        Vec<Inst*> cs;
-        for (Inst* c : insts_of(f_))
-            if (wanted(c) && !c->dead) cs.push_back(c);
-        for (Inst* c : cs) {
-            sites.clear(), path.clear();
-            const Inst* last = nullptr;
-            for (Inst* u : uses_[c->id]) {
-                if (u == last || (c->op == Op::Const && imm_use(u, c))
-                    || (c->op == Op::FConst && c->fimm == 0 && is_fcompare(u->op) && u->ops[1] == c && u->ops[0] != c))
-                    continue;
-                last = u;
-                for (usize k = 0; k < u->ops.size(); ++k)
-                    if (u->ops[k] == c) sites.push_back({u, k});
-            }
-            if (sites.empty()) continue;
-            auto home = [](const Pair<Inst*, usize>& s) {
-                return s.first->op == Op::Phi ? s.first->block->preds[s.second] : s.first->block;
-            };
-            Block* top = home(sites[0]);
-            for (const auto& s : sites)
-                for (Block* b = home(s); b != top;) {
-                    if (node[b->id].depth >= node[top->id].depth) b = b->idom;
-                    else top = top->idom;
-                }
-            while (top->idom && top->loop_depth > 0) top = top->idom;
-            for (const auto& s : sites) {
-                Block* b = home(s);
-                node[b->id].direct = true;
-                if (s.first->op != Op::Phi) node[b->id].first = std::min(node[b->id].first, at[s.first->id]);
-                for (; !node[b->id].on; b = b->idom) {
-                    node[b->id].on = true, path.push_back(b);
-                    if (b == top) break;
-                }
-            }
-            stable_sort(path, [&](const Block* x, const Block* y) {
-                return node[x->id].depth > node[y->id].depth;
-            });
-            for (Block* b : path) {
-                Node& n = node[b->id];
-                if (n.direct || b->freq < n.below * 0.99f) n.direct = true, n.below = b->freq;
-                if (b != top) node[b->idom->id].below += n.below;
-            }
-            for (usize k = path.size(); k-- > 0;) {
-                Block* b = path[k];
-                Node& n = node[b->id];
-                n.rep = b != top ? node[b->idom->id].rep : nullptr;
-                if (n.rep || !n.direct) continue;
-                Inst* d = f_.new_inst(c->op, c->ty);
-                d->imm = c->imm, d->mem = c->mem;
-                n.rep = d;
-                usize p = std::min(b->insts.size() - 1, usize(n.first));
-                while (p > 0 && b->insts[p - 1]->op == b->insts[p]->op
-                       && (b->insts[p]->op == Op::Load || b->insts[p]->op == Op::Store))
-                    --p;
-                made.push_back({b, i32(p), d});
-            }
-            for (const auto& s : sites) set_operand(s.first, s.second, node[home(s)->id].rep);
-            for (Block* b : path) node[b->id] = {0, false, false, node[b->id].depth, INT32_MAX, nullptr};
-        }
-        if (made.empty()) return;
-        stable_sort(made, [](const New& x, const New& y) {
-            return x.b->id != y.b->id ? x.b->id < y.b->id : x.at > y.at;
-        });
-        for (const New& n : made) n.b->insert_at(usize(n.at), n.c);
-        eliminate_dead_code(f_);
-        f_.cross_valid = false;
+    bool in_place(const Inst* u, const Inst* c) const {
+        return c->op == Op::Const ? imm_use(u, c)
+                                  : c->op == Op::FConst && c->fimm == 0 && is_fcompare(u->op) && u->ops[1] == c && u->ops[0] != c;
     }
+    static i32 park_reg(bool fp) { return fp ? V + i32(FS1) : i32(S0); }
+    void load_stack_arg(i32 l, i32 k) {
+        u32 r = l >= V ? u32(l - V) : l >= 0 ? u32(l) : S0;
+        mem_access(3, 1, l >= V, r, FP, i64(upper_) + 8 * k);
+        if (l < 0) mem_access(3, 0, false, S0, SP, slot_off(l));
+    }
+    usize block_start() const { return a_.pos(); }
 
     bool imm_use(const Inst* u, const Inst* c) const {
         i64 v = c->imm;
@@ -558,18 +205,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     && u->ops[0] != u->ops[1];
         }
     }
-    bool tls_global(const Inst* g) const { return g->op == Op::GlobalAddr && g->imm >= 0 && mod_.globals[g->imm].tls; }
-    static bool cond_reader(const Inst* u, const Inst* i) {
-        return u->op == Op::CondBr || (u->op == Op::Select && u->ops[0] == i && u->ops[1] != i && u->ops[2] != i);
-    }
-    static bool mem_user(const Inst* u, const Inst* a) {
-        return (u->op == Op::Load || (u->op == Op::Store && u->ops[1] != a)) && u->ops[0] == a;
-    }
     static u32 access_log2(const Inst* u) {
         Ty mem = u->mem != Ty::None ? u->mem : u->op == Op::Load ? u->ty : u->ops[1]->ty;
         return log2_size(mem);
     }
     void analyze() {
+        frame_facts();
         usize n = usize(f_.next_id);
         skip_.assign(n, Fold::None);
         ccmp_.assign(n, false);
@@ -577,10 +218,15 @@ class FuncGen : public FuncAlloc<FuncGen> {
         chain_.assign(n, false);
         uses_.build(f_);
         alloca_off_.assign(n, 0);
-        auto indexed = [&](const Inst* a) {
-            return optimized_ && any_of(uses_[a->id], [&](const Inst* u) {
+        Vec<i8> idx_cache(n, -1);
+        auto indexed = [&](const Inst* a) -> bool {
+            if (!optimized_) return false;
+            i8& c = idx_cache[a->id];
+            if (c >= 0) return c != 0;
+            c = any_of(uses_[a->id], [&](const Inst* u) {
                 return u->op == Op::Add && u->ty == Ty::I64 && u->ops[0] == a && u->ops[1] != a && u->ops[1]->op != Op::Const;
-            });
+            }) ? 1 : 0;
+            return c != 0;
         };
         auto made_in_place = [&](const Inst* i) {
             return (i->op == Op::Alloca && !indexed(i)) || !i->block
@@ -613,6 +259,28 @@ class FuncGen : public FuncAlloc<FuncGen> {
                                          && skip_[u->ops[u->ops[0] == i]->id] != Fold::Fused));
                          }))
                     fold_reader(i, Fold::Fused);
+                else if (optimized_ && i->op == Op::Splat && i->ty == Ty::V2F64 && i->imm == 0 && !users.empty()
+                         && !i->ops[0]->is_const(0) && i->ops[0]->ty == Ty::F64
+                         && std::ranges::all_of(users, [&](Inst* u) {
+                             if (u->ty != Ty::V2F64 || (u->op != Op::FFma && u->op != Op::FMul)) return false;
+                             if (u->op == Op::FFma && u->ops[2] == i) return false;
+                             if (u->ops[0] == i && u->ops[1] == i) return false;
+                             Inst* other = u->ops[0] == i ? u->ops[1] : u->ops[0];
+                             return skip_[other->id] != Fold::Operand;
+                         })) {
+                    fold_reader(i, Fold::Operand);
+                    Inst* src = i->ops[0];
+                    if (src->op == Op::VLane && src->ops[0]->ty == Ty::V2F64 && (src->imm == 0 || src->imm == 1)
+                        && src->block == b && skip_[src->id] == Fold::None && uses_[src->id].size() == 1)
+                        fold_reader(src, Fold::Operand);
+                } else if (optimized_ && i->op == Op::FNeg
+                           && (i->ty == Ty::F64 || i->ty == Ty::F32 || i->ty == Ty::V2F64)
+                           && users.size() == 1 && users[0]->block == b && users[0]->op == Op::FFma
+                           && users[0]->ty == i->ty && users[0]->ops[2] != i && users[0]->ops[0] != users[0]->ops[1]
+                           && (users[0]->ops[0] == i || users[0]->ops[1] == i)) {
+                    Inst* other = users[0]->ops[0] == i ? users[0]->ops[1] : users[0]->ops[0];
+                    if (skip_[other->id] != Fold::Operand) fold_reader(i, Fold::Operand);
+                }
             }
         for (Block* b : f_.blocks)
             for (Inst* i : b->insts) {
@@ -629,6 +297,17 @@ class FuncGen : public FuncAlloc<FuncGen> {
             }
         auto sole_use = [&](const Inst* v, const Block* b) {
             return v->block == b && uses_[v->id].size() == 1 && skip_[v->id] == Fold::None;
+        };
+        Vec<i8> scale_cache(n, -1);
+        auto scales = [&](const Inst* sh) -> bool {
+            i8& c = scale_cache[sh->id];
+            if (c >= 0) return c != 0;
+            c = (sh->op == Op::Shl && sh->ops[1]->op == Op::Const && sh->ops[0] != sh && std::ranges::all_of(uses_[sh->id], [&](const Inst* a) {
+                return a->op == Op::Add && a->ty == Ty::I64 && a->ops[1] == sh && a->ops[0] != sh && !uses_[a->id].empty()
+                    && skip_[a->ops[0]->id] == Fold::None
+                    && std::ranges::all_of(uses_[a->id], [&](Inst* u) { return mem_user(u, a) && i64(access_log2(u)) == sh->ops[1]->imm; });
+            })) ? 1 : 0;
+            return c != 0;
         };
         for (Block* b : f_.blocks)
             for (Inst* i : b->insts) {
@@ -648,13 +327,6 @@ class FuncGen : public FuncAlloc<FuncGen> {
                         fold_reader(i, Fold::Address);
                     continue;
                 }
-                auto scales = [&](const Inst* s) {
-                    return s->op == Op::Shl && s->ops[1]->op == Op::Const && s->ops[0] != s && std::ranges::all_of(uses_[s->id], [&](const Inst* a) {
-                        return a->op == Op::Add && a->ty == Ty::I64 && a->ops[1] == s && a->ops[0] != s && !uses_[a->id].empty()
-                            && skip_[a->ops[0]->id] == Fold::None
-                            && std::ranges::all_of(uses_[a->id], [&](Inst* u) { return mem_user(u, a) && i64(access_log2(u)) == s->ops[1]->imm; });
-                    });
-                };
                 if ((skip_[x->id] != Fold::None && !(skip_[x->id] == Fold::Index && scales(x))) || (base->op == Op::Alloca && skip_[base->id] != Fold::None)) continue;
                 Inst* scaled = scales(x) && (anywhere || sole_use(x, b)) ? x : nullptr;
                 Inst* index = scaled ? x->ops[0] : x;
@@ -666,7 +338,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             }
         for (Block* b : f_.blocks)
             for (Inst* g : b->insts) {
-                if (g->dead || g->op != Op::GlobalAddr || g->imm < 0 || tls_global(g)
+                if (g->dead || g->op != Op::GlobalAddr || g->func_addr || g->imm < 0 || tls_global(g)
                     || skip_[g->id] != Fold::None || uses_[g->id].size() != 1)
                     continue;
                 Inst* u = uses_[g->id][0];
@@ -746,7 +418,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (i->dead) continue;
             if (i->op == Op::Call) {
                 u32 n[3] = {};
-                for (Inst* o : i->ops) next_arg(is_fp(o->ty), n);
+                for (usize k = 0; k < i->ops.size(); ++k) next_call_arg(i, k, is_fp(i->ops[k]->ty), n);
                 out_area = max<u64>(out_area, 8 * n[2]);
             }
         }
@@ -846,21 +518,6 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (ret_too) a_.ins(ret());
     }
 
-    static i32 result_reg(const Inst* first, const Inst* second) {
-        if (!second) return is_fp(first->ty) ? V : 0;
-        bool same = is_fp(first->ty) == is_fp(second->ty);
-        return (is_fp(second->ty) ? V : 0) + (same ? 1 : 0);
-    }
-    Inst* next_inst(const Inst* i) const {
-        const Vec<Inst*>& v = i->block->insts;
-        if (at_ >= v.size() || v[at_] != i) fatal("internal: a64: next_inst of an instruction not being emitted");
-        auto at = v.begin() + at_ + 1;
-        while (at != v.end() && (*at)->dead) ++at;
-        return at == v.end() ? nullptr : *at;
-    }
-    static bool is_slot(i32 l) { return l < 0 && l != no_loc; }
-    i64 slot_off(i32 l) const { return spill_off_ + slot_ * (-1 - l); }
-    i32 loc_of(const Inst* v) const { return skip_[v->id] == Fold::Remat ? no_loc : loc_[v->id]; }
 
     void mem_access(u32 size, u32 opc, bool fp, u32 rt, u32 base, i64 off) {
         u64 bytes = u64{1} << size;
@@ -895,6 +552,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case Op::FConst: return a_.mov_imm(1, r, fp_bits(v->fimm, v->ty == Ty::F32));
             case Op::StrAddr: return data_addr(r, i32(v->imm), true);
             case Op::GlobalAddr:
+                if (v->func_addr) {
+                    out_.data.push_back({u32(a_.pos()), -1, 0, false, RelocKind::A64AdrPage21, v->callee});
+                    a_.ins(0x90000000u | r);
+                    out_.data.push_back({u32(a_.pos()), -1, 0, false, RelocKind::A64Lo12, v->callee});
+                    return a_.ins(add_imm(1, r, r, 0));
+                }
                 if (tls_global(v)) {
                     u32 t = LR;
                     if constexpr (target_os_macos) {
@@ -953,7 +616,6 @@ class FuncGen : public FuncAlloc<FuncGen> {
     void done(const Inst* i, u32 r) {
         if (is_slot(loc_[i->id])) mem_access(is_vec_ty(i->ty) ? 4 : 3, 0, in_v(i->ty), r, SP, slot_off(loc_[i->id]));
     }
-    bool live(const Inst* i) const { return loc_[i->id] != no_loc; }
     u32 made(const Inst* v, u32 scratch) {
         if (v->op == Op::Const && v->imm == 0) return ZR;
         remat(v, scratch);
@@ -994,72 +656,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
         else r = u32(src);
         mem_access(3, 0, vr, r, SP, slot_off(dst));
     }
-    void parallel(Vec<PMove>& moves) {
-        sequence_moves(
-            moves, [&](const PMove& m) { move(m.dst, m.src, m.val); },
-            [&](Vec<PMove>& ms) {
-                i32 park = in_v(ms[0].val->ty) ? V + i32(FS1) : i32(S0);
-                move(park, ms[0].src, ms[0].val);
-                redirect(ms, ms[0].src, park);
-            });
-    }
-    void edge_moves(Block* p, Block* s, bool from_p) {
-        Vec<PMove> moves;
-        plan_moves(p, s, moves);
-        for (PMove& m : moves)
-            if (from_p && is_slot(m.src) && skip_[m.val->id] == Fold::None && loc_[m.val->id] >= 0) m.src = loc_[m.val->id];
-        parallel(moves);
-    }
-    i32 loc_out(const Inst* v, Block* b) const {
-        i32 l = any_split_ ? loc_at(v->id, b) : loc_[v->id];
-        if (remat_[v->id]) return l >= 0 ? l : no_loc;
-        return skip_[v->id] == Fold::Remat ? no_loc : l;
-    }
-    void plan_moves(Block* p, Block* s, Vec<PMove>& moves) {
-        split_moves(p, s, moves);
-        if (s->insts.empty() || s->insts[0]->op != Op::Phi) return;
-        usize k = pred_index(s, p);
-        if (k == SIZE_MAX) return;
-        for (Inst* phi : s->phis()) {
-            if (phi->dead) continue;
-            i32 dst = any_split_ ? loc_at(phi->id, s) : loc_[phi->id], src = loc_out(phi->ops[k], p);
-            if (dst != no_loc && src != dst) moves.push_back({dst, src, phi->ops[k]});
-        }
-    }
 
     void branch_to(Block* to, u32 word, u8 bits) {
         fixes_.push_back({a_.pos(), fwd_[to->id]->id, word, bits});
         a_.ins(word);
-    }
-    static bool moves_at_entry(const Block* b) { return b->preds.size() == 1 && b->preds[0]->succs.size() > 1; }
-    Vec<Block*> fwd_;
-    void find_forwarders() {
-        usize nb = f_.blocks.size();
-        auto empty = [&](Block* b) {
-            if (b->id == 0 || b->insts.size() != 1 || b->insts[0]->op != Op::Br) return false;
-            if (wrap_ && (wrap_roots_[b->id] || restore_at_[b->id])) return false;
-            if (!pre_loads_.empty() && !pre_loads_[b->id].empty()) return false;
-            if (!entry_loads_.empty() && !entry_loads_[b->id].empty()) return false;
-            Vec<PMove> moves;
-            plan_moves(b, b->succs[0], moves);
-            if (moves_at_entry(b)) split_moves(b->preds[0], b, moves);
-            return moves.empty();
-        };
-        fwd_.assign(nb, nullptr);
-        Vec<u8> kept(nb, 0);
-        for (Block* b : f_.blocks) {
-            Block* t = b;
-            usize steps = 0;
-            while (empty(t) && !kept[t->id] && steps++ <= nb) t = t->succs[0];
-            if (steps > nb) t = b, kept[b->id] = 1;
-            fwd_[b->id] = t;
-        }
-    }
-    bool forwards(const Block* b) const { return fwd_[b->id] != b; }
-    Block* next_block(const Block* b) const {
-        for (usize k = usize(b->id) + 1; k < f_.blocks.size(); ++k)
-            if (!forwards(f_.blocks[k])) return f_.blocks[k];
-        return nullptr;
     }
     void jump(Block* from, Block* to) {
         if (next_block(from) != fwd_[to->id]) branch_to(to, b(0), 26);
@@ -1262,7 +862,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         i32 global = -1;
     };
     bool paged(const Inst* g) const {
-        return g->op == Op::GlobalAddr && g->imm >= 0 && !tls_global(g)
+        return g->op == Op::GlobalAddr && !g->func_addr && g->imm >= 0 && !tls_global(g)
             && (skip_[g->id] == Fold::Remat || skip_[g->id] == Fold::Page);
     }
     Addr page(const Inst* g, i64 k) {
@@ -1477,10 +1077,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         auto width = [&](const Inst* a, const Inst* v) -> i64 {
             Ty mem = a->mem == Ty::None ? v->ty : a->mem;
             if (mem != v->ty || (load && !live(a))) return 0;
+            if (is_vec_ty(mem) && ty_size(mem) == 16) return 16;
             return mem == Ty::I64 || mem == Ty::F64 ? 8 : mem == Ty::I32 || mem == Ty::F32 ? 4 : 0;
         };
         i64 w = width(i, vi);
-        if (!w || width(j, vj) != w || is_fp(vi->ty) != is_fp(vj->ty)) return false;
+        if (!w || width(j, vj) != w || is_fp(vi->ty) != is_fp(vj->ty) || is_vec_ty(vi->ty) != is_vec_ty(vj->ty)) return false;
         auto [bi, oi] = base_off(i->ops[0]);
         auto [bj, oj] = base_off(j->ops[0]);
         if (!bi || bi != bj || (oj != oi + w && oj != oi - w) || bj == i) return false;
@@ -1499,8 +1100,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
         auto reg = [&](i32 r, bool zero) { return zero ? ZR : u32(r >= V ? r - V : r); };
         u32 first = reg(ri, zi), second = reg(rj, zj);
         if (down) swap(first, second);
-        a_.ins(w == 8 ? ldstp(load, fp, 2, first, second, base, i32(off))
-                      : ldstp_w(load, fp, first, second, base, i32(off)));
+        a_.ins(w == 16 ? ldstp_q(load, 2, first, second, base, i32(off))
+                       : w == 8 ? ldstp(load, fp, 2, first, second, base, i32(off))
+                                : ldstp_w(load, fp, first, second, base, i32(off)));
         paired_ = j;
         return true;
     }
@@ -1603,9 +1205,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
         save_before_call(i);
         Vec<PMove> moves;
         u32 n[3] = {};
-        for (Inst* o : i->ops) {
+        for (usize k = 0; k < i->ops.size(); ++k) {
+            Inst* o = i->ops[k];
             bool fp = is_fp(o->ty);
-            i32 r = next_arg(fp, n);
+            i32 r = next_call_arg(i, k, fp, n);
             if (r >= 0) {
                 moves.push_back({fp ? V + r : r, loc_of(o), o});
                 continue;
@@ -1663,6 +1266,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case AsmOp::Trap: a_.ins(brk0() | 1000u << 5); break;
             case AsmOp::Isb: a_.ins(0xD5033FDFu); break;
             case AsmOp::Nop: a_.ins(nop()); break;
+            case AsmOp::Rbit: a_.ins(rbit(1, X0, X0)); break;
+            case AsmOp::VirtualTimer: a_.ins((arg ? 0xD53BE000u : 0xD53BE040u) | u32(X0)); break;
+            case AsmOp::Blob:
+                for (char c : mod_.strings[arg]) a_.code.push_back(u8(c));
+                break;
+            case AsmOp::NakedBlob: return;
             case AsmOp::Mfence:
             case AsmOp::Barrier: a_.ins(dmb_ish()); break;
             case AsmOp::FrameAddr: a_.ins(mov_sp(X0, FP)); break;
@@ -1858,11 +1467,74 @@ class FuncGen : public FuncAlloc<FuncGen> {
             a_.ins(vdup_lane0(dbl, d, F(x, FS1)));
         } else if (i->op == Op::Copy || i->op == Op::Bitcast) {
             if (u32 r = F(x, FS0); r != d) a_.ins(vmov(d, r));
+        } else if (i->ty == Ty::V2F64 && i->op == Op::FMul
+                   && (skip_[x->id] == Fold::Operand || skip_[i->ops[1]->id] == Fold::Operand)) {
+            Inst* vn = skip_[x->id] == Fold::Operand ? i->ops[1] : x;
+            Inst* sm = (skip_[x->id] == Fold::Operand ? x : i->ops[1])->ops[0];
+            u32 lane = 0;
+            if (sm->op == Op::VLane && skip_[sm->id] == Fold::Operand) lane = u32(sm->imm), sm = sm->ops[0];
+            u32 a = F(vn, FS0), b = F(sm, FS1);
+            a_.ins(vfmul_lane(d, a, b, lane));
         } else if (lanes && i->op >= Op::FAdd && i->op <= Op::FDiv) {
             u32 a = F(x, FS0), b = F(i->ops[1], FS1);
             a_.ins(vop3(ops[int(i->op) - int(Op::FAdd)], dbl, d, a, b));
         } else if (lanes && i->op == Op::FSqrt) {
             a_.ins(vfsqrt(dbl, d, F(x, FS0)));
+        } else if (lanes && i->op == Op::FAbs) {
+            a_.ins(vfabs(dbl, d, F(x, FS0)));
+        } else if (lanes && i->op == Op::FNeg) {
+            a_.ins(vfneg(dbl, d, F(x, FS0)));
+        } else if (lanes && (i->op == Op::FMin || i->op == Op::FMax)) {
+            u32 a = F(x, FS0), b = F(i->ops[1], FS1);
+            // As the scalars: a < b ? a : b. (fminnm would differ for a NaN and for zeros of different signs.)
+            a_.ins(i->op == Op::FMin ? vfcmgt(dbl, FS2, b, a) : vfcmgt(dbl, FS2, a, b));
+            a_.ins(vbsl(FS2, a, b));
+            a_.ins(vmov(d, FS2));
+        } else if (i->op == Op::Select && i->ty == Ty::V2F64) {
+            Cond cc = NE;
+            if (skip_[x->id] == Fold::Fused) cc = compare(x);
+            else a_.ins(cmp_imm(sf_of(x->ty), R(x, S0), 0));
+            a_.ins(csinv(1, S0, ZR, ZR, invert(cc))); // all-1s if cc true, 0 if false
+            u32 a = F(i->ops[1], FS0), b = F(i->ops[2], FS1);
+            a_.ins(vdup_gpr64(FS2, S0));
+            a_.ins(vbsl(FS2, a, b));
+            if (d != FS2) a_.ins(vmov(d, FS2));
+        } else if (i->op == Op::VPack && i->ty == Ty::V2F64) {
+            u32 a = F(x, FS0), b = F(i->ops[1], FS1);
+            if (d == b && d != a) {
+                a_.ins(fp_unary(FpUnary::Mov, 1, FS2, b));
+                b = FS2;
+            }
+            if (d != a) a_.ins(fp_unary(FpUnary::Mov, 1, d, a));
+            a_.ins(vins_d1_v(d, b));
+        } else if (lanes && i->op == Op::FFma) {
+            bool neg0 = x->op == Op::FNeg && skip_[x->id] == Fold::Operand;
+            bool neg1 = i->ops[1]->op == Op::FNeg && skip_[i->ops[1]->id] == Fold::Operand;
+            bool sub = neg0 || neg1;
+            Inst* op0 = neg0 ? x->ops[0] : x;
+            Inst* op1 = neg1 ? i->ops[1]->ops[0] : i->ops[1];
+            bool sp0 = i->ty == Ty::V2F64 && op0->op == Op::Splat && skip_[op0->id] == Fold::Operand;
+            bool sp1 = i->ty == Ty::V2F64 && op1->op == Op::Splat && skip_[op1->id] == Fold::Operand;
+            bool lane_fma = sp0 || sp1;
+            Inst* va = sp0 ? op1 : op0;
+            Inst* vb = lane_fma ? (sp0 ? op0 : op1)->ops[0] : op1;
+            u32 lane = 0;
+            if (lane_fma && vb->op == Op::VLane && skip_[vb->id] == Fold::Operand) lane = u32(vb->imm), vb = vb->ops[0];
+            u32 a = F(va, FS0), b = F(vb, FS1), c = F(i->ops[2], FS2);
+            auto emit_fma = [&](u32 dst) {
+                if (sub) a_.ins(lane_fma ? vfmls_lane(dst, a, b, lane) : vfmls(dbl, dst, a, b));
+                else a_.ins(lane_fma ? vfmla_lane(dst, a, b, lane) : vfmla(dbl, dst, a, b));
+            };
+            if (d == c) {
+                emit_fma(d);
+            } else if (d != a && d != b) {
+                a_.ins(vmov(d, c));
+                emit_fma(d);
+            } else {
+                if (c != FS2) a_.ins(vmov(FS2, c));
+                emit_fma(FS2);
+                a_.ins(vmov(d, FS2));
+            }
         } else {
             fatal("internal: a64: vector operation '{}' in {}: no NEON form (ir/passes.h target_vector_op)",
                   op_name(i->op), codegen_fn);
@@ -1935,8 +1607,21 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 return done(i, d);
             }
             case Op::FFma: {
-                u32 a = F(x, FS0), b = F(i->ops[1], FS1), c = F(i->ops[2], FS2), d = D(i, FS0);
-                a_.ins(fmadd(dbl_of(i->ty), d, a, b, c));
+                bool neg0 = x->op == Op::FNeg && skip_[x->id] == Fold::Operand;
+                bool neg1 = i->ops[1]->op == Op::FNeg && skip_[i->ops[1]->id] == Fold::Operand;
+                Inst* op0 = neg0 ? x->ops[0] : x;
+                Inst* op1 = neg1 ? i->ops[1]->ops[0] : i->ops[1];
+                u32 a = F(op0, FS0), b = F(op1, FS1), c = F(i->ops[2], FS2), d = D(i, FS0);
+                a_.ins((neg0 || neg1) ? fmsub(dbl_of(i->ty), d, a, b, c) : fmadd(dbl_of(i->ty), d, a, b, c));
+                return done(i, d);
+            }
+            case Op::VLane: {
+                u32 r = F(x, FS0), d = D(i, FS0);
+                if (i->imm == 0) {
+                    if (d != r) a_.ins(fp_unary(FpUnary::Mov, 1, d, r));
+                } else {
+                    a_.ins(vdup_d1(d, r));
+                }
                 return done(i, d);
             }
             case Op::FNeg:
@@ -2039,100 +1724,339 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
     }
 
-    void entry_moves() {
-        Vec<Inst*> args(f_.params.size(), nullptr);
-        for (Inst* i : f_.blocks[0]->insts)
-            if (i->op == Op::Arg && !i->dead && usize(i->imm) < args.size() && live(i)) args[i->imm] = i;
-        Vec<PMove> moves;
-        Vec<Pair<Inst*, i32>> stack;
-        u32 n[3] = {};
-        for (usize k = 0; k < f_.params.size(); ++k) {
-            bool fp = is_fp(f_.params[k]);
-            i32 r = next_arg(fp, n);
-            if (!args[k]) continue;
-            if (r >= 0) moves.push_back({loc_[args[k]->id], fp ? V + r : r, args[k]});
-            else stack.push_back({args[k], -1 - r});
+    void pair_mem_run(usize from, usize to) {
+        if (to < from + 8) return;
+        usize n = (to - from) / 4;
+        const u32* raw = reinterpret_cast<const u32*>(a_.code.data() + from);
+        u32 mem_hint = 0, fp_hint = 0;
+        for (usize k = 0; k < n; ++k) {
+            u32 w = raw[k], top = w & 0xFFC00000u;
+            mem_hint += (top == 0x3DC00000u || top == 0x3D800000u || top == 0xFD400000u || top == 0xFD000000u
+                         || top == 0xF9400000u || top == 0xF9000000u || top == 0xAD400000u || top == 0xAD000000u
+                         || top == 0x6D400000u || top == 0x6D000000u || top == 0xA9400000u || top == 0xA9000000u);
+            fp_hint += ((w & 0x9E000000u) == 0x4E000000u || (w & 0xFF200000u) == 0x1F000000u);
         }
-        parallel(moves);
-        for (auto [arg, k] : stack) {
-            i32 l = loc_[arg->id];
-            u32 r = l >= V ? u32(l - V) : l >= 0 ? u32(l) : S0;
-            mem_access(3, 1, l >= V, r, FP, i64(upper_) + 8 * k);
-            if (l < 0) mem_access(3, 0, false, S0, SP, slot_off(l));
-        }
-    }
-
-    template <class F>
-    void for_each_child(const Block* b, F&& fn) {
-        if (!any_split_) return;
-        for (i32 sl : block_regions_[b->id])
-            for (auto& [v, c] : region_children_[sl]) fn(usize(v), loc_[c]);
-    }
-    void load_promoted(const Vec<Pair<i32, i8>>& loads) {
-        for (auto& [v, r] : loads) move(r, home_loc_[v], inst_of_[v]);
-    }
-    void store_def_slot(const Inst* i) {
-        if (i32 s = def_slot_[i->id], l = loc_[i->id]; s != no_loc && l >= 0) move(s, l, i);
-    }
-    void segments_before(const Inst* i) {
-        for (const SegEvent& e : seg_at_[i->id]) {
-            if (e.kind == SegEvent::End) continue;
-            usize v = usize(e.v);
-            slot_of_[v] = loc_[v];
-            if (e.kind == SegEvent::Load || i->op == Op::CallHi) move(e.reg, slot_of_[v], inst_of_[v]);
-            loc_[v] = e.reg;
-        }
-    }
-    void segments_after(const Inst* i) {
-        for (const SegEvent& e : seg_at_[i->id])
-            if (usize v = usize(e.v); e.kind == SegEvent::Def) {
-                if (i->op != Op::CallHi) move(home_loc_[v], e.reg, inst_of_[v]);
-            } else if (e.kind == SegEvent::End) loc_[v] = slot_of_[v];
-    }
-
-    void emit() {
-        if (!wrap_) prologue();
-        entry_moves();
-        find_forwarders();
-        usize count = 0;
-        for (const Block* b : f_.blocks) count += b->insts.size();
-        small_ = count <= 3072;
-        block_pos_.assign(f_.blocks.size(), 0);
-        for (Block* b : f_.blocks) {
-            if (forwards(b)) continue;
-            block_pos_[b->id] = a_.pos();
-            if (wrap_) {
-                framed_ = framed_blocks_[b->id];
-                if (wrap_roots_[b->id]) prologue();
-                if (!framed_ && restore_at_[b->id]) framed_ = true, epilogue(false), framed_ = false;
+        if (mem_hint < 2 && fp_hint < 2) return;
+        Vec<u32>& ws = pmr_ws_;
+        ws.resize(n);
+        std::memcpy(ws.data(), raw, n * 4);
+        struct MemOp {
+            u8 kind = 0; // 1=ldrq, 2=strq, 3=ldrd, 4=strd, 5=ldrx, 6=strx
+            u8 rt = 0, rn = 0;
+            i32 off = 0;
+            u8 scale = 0;
+        };
+        auto decode = [](u32 w) -> MemOp {
+            u32 top = w & 0xFFC00000u;
+            u8 rt = u8(w & 31u), rn = u8((w >> 5) & 31u);
+            i32 imm12 = i32((w >> 10) & 0xFFFu);
+            if (top == 0x3DC00000u) return {1, rt, rn, imm12 * 16, 16};
+            if (top == 0x3D800000u) return {2, rt, rn, imm12 * 16, 16};
+            if (top == 0xFD400000u) return {3, rt, rn, imm12 * 8, 8};
+            if (top == 0xFD000000u) return {4, rt, rn, imm12 * 8, 8};
+            if (top == 0xF9400000u) return {5, rt, rn, imm12 * 8, 8};
+            if (top == 0xF9000000u) return {6, rt, rn, imm12 * 8, 8};
+            return {};
+        };
+        auto encode_pair = [](u8 kind, u8 r1, u8 r2, u8 rn, i32 off) -> u32 {
+            if (kind == 1) return ldstp_q(true, 2, r1, r2, rn, off);
+            if (kind == 2) return ldstp_q(false, 2, r1, r2, rn, off);
+            if (kind == 3) return ldstp(true, true, 2, r1, r2, rn, off);
+            if (kind == 4) return ldstp(false, true, 2, r1, r2, rn, off);
+            if (kind == 5) return ldstp(true, false, 2, r1, r2, rn, off);
+            return ldstp(false, false, 2, r1, r2, rn, off);
+        };
+        // Anti-dependence breaking: fuse [ldr qA,[x0,#o]; ldr qB,[x1,#o]; fmla v1,qA,qB; ldr qA,[x0,#o+16]; ldr qB,[x1,#o+16]; fmla v2,qA,qB]
+        // into [ldp qA,q29,[x0,#o]; ldp qB,q30,[x1,#o]; fmla v1,qA,qB; fmla v2,q29,q30] using dead scratch regs FS0(29), FS1(30).
+        if (n >= 6) {
+            auto is_vfma = [](u32 w) { return (w & 0xFF60FC00u) == 0x4E60CC00u; }; // fmla.2d / fmls.2d
+            Vec<u32>& rw = pmr_rw_;
+            rw.clear();
+            for (usize k = 0; k < n; ++k) {
+                if (k + 5 < n && is_vfma(ws[k + 2]) && is_vfma(ws[k + 5])) {
+                    MemOp a0 = decode(ws[k]), b0 = decode(ws[k + 1]);
+                    MemOp a1 = decode(ws[k + 3]), b1 = decode(ws[k + 4]);
+                    u32 f1 = ws[k + 2], f2 = ws[k + 5];
+                    u32 d1 = f1 & 31u, n1 = (f1 >> 5) & 31u, m1 = (f1 >> 16) & 31u;
+                    u32 d2 = f2 & 31u, n2 = (f2 >> 5) & 31u, m2 = (f2 >> 16) & 31u;
+                    if (a0.kind == 1 && b0.kind == 1 && a1.kind == 1 && b1.kind == 1
+                        && a0.rn == a1.rn && b0.rn == b1.rn && a0.rt == a1.rt && b0.rt == b1.rt
+                        && a0.rt != b0.rt && a0.rt < 29 && b0.rt < 29 && d1 < 29 && d2 < 29
+                        && d1 != a0.rt && d1 != b0.rt && d2 != a0.rt && d2 != b0.rt
+                        && ((n1 == a0.rt && m1 == b0.rt) || (n1 == b0.rt && m1 == a0.rt))
+                        && ((n2 == a0.rt && m2 == b0.rt) || (n2 == b0.rt && m2 == a0.rt))
+                        && (a1.off == a0.off + 16 || a0.off == a1.off + 16) && min(a0.off, a1.off) <= 63 * 16
+                        && (b1.off == b0.off + 16 || b0.off == b1.off + 16) && min(b0.off, b1.off) <= 63 * 16) {
+                        u8 ra1 = a0.off < a1.off ? a0.rt : u8(FS0), ra2 = a0.off < a1.off ? u8(FS0) : a0.rt;
+                        u8 rb1 = b0.off < b1.off ? b0.rt : u8(FS1), rb2 = b0.off < b1.off ? u8(FS1) : b0.rt;
+                        rw.push_back(ldstp_q(true, 2, ra1, ra2, a0.rn, min(a0.off, a1.off)));
+                        rw.push_back(ldstp_q(true, 2, rb1, rb2, b0.rn, min(b0.off, b1.off)));
+                        rw.push_back(f1);
+                        u32 nn2 = (n2 == a0.rt) ? FS0 : FS1;
+                        u32 nm2 = (m2 == a0.rt) ? FS0 : FS1;
+                        rw.push_back((f2 & ~(31u << 5) & ~(31u << 16)) | (nn2 << 5) | (nm2 << 16));
+                        // Preserve qA/qB final values? Only if k+6 doesn't overwrite them — wait:
+                        // qA/qB are still live ONLY if another instruction after k+5 reads them!
+                        // Check if k+6..n reads qA or qB before overwriting: if safe, emit; else fallback!
+                        bool live_after = false;
+                        // Conservative: only safe if k+6 overwrites BOTH a0.rt and b0.rt with ldr q, OR we check!
+                        if (k + 7 < n) {
+                            MemOp na = decode(ws[k + 6]), nb = decode(ws[k + 7]);
+                            live_after = !(na.kind == 1 && nb.kind == 1
+                                           && ((na.rt == a0.rt && nb.rt == b0.rt) || (na.rt == b0.rt && nb.rt == a0.rt)));
+                        } else {
+                            // End of run: qA/qB may still be live after run; emit only if we copy FS0->qA, FS1->qB or skip
+                            live_after = true;
+                        }
+                        if (!live_after) {
+                            k += 5;
+                            continue;
+                        }
+                        rw.resize(rw.size() - 4);
+                    }
+                }
+                rw.push_back(ws[k]);
             }
-            for_each_child(b, [&](usize v, i32 l) {
-                loc_[v] = l;
-                if (remat_[v]) skip_[v] = l < 0 ? Fold::Remat : Fold::None;
-            });
-            if (moves_at_entry(b)) edge_moves(b->preds[0], b, false);
-            if (!block_segs_.empty())
-                for (auto& [v, r] : block_segs_[b->id]) loop_slot_[v] = loc_[v], loc_[v] = r;
-            if (!entry_loads_.empty()) load_promoted(entry_loads_[b->id]);
-            if (any_def_slot_)
-                for (const Inst* i : b->insts)
-                    if (i->op == Op::Arg || i->op == Op::Phi) store_def_slot(i);
-            for (at_ = 0; at_ < b->insts.size(); ++at_) {
-                Inst* i = b->insts[at_];
-                if (i->dead) continue;
-                bool segs = !seg_at_.empty() && !seg_at_[i->id].empty();
-                if (segs) segments_before(i);
-                inst(i);
-                if (any_def_slot_ && i->op != Op::Arg && i->op != Op::Phi) store_def_slot(i);
-                if (segs) segments_after(i);
-            }
-            if (!block_segs_.empty())
-                for (auto& [v, r] : block_segs_[b->id]) loc_[v] = loop_slot_[v];
-            for_each_child(b, [&](usize v, i32) {
-                loc_[v] = split_home_[v];
-                if (remat_[v]) skip_[v] = remat_[v] == RematValue ? Fold::Remat : Fold::None;
-            });
+            ws = std::move(rw);
+            n = ws.size();
         }
+        Vec<u8>& used = pmr_used_;
+        used.assign(n, 0);
+        Vec<u32>& out = pmr_out_;
+        out.clear();
+        for (usize k = 0; k < n; ++k) {
+            if (used[k]) continue;
+            MemOp a = decode(ws[k]);
+            if (a.kind == 0) { out.push_back(ws[k]); continue; }
+            bool is_load = (a.kind & 1) != 0;
+            usize max_j = is_load ? min(n, k + 4) : min(n, k + 2);
+            usize match = n;
+            for (usize j = k + 1; j < max_j; ++j) {
+                if (used[j]) continue;
+                MemOp b = decode(ws[j]);
+                if (b.kind == a.kind && b.rn == a.rn
+                    && (b.off == a.off + a.scale || a.off == b.off + a.scale)
+                    && min(a.off, b.off) <= 63 * i32(a.scale)
+                    && (!is_load || a.rt != b.rt)
+                    && (a.kind != 5 || (a.rt != a.rn && b.rt != a.rn))) {
+                    // Check no intervening instruction conflicts with hoisting j to k
+                    bool ok = true;
+                    for (usize m = k + 1; m < j; ++m) {
+                        if (used[m]) continue;
+                        MemOp c = decode(ws[m]);
+                        if ((c.kind & 1) == 0) { ok = false; break; } // only hoist ldr across pure ldr
+                        bool c_gpr = c.kind == 5;
+                        bool b_gpr = b.kind == 5;
+                        if (c_gpr && c.rt == b.rn) { ok = false; break; }
+                        if (c_gpr == b_gpr && c.rt == b.rt) { ok = false; break; }
+                        if (b_gpr && b.rt == c.rn) { ok = false; break; }
+                    }
+                    if (ok) { match = j; break; }
+                }
+                if (!is_load) break;
+                if ((b.kind & 1) == 0) break;
+                if (b.kind == 5 && b.rt == a.rn) break;
+            }
+            if (match < n) {
+                MemOp b = decode(ws[match]);
+                u8 r1 = a.off < b.off ? a.rt : b.rt;
+                u8 r2 = a.off < b.off ? b.rt : a.rt;
+                out.push_back(encode_pair(a.kind, r1, r2, a.rn, min(a.off, b.off)));
+                used[match] = 1;
+            } else {
+                out.push_back(ws[k]);
+            }
+        }
+        // H1: Fuse ldp/stp [rn, #0] + add rn, rn, #imm -> post-indexed ldp/stp [rn], #imm
+        Vec<u32>& fused = pmr_fused_;
+        fused.clear();
+        for (usize k = 0; k < out.size(); ++k) {
+            u32 w = out[k];
+            if (k + 1 < out.size()) {
+                u32 w2 = out[k + 1];
+                // add xd, xn, #imm12 (sh=0): (w2 & 0xFFC00000) == 0x91000000
+                if ((w2 & 0xFFC00000u) == 0x91000000u) {
+                    u32 ard = w2 & 31u, arn = (w2 >> 5) & 31u, aimm = (w2 >> 10) & 0xFFFu;
+                    if (ard == arn && arn != SP && aimm > 0) {
+                        u32 top = w & 0xFFC00000u;
+                        u32 rn = (w >> 5) & 31u, rt = w & 31u, rt2 = (w >> 10) & 31u;
+                        u32 imm7 = (w >> 15) & 0x7Fu;
+                        if (rn == arn && imm7 == 0) {
+                            // signed-offset ldp/stp: mode bits [24:23] == 10 (0x01000000), post-index == 01 (0x00800000)
+                            bool is_q = (top == 0xAD400000u || top == 0xAD000000u);
+                            bool is_d = (top == 0x6D400000u || top == 0x6D000000u);
+                            bool is_x = (top == 0xA9400000u || top == 0xA9000000u);
+                            if (is_q && (aimm % 16 == 0) && aimm <= 63 * 16) {
+                                fused.push_back((w & ~0x01BF8000u) | 0x00800000u | ((aimm / 16) << 15));
+                                ++k;
+                                continue;
+                            }
+                            if ((is_d || (is_x && rt != rn && rt2 != rn))
+                                && (aimm % 8 == 0) && aimm <= 63 * 8) {
+                                fused.push_back((w & ~0x01BF8000u) | 0x00800000u | ((aimm / 8) << 15));
+                                ++k;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            fused.push_back(w);
+        }
+        // H2: Apple Silicon 4-wide FP + 3-wide Load straight-line instruction scheduler
+        usize fn = fused.size();
+        if (fn >= 4 && fn <= 96) {
+            struct Info {
+                u32 rg = 0, wg = 0, rv = 0, wv = 0;
+                u8 cls = 0; // 0=barrier, 1=load, 2=alu, 3=fp, 4=store
+                u8 vd = 32;
+            };
+            auto bit = [](u32 r) -> u32 { return r < 31 ? (1u << r) : 0u; };
+            auto vbitm = [](u32 r) -> u32 { return 1u << (r & 31u); };
+            auto classify = [&](u32 w) -> Info {
+                Info x;
+                u32 top = w & 0xFFC00000u;
+                // ldr/str q/d/x unsigned imm12
+                if (top == 0x3DC00000u || top == 0xFD400000u) {
+                    x.cls = 1; x.rg = bit((w >> 5) & 31u); x.wv = vbitm(w & 31u); x.vd = u8(w & 31u); return x;
+                }
+                if (top == 0x3D800000u || top == 0xFD000000u) {
+                    x.cls = 4; x.rg = bit((w >> 5) & 31u); x.rv = vbitm(w & 31u); return x;
+                }
+                if (top == 0xF9400000u) {
+                    x.cls = 1; x.rg = bit((w >> 5) & 31u); x.wg = bit(w & 31u); return x;
+                }
+                if (top == 0xF9000000u) {
+                    x.cls = 4; x.rg = bit((w >> 5) & 31u) | bit(w & 31u); return x;
+                }
+                // ldr q/d reg-offset [rn, rm, lsl #s]: (w & 0xFFE00C00) == 0x3CE00800 (q) or 0xFC600800 (d)
+                if ((w & 0xFFE00C00u) == 0x3CE00800u || (w & 0xFFE00C00u) == 0xFC600800u) {
+                    x.cls = 1; x.rg = bit((w >> 5) & 31u) | bit((w >> 16) & 31u); x.wv = vbitm(w & 31u); x.vd = u8(w & 31u); return x;
+                }
+                // ldp/stp q/d/x signed-offset
+                if (top == 0xAD400000u || top == 0x6D400000u) {
+                    x.cls = 1; x.rg = bit((w >> 5) & 31u); x.wv = vbitm(w & 31u) | vbitm((w >> 10) & 31u); return x;
+                }
+                if (top == 0xAD000000u || top == 0x6D000000u) {
+                    x.cls = 4; x.rg = bit((w >> 5) & 31u); x.rv = vbitm(w & 31u) | vbitm((w >> 10) & 31u); return x;
+                }
+                // NEON fmla.2d / fmls.2d / fmul.2d / fadd.2d / fsub.2d / fdiv.2d
+                if ((w & 0xFF60FC00u) == 0x4E60CC00u || (w & 0xFF20FC00u) == 0x4E20D400u
+                    || (w & 0xFF20FC00u) == 0x4EA0D400u || (w & 0xFF20FC00u) == 0x6E20DC00u
+                    || (w & 0xFF20FC00u) == 0x6E20FC00u) {
+                    bool acc = (w & 0xFF60FC00u) == 0x4E60CC00u;
+                    u32 rd = w & 31u, rn = (w >> 5) & 31u, rm = (w >> 16) & 31u;
+                    x.cls = 3; x.rv = vbitm(rn) | vbitm(rm) | (acc ? vbitm(rd) : 0u); x.wv = vbitm(rd); x.vd = u8(rd); return x;
+                }
+                // NEON indexed fmla/fmls/fmul .2d vD, vN, vM[lane]
+                if ((w & 0xFFE0F400u) == 0x4FC01000u || (w & 0xFFE0F400u) == 0x4FC05000u
+                    || (w & 0xFFE0F400u) == 0x4FC09000u) {
+                    bool acc = (w & 0xFFE0F400u) != 0x4FC09000u;
+                    u32 rd = w & 31u, rn = (w >> 5) & 31u, rm = (w >> 16) & 31u;
+                    x.cls = 3; x.rv = vbitm(rn) | vbitm(rm) | (acc ? vbitm(rd) : 0u); x.wv = vbitm(rd); x.vd = u8(rd); return x;
+                }
+                // NEON fminnm/fmaxnm .2d and unary fabs/fneg/fsqrt .2d
+                if ((w & 0xFF20FC00u) == 0x4EA0C400u || (w & 0xFF20FC00u) == 0x4E20C400u) {
+                    u32 rd = w & 31u, rn = (w >> 5) & 31u, rm = (w >> 16) & 31u;
+                    x.cls = 3; x.rv = vbitm(rn) | vbitm(rm); x.wv = vbitm(rd); x.vd = u8(rd); return x;
+                }
+                if ((w & 0xBF20FC00u) == 0x4EA0F800u || (w & 0xFF20FC00u) == 0x6EA1F800u) {
+                    u32 rd = w & 31u, rn = (w >> 5) & 31u;
+                    x.cls = 3; x.rv = vbitm(rn); x.wv = vbitm(rd); x.vd = u8(rd); return x;
+                }
+                // Scalar fmadd / fmsub (double/single)
+                if ((w & 0xFF200000u) == 0x1F000000u) {
+                    u32 rd = w & 31u, rn = (w >> 5) & 31u, ra = (w >> 10) & 31u, rm = (w >> 16) & 31u;
+                    x.cls = 3; x.rv = vbitm(rn) | vbitm(rm) | vbitm(ra); x.wv = vbitm(rd); x.vd = u8(rd); return x;
+                }
+                // Non-flag-setting add/sub imm (64-bit) & add reg (64-bit) & lsl imm (64-bit ubfm)
+                if ((w & 0xFF800000u) == 0x91000000u || (w & 0xFF800000u) == 0xD1000000u) {
+                    u32 rd = w & 31u, rn = (w >> 5) & 31u;
+                    if (rd != SP && rn != SP) { x.cls = 2; x.rg = bit(rn); x.wg = bit(rd); return x; }
+                }
+                if ((w & 0xFF200000u) == 0x8B000000u) {
+                    u32 rd = w & 31u, rn = (w >> 5) & 31u, rm = (w >> 16) & 31u;
+                    if (rd != SP && rn != SP) { x.cls = 2; x.rg = bit(rn) | bit(rm); x.wg = bit(rd); return x; }
+                }
+                if ((w & 0xFFC00000u) == 0xD3400000u) {
+                    u32 rd = w & 31u, rn = (w >> 5) & 31u;
+                    x.cls = 2; x.rg = bit(rn); x.wg = bit(rd); return x;
+                }
+                return x; // cls == 0 -> barrier
+            };
+            Vec<Info> info(fn);
+            u32 fp_cnt = 0, ld_cnt = 0;
+            for (usize k = 0; k < fn; ++k) {
+                info[k] = classify(fused[k]);
+                fp_cnt += info[k].cls == 3;
+                ld_cnt += info[k].cls == 1;
+            }
+            if (fp_cnt >= 2 && (ld_cnt >= 2 || fp_cnt >= 4)) {
+                auto clash = [](const Info& a, const Info& b) -> bool {
+                    if (a.cls == 0 || b.cls == 0) return true;
+                    if ((a.wg & (b.rg | b.wg)) || (b.wg & a.rg)) return true;
+                    if ((a.wv & (b.rv | b.wv)) || (b.wv & a.rv)) return true;
+                    if ((a.cls == 4 && (b.cls == 1 || b.cls == 4)) || (b.cls == 4 && a.cls == 1)) return true;
+                    return false;
+                };
+                Vec<u32>& sched = pmr_sched_;
+                sched.clear();
+                Vec<u8>& done_i = pmr_done_;
+                done_i.assign(fn, 0);
+                u8 last_vd = 32;
+                for (usize step = 0; step < fn; ++step) {
+                    usize best = fn;
+                    int best_score = -1000;
+                    for (usize k = 0; k < fn; ++k) {
+                        if (done_i[k]) continue;
+                        bool ready = true;
+                        for (usize p = 0; p < k; ++p)
+                            if (!done_i[p] && clash(info[p], info[k])) { ready = false; break; }
+                        if (!ready) continue;
+                        int sc = 0;
+                        u8 c = info[k].cls;
+                        if (c == 1) sc = 30;                                     // hoist loads
+                        else if (c == 2) {
+                            bool feeds_ld = k + 1 < fn && info[k + 1].cls == 1 && (info[k].wg & info[k + 1].rg);
+                            sc = feeds_ld ? 28 : 20;                             // hoist address calc feeding a load
+                        }
+                        else if (c == 3) sc = (info[k].vd != last_vd) ? 25 : 15; // interleave FP chains
+                        else if (c == 4) sc = 5;                                 // sink stores
+                        else sc = 10;                                            // barrier
+                        if (sc > best_score) { best_score = sc; best = k; }
+                    }
+                    done_i[best] = 1;
+                    sched.push_back(fused[best]);
+                    if (info[best].cls == 3) last_vd = info[best].vd;
+                }
+                fused.swap(sched);
+            }
+        }
+        if (fused.size() * 4 != to - from || std::memcmp(a_.code.data() + from, fused.data(), n * 4) != 0) {
+            std::memcpy(a_.code.data() + from, fused.data(), fused.size() * 4);
+            a_.code.resize(from + fused.size() * 4);
+            flags_at_ = flags_at_ == to ? a_.pos() : SIZE_MAX;   // (the last instruction stays the last, if it sets flags)
+        }
+    }
+    // Loads and stores of neighbouring places are paired (pair_mem_run) in each run of instructions without a call, a
+    // branch or an address that is filled in later. The loop over the blocks (LoadStoreGen::emit) says where runs end.
+    usize run_from_ = 0;
+    Array<usize, 3> run_fixes_{};
+    Array<usize, 3> fix_counts() const { return {fixes_.size(), out_.data.size(), out_.calls.size()}; }
+    static bool ends_run(const Inst* i) {
+        return is_terminator(i->op) || calls(i) || i->op == Op::GlobalAddr || i->op == Op::StrAddr;
+    }
+    void run_begin() { run_from_ = a_.pos(), run_fixes_ = fix_counts(); }
+    void run_end() {
+        if (optimized_ && fix_counts() == run_fixes_) pair_mem_run(run_from_, a_.pos());
+    }
+    void run_before(const Inst* i) {
+        if (ends_run(i)) run_end();
+    }
+    void run_after(const Inst* i) {
+        if (ends_run(i) || fix_counts() != run_fixes_) run_begin();
+    }
+    void patch_branches() {
         for (const Fix& x : fixes_) {
             i64 off = i64(block_pos_[x.block]) - i64(x.at);
             if (x.bits == 32) a_.set(x.at, u32(block_pos_[x.block] - x.word));
@@ -2508,16 +2432,22 @@ struct ExecutableState {
 #pragma GCC diagnostic pop
 #endif
 
-Executable::Executable(const CodegenOptions& opts) : opts_(opts), s_(new ExecutableState) {}
+Executable::Executable(const CodegenOptions& opts) : opts_(opts), s_(new ExecutableState) { copies = true; }
 Executable::~Executable() { delete s_; }
 
 void Executable::begin(IR::Module& m) {
     m_ = &m;
+    if (!opts_.emit_function.empty()) return;
     A64Asm& a = s_->entry.a;
     s_->tcb = add_tcb_global(m);
     if (Ftl::freestanding) return;
     Function* exit_fn = find_function(m, "__ftl_exit");
     if constexpr (target_os_macos) {
+        if (native_libc) {
+            a.ins(ldstp(false, false, 3, 29, 30, SP, -48));
+            a.ins(ldstp(false, false, 2, 19, 20, SP, 16));
+            a.ins(ldst_uimm(3, 0, false, 21, SP, 32));
+        }
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));
     } else {
         mov_addr(a, s_->entry.data, T0, s_->tcb, false, false);
@@ -2552,6 +2482,14 @@ void Executable::begin(IR::Module& m) {
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, k, 19 + k));
     }
     emit_call(s_->entry, m.main);
+    if constexpr (target_os_macos) {
+        if (native_libc) {
+            a.ins(ldst_uimm(3, 1, false, 21, SP, 32));
+            a.ins(ldstp(true, false, 2, 19, 20, SP, 16));
+            a.ins(ldstp(true, false, 1, 29, 30, SP, 48));
+            a.ins(ret());
+        }
+    }
     if (exit_fn) emit_call(s_->entry, exit_fn);
     a.ins(brk0());
 }
@@ -2566,12 +2504,112 @@ void Executable::take(IR::Function& f) {
     generate(&f, *m_, *code, opts_.optimize);
 }
 
+bool Executable::take_copy(IR::Function& dup, const IR::Function& rep) {
+    const auto* r = static_cast<const FuncCode*>(rep.code);
+    if (!r) return false;
+    auto* c = new FuncCode;
+    c->a = r->a, c->data = r->data, c->calls = r->calls;
+    dup.code = c;
+    return true;
+}
+
+bool Executable::same_code(const IR::Function& a, const IR::Function& b) {
+    const FuncCode &x = *static_cast<const FuncCode*>(a.code), &y = *static_cast<const FuncCode*>(b.code);
+    auto df = [](const DataFix& r) { return std::tuple(r.at, r.kind, r.is_string, r.index, r.addend, r.func); };
+    auto cf = [](const CallFix& c) { return std::tuple(c.at, c.target); };
+    return x.a.code == y.a.code && std::ranges::equal(x.data, y.data, {}, df, df)
+        && std::ranges::equal(x.calls, y.calls, {}, cf, cf);
+}
+
 Executable::CodeFacts Executable::code_facts(const IR::Function& f) {
     return {u32(static_cast<const FuncCode*>(f.code)->a.code.size()), 0, 0};
 }
 
+// Link ordinary C helpers within one cell. The host resolves the remaining
+// calls and data addresses against the running session before publication.
+static void write_c_cell(const char* path, IR::Module& m, StringView name) {
+    Vec<Unique<FuncCode>> owned;
+    Vec<IR::Function*> pending;
+    for (auto* f : m.funcs) {
+        auto* code = static_cast<FuncCode*>(f->code);
+        owned.emplace_back(code);
+        if (!f->is_runtime && f->name == name && code && !code->a.code.empty()) pending.push_back(f);
+    }
+    if (pending.size() != 1) fatal("expected one definition of '{}'", name);
+    pending[0]->text_pos = 0;
+    A64Asm text;
+    for (usize i = 0; i < pending.size(); ++i) {
+        auto* f = pending[i];
+        const auto& code = *static_cast<FuncCode*>(f->code);
+        u32 base = u32(text.pos());
+        text.code.insert(text.code.end(), code.a.code.begin(), code.a.code.end());
+        for (const auto& c : code.calls) {
+            if (c.target->is_runtime || c.target->undefined || !c.target->code) continue;
+            if (c.target->text_pos == -1) {
+                c.target->text_pos = -2;
+                pending.push_back(c.target);
+            }
+        }
+        for (const auto& d : code.data) {
+            // The host loads the full address at ADRP, leaving the low offset zero.
+            if (d.kind == RelocKind::A64Lo12) continue;
+            if (d.kind != RelocKind::A64AdrPage21) fatal("unsupported live data reference");
+            if (d.is_string) {
+                std::printf("literal %u %lld ", base + d.at, (long long)d.addend);
+                for (unsigned char ch : m.strings[d.index]) std::printf("%02x", unsigned(ch));
+                std::puts("00");
+                continue;
+            }
+            i32 index = d.index < 0 ? f->local_const_globals[-1 - d.index] : d.index;
+            const auto& g = m.globals[index];
+            if (g.name == ".LCV") {
+                std::printf("literal %u %lld ", base + d.at, (long long)d.addend);
+                for (u8 ch : g.data) std::printf("%02x", unsigned(ch));
+                std::puts("");
+            } else {
+                std::printf("data %u %lld %s\n", base + d.at, (long long)d.addend, g.name.c_str());
+            }
+        }
+        f->text_pos = base;
+    }
+    for (auto* f : pending) {
+        for (const auto& c : static_cast<FuncCode*>(f->code)->calls) {
+            u32 at = u32(f->text_pos) + c.at;
+            if (c.target->text_pos < 0) {
+                // Include the caller's range so a host callback can verify its return address.
+                const auto& body = static_cast<FuncCode*>(f->code)->a.code;
+                std::printf("call %u %s %u %u %s\n", at, c.target->name.c_str(), u32(f->text_pos),
+                            u32(body.size()), f->name.c_str());
+                continue;
+            }
+            i64 off = c.target->text_pos - at;
+            // Preserve BL versus a tail branch (B).
+            text.set(at, text.code[at + 3] & 0x80 ? bl(off) : b(off));
+        }
+    }
+    for (auto* f : m.funcs) f->code = nullptr;
+    write_output_file(path, {StringView(reinterpret_cast<const char*>(text.code.data()), text.pos())}, false);
+}
+
 void Executable::write(const char* path) {
     IR::Module& m = *m_;
+    if (c_cell) return write_c_cell(path, m, opts_.emit_function);
+    if (!opts_.emit_function.empty()) {
+        Unique<FuncCode> selected;
+        for (auto* f : m.funcs) {
+            Unique<FuncCode> code(static_cast<FuncCode*>(f->code));
+            f->code = nullptr;
+            if (f->is_runtime || f->name != opts_.emit_function || !code || code->a.code.empty()) continue;
+            if (selected) fatal("ambiguous function '{}'", opts_.emit_function);
+            selected = std::move(code);
+        }
+        if (!selected) fatal("no emitted function '{}'", opts_.emit_function);
+        if (!selected->calls.empty()) fatal("'{}' requires a call relocation", opts_.emit_function);
+        if (!selected->data.empty()) fatal("'{}' requires a data relocation", opts_.emit_function);
+        const auto& bytes = selected->a.code;
+        write_output_file(path, {StringView(reinterpret_cast<const char*>(bytes.data()), bytes.size())}, false);
+        return;
+    }
     LinkImage link;
     link.tcb = s_->tcb;
     link.debug = opts_.debug, link.input = opts_.input, link.cxx = opts_.cxx;
@@ -2579,9 +2617,9 @@ void Executable::write(const char* path) {
     Vec<u8> text = std::move(s_->entry.a.code);
     auto add = [&](usize base, const Vec<DataFix>& data, const Vec<CallFix>& calls, const IR::Function* f) {
         for (const DataFix& d : data) {
-            i32 index = d.index < 0 && !d.is_string ? f->local_const_globals[-1 - d.index] : d.index;
+            i32 index = d.func ? -1 : d.index < 0 && !d.is_string ? f->local_const_globals[-1 - d.index] : d.index;
             link.relocs.push_back({u32(base + d.at), d.kind,
-                                   d.is_string, index, d.addend});
+                                   d.is_string, index, d.addend, d.func});
         }
         for (const CallFix& c : calls)
             link.relocs.push_back({u32(base + c.at), RelocKind::A64Call26, false, -1, 0, c.target});

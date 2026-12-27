@@ -591,6 +591,7 @@ struct Stmt {
     bool is_default = false;
     i8 likely = 0;
     u8 unroll = 0;
+    bool in_library = false;   // (loc is then a line of the library, not of the program)
     SrcLoc loc;
     Expr* expr = nullptr;
     Stmt* init = nullptr;
@@ -690,6 +691,7 @@ struct Func {
     u32 nx_defer = 0;
     bool queued = false;
     bool body_use = false;
+    bool addr_evaluated = false;
     bool declared_inline = false;
     u32 inline_unit = 0;
     u32 c_ext_unit = 0;
@@ -715,6 +717,9 @@ struct Func {
     Func* sole_user = nullptr;
     Type* first_class = nullptr;
     Func* link = nullptr;
+    Func* asm_alias = nullptr;
+    u32 asm_alias_off = 0;
+    u32 asm_section = 0;
     Func* next_overload = nullptr;
     TemplateDef* inst_of = nullptr;
     Type* cls = nullptr;
@@ -756,6 +761,9 @@ struct Program {
     Vec<Pair<Func*, Var*>> weak_addrs;
     Vec<Pair<Var*, u32>> section_vars;
     i64 fn_ids = 0;
+    // Per dispatcher, the targets of another function type that had no definition yet: calling one is undefined, so a
+    // program that never defines it is valid.
+    UnorderedMap<const Func*, UnorderedSet<const Func*>> other_type_arms;
     struct WeakInit {
         Var* obj;
         u32 off;
@@ -785,6 +793,11 @@ struct Program {
     Func* main = nullptr;
     Vec<Func*> roots;
     UnorderedMap<const Func*, Array<u32, 3>> host_names;
+    Vec<u32> asm_defs;                       // the symbols that assembly defines
+    Vec<Func*> fn_by_id;                     // of a program whose function pointers other code calls
+    UnorderedSet<const Func*> by_address;    // Parser::call_by_address
+    Func *native_enter = nullptr, *native_leave = nullptr, *native_no_fn = nullptr;
+    UnorderedMap<const Func*, u32> asm_names;
 
     Var* exc_active = nullptr;
     Var* exc_parked = nullptr;

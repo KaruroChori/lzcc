@@ -23,8 +23,15 @@ struct __ftl_quoted {
 struct __ftl_quoted_in : __ftl_quoted {
   string* target;
 };
-inline __ftl_quoted quoted(const string& s, char delim = '"', char esc = '\\') { return __ftl_quoted{s, delim, esc}; }
-inline __ftl_quoted_in quoted(string& s, char delim = '"', char esc = '\\') { return __ftl_quoted_in{{s, delim, esc}, &s}; }
+// (Templates, as in the standard: a program's own quoted(const string&) is the better match.)
+template <class S> requires is_base_of_v<string, S> __ftl_quoted quoted(const S& s, char delim = '"', char esc = '\\') {
+  return __ftl_quoted{s, delim, esc};
+}
+template <class S> requires(is_base_of_v<string, S> && !is_const_v<S>)
+__ftl_quoted_in quoted(S& s, char delim = '"', char esc = '\\') { return __ftl_quoted_in{{s, delim, esc}, &s}; }
+template <class C> requires(is_same_v<C, char>) __ftl_quoted quoted(const C* s, char delim = '"', char esc = '\\') {
+  return __ftl_quoted{s, delim, esc};
+}
 template <class SV> requires(is_same_v<SV, string_view>) __ftl_quoted quoted(SV s, char delim = '"', char esc = '\\') {
   return __ftl_quoted{string(s.data(), s.size()), delim, esc};
 }
@@ -1062,6 +1069,32 @@ template <class A, class B, class O, class R = less<>, class P1 = identity, clas
 template <class It, class C = typename iterator_traits<It>::iterator_category> struct __ftl_rev_cat {
   using type = conditional_t<is_base_of_v<random_access_iterator_tag, C>, random_access_iterator_tag, C>;
 };
+template <class I> decltype(auto) __ftl_deref_move(const I& i) {
+  if constexpr (__builtin_ftl_lvalue(*i)) return static_cast<remove_reference_t<decltype(*i)>&&>(*i);
+  else return *i;
+}
+template <class I> concept __ftl_adl_imove = (is_class_v<I> || is_enum_v<I>) && requires(const I& i) { iter_move(i); };
+template <class I> constexpr bool __ftl_imove_nx() {
+  if constexpr (__ftl_adl_imove<I>) return noexcept(iter_move(declval<const I&>()));
+  else return noexcept(*declval<const I&>());
+}
+template <class I> decltype(auto) __ftl_imove(const I& i) noexcept(__ftl_imove_nx<I>()) {
+  if constexpr (__ftl_adl_imove<I>) return iter_move(i);
+  else return __ftl_deref_move(i);
+}
+template <class T, unsigned long N> T&& __ftl_imove(T (&a)[N]) noexcept { return static_cast<T&&>(*a); }
+template <class I> using iter_rvalue_reference_t =
+    conditional_t<__builtin_ftl_xvalue(__ftl_imove(declval<I&>())),
+                  conditional_t<__builtin_ftl_const_obj(__ftl_imove(declval<I&>())),
+                                conditional_t<__builtin_ftl_vol_obj(__ftl_imove(declval<I&>())),
+                                              const volatile remove_cvref_t<decltype(__ftl_imove(declval<I&>()))>&&,
+                                              const remove_cvref_t<decltype(__ftl_imove(declval<I&>()))>&&>,
+                                conditional_t<__builtin_ftl_vol_obj(__ftl_imove(declval<I&>())),
+                                              volatile remove_cvref_t<decltype(__ftl_imove(declval<I&>()))>&&,
+                                              remove_reference_t<decltype(__ftl_imove(declval<I&>()))>&&>>,
+                  conditional_t<__builtin_ftl_lvalue(__ftl_imove(declval<I&>())),
+                                remove_reference_t<decltype(__ftl_imove(declval<I&>()))>&,
+                                decltype(__ftl_imove(declval<I&>()))>>;
 template <class It> struct __ftl_rit_ref { using type = void; using rv = void; };
 template <class It> requires requires(It& i) { *i; } struct __ftl_rit_ref<It> {
   using type = iter_reference_t<It>;
@@ -1605,6 +1638,16 @@ template <class T> struct __ftl_vec_members {
       __p = __realloc(__p, __n, __block((long)n));
       __cap = (long)n;
     }
+  }
+  // reserve() for an empty vector: no element to move, so T need not be movable.
+  void __reserve_empty(unsigned long n) {
+    if (n > max_size()) throw length_error("cannot create std::vector larger than max_size()");
+    if ((long)n <= __cap) return;
+    if (n > (1UL << 30) / sizeof(T)) __ftl_alloc_guard((long)n, (long)sizeof(T));
+    T* d = __block((long)n);
+    free(__p);
+    __p = d;
+    __cap = (long)n;
   }
   T* erase(const T* f, const T* l) {
     long at = f - __p, n = l - f;

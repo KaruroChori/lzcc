@@ -122,7 +122,7 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     for (usize i = 0; i < live.size(); ++i) {
         if (!live[i]) continue;
         const auto& g = m.globals[i];
-        if ((!g.exported && !(g.runtime && g.weak && !g.external)) || g.common || g.name.empty()) continue;
+        if ((!g.exported && !(g.runtime && g.weak && !g.external)) || g.common || g.imported || g.name.empty()) continue;
         const String& sym = g.link_name.empty() ? g.name : g.link_name;
         if (!symbol_names.insert(sym).second) continue;
         global_symbols[i] = u32(symbols.size());
@@ -143,6 +143,15 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
         rel[k].push_back({at, (u64(a.symbol) << 32) | type, a.offset + addend});
     };
     constexpr u32 abs64 = 1, pc32 = 2, plt32 = 4, gotpc = 9, abs32 = 11, tlsgd = 19, gottpoff = 22, tpoff32 = 23;
+    // An imported object's own global holds its address, for the code. Another global's initializer names the object.
+    Vec<Address> named = globals;
+    for (usize i = 0; i < live.size(); ++i) {
+        if (!live[i] || !m.globals[i].imported) continue;
+        const String& sym = m.globals[i].link_name.empty() ? m.globals[i].name : m.globals[i].link_name;
+        named[i] = {u32(symbols.size()), 0};
+        symbols.push_back({name(sym), ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE), 0, SHN_UNDEF, 0, 0});
+        fix(globals[i].symbol, u64(globals[i].offset), abs64, named[i], 0);
+    }
     bool module_init = false, module_fini = false;
     Vec<u8> init_bytes, fini_bytes;
     if (Ftl::module_object) {
@@ -171,14 +180,39 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     };
     for (usize i = 0; i < live.size(); ++i) {
         if (!live[i]) continue;
-        for (const auto& r : m.globals[i].relocs)
+        for (const auto& r : m.globals[i].relocs) {
             if (!r.func_name.empty()) {
                 const Function* fn = find_fn(r.func_name);
                 if (!fn || fn->text_pos < 0) fatal("native object: missing function address target '{}'", r.func_name);
                 fix(globals[i].symbol, globals[i].offset + r.offset, abs64, {Text, fn->text_pos}, r.addend);
-            } else
-                fix(globals[i].symbol, globals[i].offset + r.offset, abs64,
-                    r.global_index >= 0 ? gaddr(usize(r.global_index)) : literals[r.string_index], r.addend);
+            } else if (r.global_index >= 0) {
+                usize gi = usize(r.global_index);
+                Address a = m.globals[gi].imported ? named[gi] : gaddr(gi);
+                fix(globals[i].symbol, globals[i].offset + r.offset, abs64, a, r.addend);
+            } else {
+                fix(globals[i].symbol, globals[i].offset + r.offset, abs64, literals[r.string_index], r.addend);
+            }
+        }
+    }
+    if (native_fn_slots()) {
+        const u64 slots = bytes[Rodata].size(),
+                  slots_size = u64(fn_pointer(first_fn + i64(m.fn_entries.size())) - native_fns);
+        bytes[Rodata].resize(slots + slots_size, 0xCC);
+        // jmp rel32 in each slot; its address is known here, and so the linker sees a 32-bit absolute one.
+        for (usize k = 0; k < m.fn_entries.size(); ++k) {
+            const IR::Function* f = m.fn_entries[k];
+            if (!f || f->text_pos < 0) fatal("internal: no entry for a function pointer in a native object");
+            const i64 slot = fn_pointer(first_fn + i64(k));
+            const u64 at = slots + u64(slot - native_fns);
+            bytes[Rodata][at] = 0xE9;
+            fix(Rodata, at + 1, abs32, {Text, f->text_pos}, -(slot + 5));
+        }
+        for (usize i = 0; i < live.size(); ++i)
+            if (live[i] && m.globals[i].name == "__ftl_native_fns") {
+                fix(Data, u64(globals[i].offset), abs64, {Rodata, i64(slots)}, 0);
+                if (bytes[Data].size() < usize(globals[i].offset) + 16) bytes[Data].resize(usize(globals[i].offset) + 16);
+                std::memcpy(bytes[Data].data() + globals[i].offset + 8, &slots_size, 8);
+            }
     }
     UnorderedMap<String, u32> imports;
     for (const Reloc& r : img.relocs) {

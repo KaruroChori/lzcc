@@ -73,6 +73,32 @@ for (re::Found f : re`[a-z]+`.find_all(text)) n += f.text.size();  // also searc
 
 Run the example: `./ftlc-plugins plugins/regex/example.cpp -o example && ./example`
 
+## Pragmas: `#pragma` and `_Pragma` hooks
+
+A plugin can claim pragma names with `.pragmas` and handle them with `.pragma`. The compiler calls the hook
+for both `#pragma name ...` and `_Pragma("name ...")`, including `_Pragma` produced by a macro. The pragma text
+is the logical line after line splicing and comment removal, so a pragma continued with `\` arrives as one
+piece; `pos` points at the pragma name.
+
+```cpp
+#include "plugin/plugin.h"
+void my_pragma(const Ftl::Plugin::PragmaIn& in, Ftl::Plugin::Out& out) {
+    if (in.text == "answer") out.code("inline constexpr int my_answer = 42;", 0);
+}
+FTLC_PLUGIN({.name = "my", .pragmas = {"my"}, .pragma = my_pragma});
+```
+
+Use it as `#pragma my answer` or `_Pragma("my answer")`. `PragmaIn` has:
+- `name`: the matched pragma name (for example `"my"`);
+- `full`: the whole logical pragma text after `#pragma` (for example `"my answer"`);
+- `text`: the rest after `name` with surrounding whitespace trimmed;
+- `pos`: the location of the pragma name.
+
+`Out::code` and `Out::string` emit C++ at the pragma's place; `Out::source(at, end)` slices `in.full` back into
+code. Diagnostics are reported at the pragma (`out.error(0, "...")`), plugin support code and
+`support_headers` work as for other hooks, and `--plugin-trace` prints what each pragma produced. The emitted
+code is not preprocessed again; emit declarations or statements, not preprocessor directives.
+
 ## Write a plugin
 
 A plugin is one C++ file that includes `plugin/plugin.h` and registers with `FTLC_PLUGIN`. This one turns

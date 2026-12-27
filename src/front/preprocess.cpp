@@ -1057,6 +1057,54 @@ String spell_text(const LexResult& lx, const Token& t) {
     }
 }
 
+static bool expand_plugin_pragma(StringView text, SrcLoc at, LexResult& lx, Vec<Token>& dst) {
+    StringView name, rest;
+    if (!Plugin::pragma_name(text, name, rest)) return false;
+    const Plugin::Plugin* pl = Plugin::find_pragma(name);
+    if (!pl) return false;
+    Plugin::Pos pos;
+    pos.loc_line = at.line, pos.col = at.col;
+    const char* file = nullptr;
+    u32 line = 0;
+    if (diag_line_file(at.line, &file, &line)) {
+        pos.file = file ? StringView(file) : StringView();
+        pos.line = line;
+    } else {
+        pos.line = at.line;
+    }
+    Plugin::PragmaIn in{name, rest, text, pos};
+    Plugin::Out out;
+    pl->pragma(in, out);
+    if (lex_options.plugin_trace) {
+        String x;
+        for (const Plugin::Out::Piece& pc : out.pieces)
+            x += pc.kind == Plugin::Out::Kind::String ? " \"" + pc.text + "\" " : pc.text + " ";
+        std::fprintf(stderr, "%s:%u: plugin %s: pragma %.*s -> %s\n", diag_where(at).c_str(), at.col,
+                     pl->name, int(name.size()), name.data(), x.c_str());
+    }
+    if (Plugin::report(pl, out.messages, at, "pragma")) return true;
+    for (const Plugin::Out::Piece& pc : out.pieces) {
+        SrcLoc pat = pc.pos ? SrcLoc{pc.pos.loc_line, pc.pos.col} : at;
+        if (pc.kind == Plugin::Out::Kind::Code) {
+            lex_code(pc.text, pat, lx, dst);
+        } else if (pc.kind == Plugin::Out::Kind::String) {
+            Token s{};
+            s.kind = Tok::StrLit;
+            s.line = pat.line, s.col = pat.col;
+            s.str = u32(lx.strings.size());
+            lx.strings.push_back(pc.text);
+            dst.push_back(s);
+        } else if (pc.at <= pc.end && pc.end <= text.size()) {
+            lex_code(text.substr(pc.at, pc.end - pc.at), pat, lx, dst);
+        }
+    }
+    Vec<const Plugin::Plugin*> used{pl};
+    Plugin::add_uses(used);
+    for (const Plugin::Plugin* p : used)
+        if (!contains(lx.plugins_used, p)) lx.plugins_used.push_back(p);
+    return true;
+}
+
 struct Preprocessor {
     TokenSpan in;
     UnorderedMap<u32, u32> alt_spellings;
@@ -2736,6 +2784,11 @@ struct Preprocessor {
             } else if (lx.preprocessed && !at_line_end() && !(in[i].kind == Tok::Ident && in[i].sym == sym_once)) {
                 Token at = in[i];
                 pragma_operator(at, directive_text());
+            } else if (!at_line_end() && in[i].kind == Tok::Ident
+                       && Plugin::find_pragma(interner().name(in[i].sym))) {
+                SrcLoc at = in[i].loc();
+                String text = directive_text();
+                expand_plugin_pragma(text, at, lx, *dst);
             } else if (!at_line_end() && in[i].kind == Tok::Ident && interner().name(in[i].sym) == "weak"
                        && in[i + 1].kind == Tok::Ident && !in[i + 1].line_start) {
                 if (in[i + 2].kind == Tok::Assign && !in[i + 2].line_start)
@@ -3227,7 +3280,8 @@ struct Preprocessor {
         if (k + 3 >= seq.size() || seq[k + 1].kind != Tok::LParen || seq[k + 2].kind != Tok::StrLit
             || seq[k + 3].kind != Tok::RParen)
             return false;
-        StringView s = lx.strings[seq[k + 2].str];
+        StringView full = lx.strings[seq[k + 2].str];
+        StringView s = full;
         auto skip_space = [&] {
             while (!s.empty() && (s[0] == ' ' || s[0] == '\t')) s.remove_prefix(1);
         };
@@ -3243,7 +3297,13 @@ struct Preprocessor {
             return true;
         }
         bool push = s.starts_with("push_macro");
-        if (!push && !s.starts_with("pop_macro")) return false;
+        if (!push && !s.starts_with("pop_macro")) {
+            if (expand_plugin_pragma(full, seq[k].loc(), lx, *dst)) {
+                k += 3;
+                return true;
+            }
+            return false;
+        }
         s.remove_prefix(push ? 10 : 9);
         skip_space();
         if (!s.starts_with("(")) return false;

@@ -1,5 +1,17 @@
 # FTLC
 
+## Changes over mainline
+
+lzcc is a fork of upstream FTLC. Keep this section up to date: every change made here relative to
+mainline gets an entry, newest first, saying what changed, why, and where (branch/date/doc).
+
+- **2026-12-27 — plugin pragma hooks (`feature/pragma-hooks`)**: plugins can claim `#pragma` /
+  `_Pragma` names with `.pragmas` and handle them with `.pragma` (`PragmaIn { name, text, full, pos }`).
+  Both `#pragma` and `_Pragma` (including macro-generated `_Pragma`) are dispatched during
+  preprocessing; line splicing and comment removal happen before the hook, plugin support
+  code/headers and `--plugin-trace` apply, and `Out::code` / `Out::string` emit code at the pragma.
+  See [docs/plugins.md](docs/plugins.md#pragmas-pragma-and-_pragma-hooks).
+
 FTLC is a fast C23 and C++23 compiler with its own runtime and library.
 
 - Tested against GCC and Clang on tens of millions of programs and real-world projects.

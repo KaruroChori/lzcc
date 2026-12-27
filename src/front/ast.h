@@ -718,6 +718,7 @@ struct Func {
     Type* hidden_in = nullptr;
     Func* dispatch_of = nullptr;
     Var* va = nullptr;
+    Var* raw_jump_slot = nullptr;
     Vec<Var*> params;
     Vec<Var*> locals;
     Vec<u32> pack_syms;

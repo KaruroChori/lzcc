@@ -1748,11 +1748,24 @@ class Parser {
     Func* raw_callback_thunk(Func* target, Type* fty, SrcLoc loc);
     Var* raw_fn_slot(Func* target, SrcLoc loc);
     Func* fp_to_raw_helper(Type* fty, SrcLoc loc);
+    Func* raw_jump_trampoline(Type* fty, SrcLoc loc);
     Expr* fp_to_raw_arg(Expr* e, Type* param_ty, SrcLoc loc);
+    Expr* fp_convert_value(Expr* e, Type* ty, SrcLoc loc);
+    void fp_collect_rewrites(Vec<Expr*>& seq, Expr* base, const Type* ty, SrcLoc loc, int depth = 0);
+    void note_host_fp_call(Expr* e);
     void finish_host_fp_calls();
     void finish_host_fp_exports();
-    Vec<Expr*> fp_host_calls_;
+    Vec<Pair<Expr*, Func*>> fp_host_calls_;
+    struct FpCmpSite {
+        Expr* cmp;
+        Expr* lhs;
+        Expr* rhs;
+        Type* lty;
+        Type* rty;
+    };
+    Vec<FpCmpSite> fp_cmp_sites_;
     UnorderedMap<String, Func*> fp_to_raw_;
+    UnorderedMap<String, Func*> raw_jump_trampolines_;
     u32 fp_raw_serial_ = 0;
     bool build_fp_wide();
     Func* fp_wide_[2] = {nullptr, nullptr};

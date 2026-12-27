@@ -1881,6 +1881,7 @@ bool Parser::build_fn_dispatchers() {
                         for (Type* b : vb->second) v = this_to(v, b);
                 c->args().push_back(v);
             }
+            note_host_fp_call(c);
             return c;
         };
         auto returned = [&](Stmt* to, Expr* c) {
@@ -1891,7 +1892,27 @@ bool Parser::build_fn_dispatchers() {
         };
         bool wide = (open || (data_other && info.fty->variadic)) && !info.noproto && !info.wrapper && !(open ? fp_wide_fns_ : fp_data_fns_).empty()
             && fp_words(info.fty);
+        Func* raw_jump = !info.wrapper && Ftl::c_abi && native_object && !info.fty->variadic && !raw_fn
+            ? raw_jump_trampoline(info.fty, loc) : nullptr;
         auto no_function = [&](Stmt* to) {
+            if (raw_jump) {
+                Expr* idv_expr = cast(var_node(fn_->params[d->fp_id], fn_->params[d->fp_id]->ty, loc), long_type);
+                to->list().push_back(expr_stmt(assign(var_ref(raw_jump->raw_jump_slot, loc), idv_expr), loc));
+                Vec<Expr*> a;
+                for (usize i = first; i < args_end; ++i) a.push_back(var_ref(fn_->params[i], loc));
+                Expr* c = call_func(raw_jump, std::move(a), loc);
+                if (sret) {
+                    Expr* slot = un(ExprKind::Deref, info.fty->base, var_ref(fn_->params[0], loc));
+                    to->list().push_back(expr_stmt(copy_into(slot, c, loc, true, InitKind::Copy), loc));
+                    to->list().push_back(return_of(nullptr, loc));
+                } else if (info.fty->base->kind == TypeKind::Void) {
+                    to->list().push_back(expr_stmt(c, loc));
+                    to->list().push_back(return_of(nullptr, loc));
+                } else {
+                    to->list().push_back(return_of(c, loc));
+                }
+                return;
+            }
             if (raw_fn && !wide) return returned(to, fp_raw_call(raw_fn, fn_, info.fty->base, loc));
             if (wide) {
                 if (raw_fn) to->list().push_back(fp_raw_test(raw_fn, fn_, info.fty->base, loc));
@@ -1984,6 +2005,7 @@ bool Parser::build_fn_dispatchers() {
                             for (Type* b : vb->second) v = this_to(v, b);
                     c->args().push_back(v);
                 }
+                note_host_fp_call(c);
                 add_case(func_ids_[f]);
                 Stmt* r = mk_stmt(StmtKind::Return, loc);
                 if (sret || f->ty->base->kind == TypeKind::Void) body->list().push_back(expr_stmt(c, loc));
@@ -2050,11 +2072,16 @@ Func* Parser::raw_callback_thunk(Func* target, Type* fty, SrcLoc loc) {
     }
     Func* t = arena().make<Func>();
     t->name = interner().intern("__ftl_cb_thunk." + std::to_string(fp_raw_serial_++));
-    t->ty = fty;
     t->loc = loc;
     t->extern_c = true;
     t->c_linkage = 1;
-    for (Type* pt : fty->params) {
+    t->hidden = fty->base->is_aggregate() ? 1 : 0;
+    Vec<Type*> tps;
+    if (t->hidden) tps.push_back(ptr(fty->base));
+    tps.insert(tps.end(), fty->params.begin(), fty->params.end());
+    t->ty = func(fty->base, std::move(tps), fty->variadic);
+    t->ty->nx = fty->nx;
+    for (Type* pt : t->ty->params) {
         Var* v = new_var(0, pt);
         v->loc = loc;
         t->params.push_back(v);
@@ -2065,10 +2092,15 @@ Func* Parser::raw_callback_thunk(Func* target, Type* fty, SrcLoc loc) {
     use(t);
     Override in_t(fn_, t);
     Vec<Expr*> args;
-    for (Var* p : t->params) args.push_back(var_ref(p, loc));
-    Expr* c = call(target, std::move(args), loc);
+    for (usize i = t->hidden; i < t->params.size(); ++i) args.push_back(var_ref(t->params[i], loc));
+    Expr* c = call_func(target, std::move(args), loc);
     Stmt* body = mk_stmt(StmtKind::Block, loc);
-    if (fty->base->kind == TypeKind::Void) {
+    if (fty->base->is_aggregate() && t->hidden) {
+        if (!same_type(c->ty, fty->base)) c = cast(c, fty->base);
+        Expr* slot = un(ExprKind::Deref, fty->base, var_ref(t->params[0], loc));
+        body->list().push_back(expr_stmt(copy_into(slot, c, loc, true, InitKind::Copy), loc));
+        body->list().push_back(return_of(nullptr, loc));
+    } else if (fty->base->kind == TypeKind::Void) {
         body->list().push_back(expr_stmt(c, loc));
     } else {
         Stmt* r = mk_stmt(StmtKind::Return, loc);
@@ -2131,6 +2163,44 @@ Func* Parser::fp_to_raw_helper(Type* fty, SrcLoc loc) {
     return h;
 }
 
+Func* Parser::raw_jump_trampoline(Type* fty, SrcLoc loc) {
+    String key = sig_key(fty);
+    if (auto it = raw_jump_trampolines_.find(key); it != raw_jump_trampolines_.end()) return it->second;
+    Var* slot = new_global("__ftl_rawslot." + std::to_string(fp_raw_serial_++), long_type);
+    slot->loc = loc;
+    slot->internal = true;
+    slot->referenced = true;
+    slot->has_init = true;
+    slot->data.assign(target_ptr_size, 0);
+    Func* t = arena().make<Func>();
+    t->name = interner().intern("__ftl_cb_tramp." + std::to_string(fp_raw_serial_++));
+    t->loc = loc;
+    t->extern_c = true;
+    t->c_linkage = 1;
+    t->attrs |= FnAttr::NoInline;
+    t->hidden = fty->base->is_aggregate() ? 1 : 0;
+    Vec<Type*> ps;
+    if (t->hidden) ps.push_back(ptr(fty->base));
+    ps.insert(ps.end(), fty->params.begin(), fty->params.end());
+    t->ty = func(fty->base, std::move(ps), fty->variadic);
+    t->ty->nx = fty->nx;
+    for (Type* pt : t->ty->params) {
+        Var* v = new_var(0, pt);
+        v->loc = loc;
+        t->params.push_back(v);
+        t->locals.push_back(v);
+    }
+    t->raw_jump_slot = slot;
+    Stmt* b = mk_stmt(StmtKind::Block, loc);
+    b->list().push_back(return_of(nullptr, loc));
+    t->body = b;
+    prog_.funcs.push_back(t);
+    if (!contains(prog_.roots, t)) prog_.roots.push_back(t);
+    use(t);
+    raw_jump_trampolines_[std::move(key)] = t;
+    return t;
+}
+
 Expr* Parser::fp_to_raw_arg(Expr* e, Type* param_ty, SrcLoc loc) {
     Type* fty = param_ty->base;
     Func* h = fp_to_raw_helper(fty, loc);
@@ -2142,15 +2212,110 @@ Expr* Parser::fp_to_raw_arg(Expr* e, Type* param_ty, SrcLoc loc) {
     return cast(c, param_ty, true);
 }
 
+static const Type* fp_by_value(const Type* t) {
+    while (t && t->kind == TypeKind::Ref && t->copy_in) t = t->base;
+    return t;
+}
+static bool fp_type_contains(const Type* t, int depth = 0) {
+    t = fp_by_value(t);
+    if (!t || depth > 32) return false;
+    if (t->kind == TypeKind::Ptr && t->base && t->base->kind == TypeKind::Func) return true;
+    if (t->kind == TypeKind::Array) return fp_type_contains(t->base, depth + 1);
+    if (t->kind == TypeKind::Struct && t->sd)
+        for (const Field& f : t->sd->fields)
+            if (!f.bit_width && fp_type_contains(f.ty, depth + 1)) return true;
+    return false;
+}
+static bool fp_type_convertible(const Type* t, int depth = 0) {
+    t = fp_by_value(t);
+    if (!t || depth > 32) return false;
+    if (t->kind == TypeKind::Ptr && t->base && t->base->kind == TypeKind::Func) return true;
+    if (t->kind == TypeKind::Array)
+        return t->count > 0 && t->count <= 256 && fp_type_convertible(t->base, depth + 1);
+    if (t->kind == TypeKind::Struct && t->sd) {
+        if (t->sd->is_union) return !fp_type_contains(t);
+        if (t->is_class() && (t->sd->dtor || t->sd->full_dtor)) return false;
+        for (const Field& f : t->sd->fields)
+            if (!f.bit_width && fp_type_contains(f.ty) && !fp_type_convertible(f.ty, depth + 1)) return false;
+        return true;
+    }
+    return !fp_type_contains(t);
+}
+
+void Parser::fp_collect_rewrites(Vec<Expr*>& seq, Expr* base, const Type* ty, SrcLoc loc, int depth) {
+    if (depth > 32) fatal(loc, "function-pointer aggregate conversion is nested too deeply");
+    if (ty->kind == TypeKind::Ptr && ty->base && ty->base->kind == TypeKind::Func) {
+        seq.push_back(assign(base, fp_to_raw_arg(base, const_cast<Type*>(ty), loc)));
+        return;
+    }
+    if (ty->kind == TypeKind::Array) {
+        for (i64 i = 0; i < ty->count; ++i) {
+            Expr* elem = index(base, int_lit(i, long_type, loc), loc);
+            fp_collect_rewrites(seq, elem, ty->base, loc, depth + 1);
+        }
+        return;
+    }
+    if (ty->kind == TypeKind::Struct && ty->sd) {
+        for (const Field& f : ty->sd->fields) {
+            if (f.bit_width || !fp_type_contains(f.ty)) continue;
+            Expr* fld = member(base, f);
+            fp_collect_rewrites(seq, fld, f.ty, loc, depth + 1);
+        }
+    }
+}
+
+Expr* Parser::fp_convert_value(Expr* e, Type* ty, SrcLoc loc) {
+    Type* orig = ty;
+    Type* vt = const_cast<Type*>(fp_by_value(ty));
+    if (!vt) return e;
+    if (fp_type(vt)) return fp_to_raw_arg(e, vt, loc);
+    if (!fp_type_contains(vt)) return e;
+    if (!fp_type_convertible(vt))
+        fatal(loc, "a by-value '{}' containing a function pointer cannot cross the C ABI (use a plain POD struct with fixed arrays only)",
+              Types::display(vt));
+    if (!fn_) fatal(loc, "aggregate callback conversion outside a function is not supported");
+    Var* tmp = new_temp(vt, loc);
+    Expr* src = e;
+    if (src->ty && src->ty->kind == TypeKind::Ptr && src->ty->base
+        && same_type(Types::unqual(src->ty->base), Types::unqual(vt)))
+        src = un(ExprKind::Deref, vt, src);
+    Vec<Expr*> chain;
+    chain.push_back(assign(var_ref(tmp, loc), src));
+    fp_collect_rewrites(chain, var_ref(tmp, loc), vt, loc);
+    Expr* pre = chain[0];
+    for (usize i = 1; i < chain.size(); ++i) pre = comma(pre, chain[i]);
+    if (orig->kind == TypeKind::Ref && orig->copy_in) return comma(pre, addr_of(var_ref(tmp, loc)));
+    return comma(pre, var_ref(tmp, loc));
+}
+
+void Parser::note_host_fp_call(Expr* e) {
+    if (!Ftl::c_abi || !Ftl::native_object || !e || !e->fn || e->fn->ty->params.empty()) return;
+    auto& args = e->args();
+    const auto& ps = e->fn->ty->params;
+    for (usize i = 0; i < args.size() && i < ps.size(); ++i)
+        if (ps[i] && fp_type_contains(ps[i]) && args[i]) {
+            fp_host_calls_.push_back({e, fn_});
+            return;
+        }
+}
+
 void Parser::finish_host_fp_calls() {
+    for (FpCmpSite& site : fp_cmp_sites_) {
+        if (!site.cmp || fp_type(site.lty) == fp_type(site.rty) && !fp_type(site.lty)) continue;
+        Expr* l = fp_type(site.lty) ? fp_convert_value(site.lhs, site.lty, site.cmp->loc) : site.lhs;
+        Expr* r = fp_type(site.rty) ? fp_convert_value(site.rhs, site.rty, site.cmp->loc) : site.rhs;
+        site.cmp->a = cast(l, ulong_type);
+        site.cmp->b = cast(r, ulong_type);
+    }
     usize n = fp_host_calls_.size();
     for (usize k = 0; k < n; ++k) {
-        Expr* e = fp_host_calls_[k];
+        auto [e, owner] = fp_host_calls_[k];
         if (!e || !e->fn || !host_fp_callee(e->fn)) continue;
+        Override in_owner(fn_, owner);
         auto& args = e->args();
         const auto& ps = e->fn->ty->params;
         for (usize i = 0; i < args.size() && i < ps.size(); ++i)
-            if (fp_type(ps[i]) && args[i]) args[i] = fp_to_raw_arg(args[i], ps[i], e->loc);
+            if (ps[i] && fp_type_contains(ps[i]) && args[i]) args[i] = fp_convert_value(args[i], ps[i], e->loc);
     }
 }
 
@@ -2161,7 +2326,7 @@ void Parser::finish_host_fp_exports() {
         if (!f || !f->body || !names[2] || f->runtime) continue;
         Func* fn = const_cast<Func*>(f);
         Type* vt = visible_func_type(fn);
-        if (vt && fp_type(vt->base)) work.push_back({fn, names});
+        if (vt && fp_type_contains(vt->base)) work.push_back({fn, names});
     }
     for (auto [f, names] : work) {
         Type* vt = visible_func_type(f);
@@ -2171,6 +2336,7 @@ void Parser::finish_host_fp_exports() {
         w->loc = f->loc;
         w->extern_c = true;
         w->c_linkage = 1;
+        w->hidden = f->hidden;
         for (Type* pt : f->ty->params) {
             Var* v = new_var(0, pt);
             v->loc = f->loc;
@@ -2179,12 +2345,19 @@ void Parser::finish_host_fp_exports() {
         }
         Override in_w(fn_, w);
         Vec<Expr*> args;
-        for (Var* p : w->params) args.push_back(var_ref(p, f->loc));
-        Expr* c = call(f, std::move(args), f->loc);
-        if (fp_type(vt->base)) c = fp_to_raw_arg(c, vt->base, f->loc);
+        for (usize i = f->hidden; i < w->params.size(); ++i) args.push_back(var_ref(w->params[i], f->loc));
+        Expr* c = call_func(f, std::move(args), f->loc);
         Stmt* body = mk_stmt(StmtKind::Block, f->loc);
-        if (vt->base->kind == TypeKind::Void) body->list().push_back(expr_stmt(c, f->loc));
-        else body->list().push_back(return_of(c, f->loc));
+        if (vt->base->is_aggregate() && w->hidden) {
+            if (fp_type_contains(vt->base)) c = fp_convert_value(c, vt->base, f->loc);
+            Expr* slot = un(ExprKind::Deref, vt->base, var_ref(w->params[0], f->loc));
+            body->list().push_back(expr_stmt(copy_into(slot, c, f->loc, true, InitKind::Copy), f->loc));
+            body->list().push_back(return_of(nullptr, f->loc));
+        } else {
+            if (fp_type_contains(vt->base)) c = fp_convert_value(c, vt->base, f->loc);
+            if (vt->base->kind == TypeKind::Void) body->list().push_back(expr_stmt(c, f->loc));
+            else body->list().push_back(return_of(c, f->loc));
+        }
         w->body = body;
         prog_.funcs.push_back(w);
         if (!contains(prog_.roots, w)) prog_.roots.push_back(w);

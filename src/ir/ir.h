@@ -482,6 +482,7 @@ struct Function {
     bool reg_ret = false;
     bool c_variadic = false;
     bool c_abi = false;
+    i32 raw_jump_slot = -1;
     bool no_popcnt = false;
     Vec<Inst*> cross_users;
     struct RetPiece {

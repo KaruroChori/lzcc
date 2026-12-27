@@ -9,9 +9,13 @@ mainline gets an entry, newest first, saying what changed, why, and where (branc
   now converts FTLC function-pointer IDs to raw SysV callback addresses when passing callbacks to host
   imports, native exports and externalized shared-runtime functions, using generated C ABI thunks and
   function-address data relocations. Raw host callbacks are accepted through scalar dispatch fallback,
-  including C functions returning callbacks, exported functions taking/returning callbacks, shared-runtime
-  `atexit`/static destructors and `pthread_create`. Aggregate/varargs inbound raw callbacks and pointers
-  embedded in aggregate arguments remain follow-ups.
+  including C functions returning callbacks, exported functions taking/returning callbacks, indirect
+  calls through imported function-pointer variables, and callbacks stored in by-value POD structs/arrays
+  (copied and rewritten recursively before crossing the ABI), while aggregate raw host callbacks are
+  called through generated SysV jump trampolines. Mixed internal-ID/raw function-pointer equality is
+  normalized through the same conversion helpers. Shared-runtime `atexit`/static destructors and
+  `pthread_create` use the same bridge. Remaining gaps: variadic inbound raw callbacks, thread-safe
+  trampoline slots, callback fields reached through pointers/unions, and module lifecycle startup.
 - **2026-12-27 — shared static runtime for native objects (`feature/shared-runtime`)**: `--runtime-object`
   emits the hosted FTLC runtime once as a native object with `__ftlc_rt_*` symbols; `--external-runtime`
   builds a native object that references that runtime instead of embedding its own copy, and `--module-object`

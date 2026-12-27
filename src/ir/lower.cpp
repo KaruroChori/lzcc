@@ -737,6 +737,7 @@ class Lowerer {
     Function* make_ir_function(Func* f) {
         Function* irf = arena().make<Function>();
         irf->name = String(interner().name(f->name));
+        irf->raw_jump_slot = f->raw_jump_slot ? f->raw_jump_slot->id : -1;
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
         irf->c_abi = Ftl::c_abi && !f->runtime

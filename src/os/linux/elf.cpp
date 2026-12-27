@@ -273,8 +273,18 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         const auto& g = m.globals[i];
         if (g.zero || !glob_live[i]) continue;
         for (auto& r : g.relocs) {
-            u64 v = (r.global_index >= 0 ? glob_addr[r.global_index] : str_addr[r.string_index])
-                + u64(r.addend);
+            u64 v;
+            if (!r.func_name.empty()) {
+                const IR::Function* fn = nullptr;
+                for (const IR::Function* f : m.funcs)
+                    if (f->name == r.func_name) {
+                        fn = f;
+                        break;
+                    }
+                if (!fn || fn->text_pos < 0) fatal("ELF: missing function address target '{}'", r.func_name);
+                v = image_base + text_off + u64(fn->text_pos) + u64(r.addend);
+            } else
+                v = (r.global_index >= 0 ? glob_addr[r.global_index] : str_addr[r.string_index]) + u64(r.addend);
             std::memcpy(image_at(glob_addr[i]) + r.offset, &v, 8);
         }
     }

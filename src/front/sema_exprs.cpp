@@ -294,6 +294,7 @@ Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc) {
         exc_calls_.push_back({e, fn_, temps_.size(), nullptr, outer, slot});
     }
     e->set_args(std::move(args));
+    note_host_fp_call(e);
     if (f->constexpr_kind == 3 && cxx()) return immediate_call(e);
     return e;
 }
@@ -1868,8 +1869,13 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         }
         if ((lt->is_ptr() || rt->is_ptr()) && l->kind == ExprKind::Int && r->kind == ExprKind::Int)
             return fold(bin(op, cmp_type(), int_lit(l->ival, ulong_type, l->loc), int_lit(r->ival, ulong_type, r->loc)));
-        if (lt->is_ptr() || rt->is_ptr())
-            return fold(bin(op, cmp_type(), cast(l, ulong_type), cast(r, ulong_type)));
+        if (lt->is_ptr() || rt->is_ptr()) {
+            Expr* cmp = bin(op, cmp_type(), cast(l, ulong_type), cast(r, ulong_type));
+            if (Ftl::c_abi && Ftl::native_object && (fp_type(lt) || fp_type(rt)))
+                fp_cmp_sites_.push_back({cmp, l, r, lt, rt});
+            else return fold(cmp);
+            return cmp;
+        }
         if (lt->is_enum && rt->is_enum && cxx() && !same_type(lt, rt) && lt != enum_open_ && rt != enum_open_
             && warn_on(Warn::EnumCompare)) {
             auto name = [&](const Type* t) {

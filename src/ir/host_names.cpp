@@ -37,7 +37,8 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
         auto number = [](const Type* t) {
             return (t->is_scalar() && t->size <= 8)
                 || (Ftl::c_abi && ((t->is_struct() && t->size > 0)
-                                   || (t->kind == TypeKind::Ref && t->copy_in && t->base && t->base->is_struct())));
+                                   || (t->kind == TypeKind::Ref && t->copy_in && t->base && t->base->is_struct())
+                                   || (t->is_ptr() && t->base && t->base->kind == TypeKind::Func)));
         };
         bool numbers =
             (f->ty->base->kind == TypeKind::Void || number(f->ty->base)) && std::ranges::all_of(f->ty->params, number);
@@ -45,8 +46,18 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
             fatal(f->loc, "'{}' is imported or exported: its parameters and result must be numbers or pointers",
                   irf->name);
         if constexpr (target_os_unix) {
-            auto code = [](const Type* t) { return t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func; };
-            if (any_of(f->ty->params, code) || (native_object && code(f->ty->base)))
+            auto code = [](const Type* t) { return t->kind == TypeKind::Ptr && t->base && t->base->kind == TypeKind::Func; };
+            auto word = [](const Type* t) {
+                return t->is_scalar() && t->kind != TypeKind::Ref && !(t->is_ptr() && t->base && t->base->kind == TypeKind::Func);
+            };
+            auto fp_ok = [&](const Type* f) {
+                if (!f || f->kind != TypeKind::Func || f->variadic || !(f->base->kind == TypeKind::Void || word(f->base)))
+                    return false;
+                return std::ranges::all_of(f->params, word);
+            };
+            bool has_fp = any_of(f->ty->params, code) || (native_object && code(f->ty->base));
+            if (has_fp && !(Ftl::c_abi && (code(f->ty->base) ? fp_ok(f->ty->base->base) : true)
+                            && std::ranges::all_of(f->ty->params, [&](const Type* t) { return !code(t) || fp_ok(t->base); })))
                 fatal(
                     f->loc,
                     "'{}' is named to the host: a function pointer of FTLC's is no address the host can call: "

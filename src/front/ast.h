@@ -472,6 +472,7 @@ struct Var {
         i32 string_index;
         Var* target = nullptr;
         i64 addend = 0;
+        Func* func_target = nullptr;
     };
     Vec<Reloc> relocs;
 };
@@ -717,6 +718,7 @@ struct Func {
     Type* hidden_in = nullptr;
     Func* dispatch_of = nullptr;
     Var* va = nullptr;
+    Var* raw_jump_slot = nullptr;
     Vec<Var*> params;
     Vec<Var*> locals;
     Vec<u32> pack_syms;

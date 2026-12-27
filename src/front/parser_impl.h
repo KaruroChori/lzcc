@@ -1741,6 +1741,32 @@ class Parser {
     Expr* fp_wide_call(Expr* id, const Vec<Expr*>& args, bool sse, SrcLoc loc);
     Expr* fp_raw_call(Func* raw, Func* in, Type* rt, SrcLoc loc);
     Stmt* fp_raw_test(Func* raw, Func* in, Type* rt, SrcLoc loc);
+    static bool fp_type(const Type* t) {
+        return t && t->kind == TypeKind::Ptr && t->base && t->base->kind == TypeKind::Func;
+    }
+    bool host_fp_callee(Func* f) const;
+    Func* raw_callback_thunk(Func* target, Type* fty, SrcLoc loc);
+    Var* raw_fn_slot(Func* target, SrcLoc loc);
+    Func* fp_to_raw_helper(Type* fty, SrcLoc loc);
+    Func* raw_jump_trampoline(Type* fty, SrcLoc loc);
+    Expr* fp_to_raw_arg(Expr* e, Type* param_ty, SrcLoc loc);
+    Expr* fp_convert_value(Expr* e, Type* ty, SrcLoc loc);
+    void fp_collect_rewrites(Vec<Expr*>& seq, Expr* base, const Type* ty, SrcLoc loc, int depth = 0);
+    void note_host_fp_call(Expr* e);
+    void finish_host_fp_calls();
+    void finish_host_fp_exports();
+    Vec<Pair<Expr*, Func*>> fp_host_calls_;
+    struct FpCmpSite {
+        Expr* cmp;
+        Expr* lhs;
+        Expr* rhs;
+        Type* lty;
+        Type* rty;
+    };
+    Vec<FpCmpSite> fp_cmp_sites_;
+    UnorderedMap<String, Func*> fp_to_raw_;
+    UnorderedMap<String, Func*> raw_jump_trampolines_;
+    u32 fp_raw_serial_ = 0;
     bool build_fp_wide();
     Func* fp_wide_[2] = {nullptr, nullptr};
     Vec<Func*> fp_wide_fns_, fp_data_fns_;

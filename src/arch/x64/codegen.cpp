@@ -7919,6 +7919,18 @@ void emit_memmove_kernel(FuncCode& out, bool avx, Function* memcpy_fn) {
 
 void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode& out) {
     codegen_fn = f->name.c_str();
+    if (f->raw_jump_slot >= 0) {
+        out.a.byte(0x4C);
+        out.a.byte(0x8B);
+        out.a.byte(0x1D);
+        u32 at = u32(out.a.pos());
+        out.a.u32le(0);
+        out.abs.push_back({at, f->raw_jump_slot, 0, false, false, false, false, false, true});
+        out.a.byte(0x41);
+        out.a.byte(0xFF);
+        out.a.byte(0xE3);
+        return;
+    }
     if (f->is_runtime && (f->name == "setjmp" || f->name == "longjmp" || f->name == "sigsetjmp")) {
         static const u8 setjmp_code[] = {0x48, 0x89, 0x1F, 0x48, 0x89, 0x6F, 0x08, 0x4C, 0x89, 0x67, 0x10, 0x4C, 0x89,
             0x6F, 0x18, 0x4C, 0x89, 0x77, 0x20, 0x4C, 0x89, 0x7F, 0x28, 0x48, 0x8D, 0x54, 0x24, 0x08, 0x48, 0x89, 0x57,

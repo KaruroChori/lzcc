@@ -1693,7 +1693,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 case Op::Call:
                 case Op::Syscall:
                 case Op::MemCopy: m |= rcx | rdx | (owns_r11(i) ? r11 : 0); break;
-                case Op::Switch: m |= r11; break;
+                case Op::Switch: m |= r11 | (Ftl::pic ? (1u << R10) : 0); break;
                 case Op::VOp:
                     if (i->imm & vop_strcmp) {
                         u32 r = i->ty == Ty::V128 ? 1u << XMM0 : rcx;

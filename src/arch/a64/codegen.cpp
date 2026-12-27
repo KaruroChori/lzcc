@@ -2513,8 +2513,9 @@ Executable::~Executable() { delete s_; }
 void Executable::begin(IR::Module& m) {
     m_ = &m;
     A64Asm& a = s_->entry.a;
-    Function* exit_fn = find_function(m, "__ftl_exit");
     s_->tcb = add_tcb_global(m);
+    if (Ftl::freestanding) return;
+    Function* exit_fn = find_function(m, "__ftl_exit");
     if constexpr (target_os_macos) {
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));
     } else {
@@ -2600,6 +2601,21 @@ void Executable::write(const char* path) {
         m.funcs[k]->text_pos = i64(base);
         text.insert(text.end(), fc.a.code.begin(), fc.a.code.end());
         add(base, fc.data, fc.calls, m.funcs[k]);
+    }
+    if (Ftl::freestanding) {
+        const char* want = opts_.entry ? opts_.entry : "_start";
+        Function* entry = nullptr;
+        for (Function* f : m.funcs)
+            if (f->text_pos >= 0 && StringView(f->name) == StringView(want)) {
+                entry = f;
+                break;
+            }
+        if (entry) {
+            link.entry = entry->text_pos;
+            link.entry_name = want;
+        } else if (!Ftl::native_object) {
+            fatal("undefined entry symbol '{}'", want);
+        }
     }
     link.code = text.data(), link.code_size = text.size();
     write_executable(path, link, m);

@@ -40,6 +40,8 @@ inline constexpr ArchInfo arch_info{"x64", Arch::X64, 8, true, true, LongDouble:
 inline constexpr ArchInfo arch_info{"a64", Arch::A64, 8, true, true, LongDouble::Double, 0};
 #elif defined(FTL_ARCH_A64)
 inline constexpr ArchInfo arch_info{"a64", Arch::A64, 8, false, false, LongDouble::Double, 183};
+#elif defined(FTL_ARCH_RISCV64)
+inline constexpr ArchInfo arch_info{"riscv64-rva23", Arch::Riscv64, 8, false, true, LongDouble::Double, 243};
 #elif defined(FTL_ARCH_WASM64)
 inline constexpr ArchInfo arch_info{"wasm64", Arch::Wasm, 8, true, true, LongDouble::Double, 0};
 #elif defined(FTL_ARCH_WASM32)
@@ -108,6 +110,7 @@ inline constexpr bool host_is_experimental = !(target_is_x64 && target_os_linux)
 inline constexpr const char* experimental_host_name = !host_is_experimental ? ""
                                                       : target_os_macos     ? "macOS (Apple silicon)"
                                                       : target_os_windows   ? "Windows x64"
+                                                      : arch_info.arch == Arch::Riscv64 ? "RISC-V Linux"
                                                       : target_os_linux     ? "arm64 Linux"
                                                                             : "WebAssembly";
 #if defined(__APPLE__)
@@ -119,6 +122,8 @@ inline constexpr bool target_runs_here = target_os_linux;
 #endif
 
 inline constexpr bool target_has_x86_vector_ops = per_arch(true, false, false, false);
+// RVV has the operations at 128 bits that x86 vectors have from AVX2. VOp encodings name both.
+inline constexpr bool target_has_rvv = per_arch(false, false, true, false);
 inline constexpr int target_vector_bits = per_arch(512, 128, 128, 128);
 inline constexpr bool target_has_mulh = per_arch(true, true, true, false);
 inline constexpr bool target_has_base_index_disp = per_arch(true, false, false, false);
@@ -141,6 +146,7 @@ inline constexpr bool target_has_dlopen = target_is_x64 && target_os_linux;
 inline constexpr bool target_clear_cache_is_noop = per_arch(true, false, false, true);
 inline constexpr bool target_fp_to_unsigned_negative_zero = per_arch(false, true, false, false);
 inline constexpr bool target_default_nan_negative = per_arch(true, false, false, true);
+// Plain loads and stores may be reordered: arm64, RISC-V.
 inline constexpr bool target_weakly_ordered = per_arch(false, true, true, false);
 inline constexpr bool target_has_threads = target_os_unix;
 inline constexpr bool target_has_signals = target_os_unix;

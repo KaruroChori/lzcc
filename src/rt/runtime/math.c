@@ -46,7 +46,7 @@ static float __ftl_tinyf(float x) {
   }
   return x;
 }
-#if defined(__aarch64__) || defined(__wasm__)
+#if defined(__aarch64__) || defined(__riscv) || defined(__wasm__)
 #define __FTL_HW_ROUND 1
 #else
 #define __FTL_HW_ROUND (__builtin_ftl_isa() & 8)
@@ -186,6 +186,9 @@ double rint(double x) {
 }
 #if defined(__aarch64__)
 typedef struct { unsigned int __fpcr; unsigned int __fpsr; } fenv_t;
+typedef unsigned int fexcept_t;
+#elif defined(__riscv)
+typedef unsigned int fenv_t;
 typedef unsigned int fexcept_t;
 #else
 typedef struct { unsigned __w[8]; } fenv_t;
@@ -783,7 +786,7 @@ float nextafterf(float x, float y) {
 }
 double scalbn(double x, int n) { return __ftl_ldexp(x, n); }
 double scalbln(double x, long n) { return __ftl_ldexp(x, n > 100000 ? 100000 : n < -100000 ? -100000 : (int)n); }
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__riscv)
 #define __FTL_ILOGB_SPECIAL(x) if (x == 0) return __ftl_ilogb_invalid(-2147483647); if (x != x) return __ftl_ilogb_invalid(2147483647);
 #else
 #define __FTL_ILOGB_SPECIAL(x) if (x != x || x == 0) return __ftl_ilogb_invalid((int)-2147483648L);
@@ -849,7 +852,7 @@ static int __ftl_fma_hw;
 static int __ftl_fma_check(void);
 #if defined(__x86_64__)
 #define __FTL_IF_FMA(hw, other) __builtin_choose_expr(__builtin_ftl_isa() & 512, hw, other)
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || defined(__riscv)
 #define __FTL_IF_FMA(hw, other) hw
 #else
 #define __FTL_IF_FMA(hw, other) other
@@ -865,7 +868,7 @@ static int __ftl_fma_check(void);
 static inline double __ftl_fma_fast(double a, double b, double c);
 #endif
 double fma(double a, double b, double c) {
-#if defined(__x86_64__) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv)
   return __FTL_IF_FMA(__builtin_ftl_fma(a, b, c),
                       (__builtin_ftl_isa() & 512) || (__ftl_fma_hw ? __ftl_fma_hw : __ftl_fma_check()) == 2
                           ? __builtin_ftl_fma(a, b, c)

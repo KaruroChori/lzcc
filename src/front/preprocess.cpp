@@ -294,11 +294,17 @@ static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZE
     {"__NR_io_uring_setup", 425}, {"__NR_io_uring_enter", 426}, {"__NR_io_uring_register", 427},
     {"__NR_close_range", 436}, {"__NR_ioprio_set", 251}, {"__NR_ioprio_get", 252}, {"__NR_epoll_pwait2", 441},
     {"__NR_pidfd_open", 434}};
-#elif defined(FTL_ARCH_A64)
+#elif defined(FTL_ARCH_A64) || defined(FTL_ARCH_RISCV64)
 static constexpr HeaderInt arch_header_ints[] = {
+#if defined(FTL_ARCH_RISCV64)
+    {"FE_INEXACT", 1}, {"FE_UNDERFLOW", 2}, {"FE_OVERFLOW", 4}, {"FE_DIVBYZERO", 8}, {"FE_INVALID", 16},
+    {"FE_TOWARDZERO", 1}, {"FE_DOWNWARD", 2}, {"FE_UPWARD", 3},
+    {"O_DIRECTORY", 0200000}, {"O_NOFOLLOW", 0400000}, {"O_DIRECT", 040000}, {"O_TMPFILE", 020200000},
+#else
     {"FE_INVALID", 1}, {"FE_DIVBYZERO", 2}, {"FE_OVERFLOW", 4}, {"FE_UNDERFLOW", 8}, {"FE_INEXACT", 16},
     {"FE_DOWNWARD", 0x800000}, {"FE_UPWARD", 0x400000}, {"FE_TOWARDZERO", 0xc00000},
     {"O_DIRECTORY", 040000}, {"O_NOFOLLOW", 0100000}, {"O_DIRECT", 0200000}, {"O_TMPFILE", 020040000},
+#endif
     {"FE_ALL_EXCEPT", 31}, {"FE_TONEAREST", 0}, {"FP_ILOGB0", -2147483647}, {"FP_ILOGBNAN", 2147483647},
     {"SYS_read", 63}, {"SYS_write", 64}, {"SYS_close", 57}, {"SYS_fstat", 80}, {"SYS_lseek", 62}, {"SYS_mmap", 222},
     {"SYS_mprotect", 226}, {"SYS_munmap", 215}, {"SYS_brk", 214}, {"SYS_rt_sigaction", 134},
@@ -356,7 +362,9 @@ static constexpr HeaderInt arch_header_ints[] = {
     {"__NR_io_uring_setup", 425}, {"__NR_io_uring_enter", 426}, {"__NR_io_uring_register", 427},
     {"__NR_close_range", 436}, {"__NR_ioprio_set", 30}, {"__NR_ioprio_get", 31}, {"__NR_epoll_pwait2", 441},
     {"__NR_pidfd_open", 434},
-#if defined(FTL_OS_MACOS)
+#if defined(FTL_ARCH_RISCV64)
+    {"MINSIGSTKSZ", 2048}, {"SIGSTKSZ", 8192}};
+#elif defined(FTL_OS_MACOS)
     {"MINSIGSTKSZ", 32768}, {"SIGSTKSZ", 131072}};
 #else
     {"MINSIGSTKSZ", 5120}, {"SIGSTKSZ", 16384}};
@@ -2272,7 +2280,7 @@ struct Preprocessor {
             static const char* const lacks_prefix[] = {"__builtin_elementwise_", "__builtin_reduce_",
                 "__builtin_masked_", "__builtin_matrix_", "__builtin_bitreverse", "__builtin_arm_",
                 "__builtin_aarch64_", "__builtin_neon_", "__builtin_sve_", "__builtin_mma_", "__builtin_vsx_",
-                "__builtin_altivec_", "__builtin_ppc_", "__builtin_wasm_", "__builtin_amdgcn_",
+                "__builtin_altivec_", "__builtin_ppc_", "__builtin_wasm_", "__builtin_riscv_", "__builtin_amdgcn_",
                 "__builtin_nvvm_", "__builtin_ptx_", "__builtin_s390_", "__builtin_mips_", "__builtin_msa_",
                 "__builtin_loongarch_", "__builtin_lsx_", "__builtin_lasx_", "__builtin_hexagon_"};
             auto fp_class_form = [](StringView a) {

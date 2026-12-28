@@ -3902,6 +3902,70 @@ Stmt* Parser::cond_decl_loop(Stmt* s, Stmt* init, Expr* c, u32 d0, SrcLoc loc) {
     return b;
 }
 
+bool Parser::meta_range_from(Expr* e, Vec<u64>& out) {
+    while (e) {
+        if (e->kind == ExprKind::Int) {
+            if (auto it = meta_ranges_.find(u64(e->ival)); it != meta_ranges_.end()) {
+                out = it->second;
+                return true;
+            }
+            return false;
+        }
+        if (e->kind == ExprKind::Var && e->var) {
+            if (e->var->const_init) return meta_range_from(folded_const(e->var, e->loc), out);
+            return false;
+        }
+        if (e->kind == ExprKind::Comma || e->kind == ExprKind::Cast) {
+            if (meta_range_from(e->b, out)) return true;
+            e = e->a;
+            continue;
+        }
+        return false;
+    }
+    return false;
+}
+
+
+Stmt* Parser::template_for_stmt(SrcLoc loc) {
+    if (!reflection_enabled()) fatal(loc, "template for is only available in C++26 with '-freflection'");
+    next();
+    next();
+    expect(Tok::LParen);
+    if (!accept(Tok::KwConstexpr)) fatal(loc, "template for currently requires a constexpr binding");
+    if (is(Tok::KwAuto)) next();
+    else {
+        DeclSpec ds = decl_spec();
+        if (ds.ty->kind != TypeKind::Void) (void)ds;
+    }
+    u32 name = expect(Tok::Ident).sym;
+    expect(Tok::Colon);
+    Expr* range = expression();
+    expect(Tok::RParen);
+    Vec<u64> elems;
+    if (!meta_range_from(range, elems)) fatal(loc, "template for range is not a reflected member array");
+    if (elems.empty()) {
+        skip_statement();
+        return mk_stmt(StmtKind::Empty, loc);
+    }
+    Stmt* outer = mk_stmt(StmtKind::Block, loc);
+    usize body_pos = pos_, body_end = pos_;
+    for (usize k = 0; k < elems.size(); ++k) {
+        push_scope();
+        Var* v = add_local(name, ulong_type, loc);
+        v->const_init = true;
+        v->const_value = i64(elems[k]);
+        v->is_const = true;
+        pos_ = body_pos;
+        Stmt* body = scoped_statement();
+        if (k == 0) body_end = pos_;
+        pos_ = body_end;
+        outer->list().push_back(body);
+        pop_scope();
+    }
+    pos_ = body_end;
+    return outer;
+}
+
 Stmt* Parser::statement_inner() {
     const Token& t = peek();
     SrcLoc loc = t.loc();
@@ -3927,6 +3991,7 @@ Stmt* Parser::statement_inner() {
                 p->c_block_edge(false);
         }
     };
+    if (t.kind == Tok::KwTemplate && peek(1).kind == Tok::KwFor) return template_for_stmt(loc);
     switch (t.kind) {
         case Tok::LBrace: return block();
         case Tok::Semi: next(); return mk_stmt(StmtKind::Empty, loc);

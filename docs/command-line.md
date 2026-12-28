@@ -101,6 +101,7 @@ ftlc -std=c17 main.c                    # C standard (default gnu23)
 ftlc -std=c++26 main.cpp                # C++ is C++23; c++26 adds contracts
 ftlc -I inc -D NAME=1 main.c            # headers from inc; define NAME as 1
 ftlc -march=x86-64 main.c               # any x86-64 CPU (default: haswell)
+ftlc -ffast-math main.c                 # relax FP math (FMA, reassociation, finite math)
 ftlc -fsanitize=undefined main.c        # check for undefined behavior at run time
 ```
 

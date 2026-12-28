@@ -220,6 +220,13 @@ struct LexResult {
         u64 isa = 0;
     };
     Vec<AttrRec> attrs;
+    struct AnnotationRec {
+        u32 at = 0;
+        SrcLoc loc;
+        Vec<Token> toks;
+        bool used = false;
+    };
+    Vec<AnnotationRec> annotations;
     Vec<String> attr_texts;
     Vec<Pair<u32, String>> pragma_targets;
     struct HostAttr {
@@ -339,6 +346,7 @@ struct LexOptions {
     bool cxx26 = false;
     bool exceptions = true;
     bool rtti = true;
+    bool reflection = false;
     bool hardened = false;
     bool spellings = false;
     bool plugin_trace = false;

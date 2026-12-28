@@ -423,6 +423,8 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (target_has_x86_vector_ops) canonicalize_constants(f);
         if (target_has_x86_vector_ops && Facts::on) [[unlikely]] Facts::loops_seen(f);
         if (arch_info.arch == Arch::A64 && has_floats(f) && form_fp_abs(f)) eliminate_dead_code(f);
+        if (fast_math.fp_contract && !rounding_math && GATED(true, contract_fp_fma(m, f)))
+            simplify(f), eliminate_dead_code(f);
         u64 isa = isa_of(m.isa, f);
         if (target_vector_bits && (isa & Sse2)
             && GATED(loops, vectorize_loops(f, isa & Avx2, m.zmm, fma_of(m.isa, f), m.optimize_size))) {
@@ -432,6 +434,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             if (align_fill_loops(f)) simplify(f);
             checked_dominance(f, "vectorize");
         }
+        if (GATED(loops, expand_fast_vector_divisions(f))) simplify(f), eliminate_dead_code(f);
         if (GATED(loops, promote_loop_loads(f, true))) eliminate_dead_code(f);
         bool recips = target_ops().mulh && reciprocal_invariant_divisions(f);
         if (recips) simplify(f), checked_dominance(f, "fastdiv");
@@ -497,6 +500,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             eliminate_dead_code(f), checked_dominance(f, "slp f32x4");
         if (target_has_x86_vector_ops && (isa & Sse2) && slp_vectorize_int(m, f))
             eliminate_dead_code(f), checked_dominance(f, "slp int");
+        if (GATED(floats, expand_fast_vector_divisions(f))) simplify(f), eliminate_dead_code(f);
         if (split_combined_stores(f)) eliminate_dead_code(f);
         if (split_reloaded_copies(f)) eliminate_dead_code(f);
         GATED(loops, rebase_latch_counters(f));
@@ -521,6 +525,8 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         sink_increments(f);
         if (floats) floats = has_floats(f);
         if (GATED(floats, narrow_floats(f))) eliminate_dead_code(f);
+        if (fast_math.fp_contract && !rounding_math && GATED(floats, contract_fp_fma(m, f)))
+            simplify(f), eliminate_dead_code(f);
         if (GATED(floats, form_fp_abs(f))) eliminate_dead_code(f);
         if (((target_has_x86_vector_ops && (isa_of(m.isa, f) & Avx2)) || arch_info.arch == Arch::A64)
             && GATED(floats, if_convert(f, vectors_free(m, f), true)))

@@ -788,8 +788,16 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
                     vec[i] = 1;
                     continue;
                 case Op::FFma:
-                    if (i->ty != (f32 ? Ty::F32 : Ty::F64) || !(vt_ == Ty::V512 || (vt_ == Ty::V256 && fma_) || (arch_info.arch == Arch::A64 && fma_ && (vt_ == Ty::V2F64 || vt_ == Ty::V128))))
+                    if (!(vt_ == Ty::V512 || (vt_ == Ty::V256 && fma_)
+                          || (arch_info.arch == Arch::A64 && fma_ && (vt_ == Ty::V2F64 || vt_ == Ty::V128))))
                         return false;
+                    if (f32 && i->ty == Ty::F64) {
+                        for (Inst* o : i->ops)
+                            if (!vec_or_invariant(o)) return false;
+                        vec[i] = 1;
+                        continue;
+                    }
+                    if (i->ty != (f32 ? Ty::F32 : Ty::F64)) return false;
                     for (Inst* o : i->ops)
                         if (!vec[o] && (local[o] || o->ty != i->ty)) return false;
                     vec[i] = 1;
@@ -1141,8 +1149,8 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
                     put(i, vec(v, i->op, {a, bb}));
                 } else if (i->op == Op::FFma && vt_ == Ty::V512) {
                     Inst* x = vec(v, Op::VOp, {get(i->ops[2]), get(i->ops[0]), get(i->ops[1])});
-                    x->imm = 0xB8 | 1 << vop_map_shift | vop_dst_src | vop_w | vop_evex | vop_l512 | vop_d512
-                        | vop_x512 | vop_y512;
+                    x->imm = 0xB8 | 1 << vop_map_shift | vop_dst_src | (f32_ ? 0 : vop_w) | vop_evex | vop_l512
+                        | vop_d512 | vop_x512 | vop_y512;
                     put(i, x);
                 } else if (i->op == Op::FFma && arch_info.arch == Arch::A64) {
                     Inst* x = vec(v, Op::FFma, {get(i->ops[0]), get(i->ops[1]), get(i->ops[2])});

@@ -196,6 +196,8 @@ void propagate_constant_arguments(Module& m);
 bool reciprocal_invariant_divisions(Function& f);
 void canonicalize_constants(Function& f);
 bool lower_builtin_calls(const Module& m, Function& f);
+bool contract_fp_fma(const Module& m, Function& f);
+bool expand_fast_vector_divisions(Function& f);
 bool lower_bit_builtins(const Module& m, Function& f);
 bool lower_mem_builtins(Function& f);
 bool lowers_with_literal(const Module& m, const Inst* call);

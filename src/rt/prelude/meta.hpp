@@ -1,0 +1,113 @@
+// MIT License, see LICENSE
+// Copyright (c) 2026 karurochari.
+// Copyright (c) 2026 lazy-eggplant.
+
+//@section meta
+namespace std {
+namespace meta {
+using info = unsigned long;
+
+struct access_context {
+  info scope{};
+  info designating_class{};
+  consteval access_context() {}
+  consteval access_context(info s, info d) : scope(s), designating_class(d) {}
+  static consteval access_context unchecked() { return {}; }
+  static consteval access_context current() { return {}; }
+  static consteval access_context unprivileged() { return {}; }
+};
+
+consteval info __ftl_meta_type_of(info r) { return 0; }
+consteval info __ftl_meta_remove_const(info r) { return 0; }
+consteval info __ftl_meta_remove_cvref(info r) { return 0; }
+consteval bool __ftl_meta_is_same_type(info a, info b) { return false; }
+consteval bool __ftl_meta_is_structural_type(info r) { return false; }
+consteval bool __ftl_meta_is_class_type(info r) { return false; }
+consteval bool __ftl_meta_is_lvalue_reference_type(info r) { return false; }
+consteval bool __ftl_meta_is_type(info r) { return false; }
+consteval bool __ftl_meta_is_function(info r) { return false; }
+consteval bool __ftl_meta_has_identifier(info r) { return false; }
+consteval bool __ftl_meta_is_static_member(info r) { return false; }
+consteval bool __ftl_meta_is_integral_type(info r) { return false; }
+consteval bool __ftl_meta_is_floating_point_type(info r) { return false; }
+consteval info __ftl_meta_dealias(info r) { return 0; }
+consteval info __ftl_meta_template_of(info r) { return 0; }
+consteval info __ftl_meta_return_type_of(info r) { return 0; }
+consteval unsigned long __ftl_meta_member_count(info r, access_context c) { return 0; }
+consteval info __ftl_meta_member_at(info r, unsigned long i, access_context c) { return 0; }
+consteval unsigned long __ftl_meta_members_count(info r, access_context c) { return 0; }
+consteval info __ftl_meta_members_at(info r, unsigned long i, access_context c) { return 0; }
+consteval unsigned long __ftl_meta_parameter_count(info r) { return 0; }
+consteval info __ftl_meta_parameter_at(info r, unsigned long i) { return 0; }
+consteval unsigned long __ftl_meta_enumerator_count(info r) { return 0; }
+consteval info __ftl_meta_enumerator_at(info r, unsigned long i) { return 0; }
+consteval unsigned long __ftl_meta_annotation_count(info r) { return 0; }
+consteval info __ftl_meta_annotation_at(info r, unsigned long i) { return 0; }
+consteval const char* __ftl_meta_identifier(info r) { return ""; }
+consteval unsigned long __ftl_meta_identifier_len(info r) { return 0; }
+
+consteval info type_of(info r) { return __ftl_meta_type_of(r); }
+consteval info remove_const(info r) { return __ftl_meta_remove_const(r); }
+consteval info remove_cvref(info r) { return __ftl_meta_remove_cvref(r); }
+consteval bool is_same_type(info a, info b) { return __ftl_meta_is_same_type(a, b); }
+consteval bool is_structural_type(info r) { return __ftl_meta_is_structural_type(r); }
+consteval bool is_class_type(info r) { return __ftl_meta_is_class_type(r); }
+consteval bool is_lvalue_reference_type(info r) { return __ftl_meta_is_lvalue_reference_type(r); }
+consteval bool is_type(info r) { return __ftl_meta_is_type(r); }
+consteval bool is_function(info r) { return __ftl_meta_is_function(r); }
+consteval bool has_identifier(info r) { return __ftl_meta_has_identifier(r); }
+consteval bool is_static_member(info r) { return __ftl_meta_is_static_member(r); }
+consteval bool is_integral_type(info r) { return __ftl_meta_is_integral_type(r); }
+consteval bool is_floating_point_type(info r) { return __ftl_meta_is_floating_point_type(r); }
+consteval info dealias(info r) { return __ftl_meta_dealias(r); }
+consteval info template_of(info r) { return __ftl_meta_template_of(r); }
+consteval info return_type_of(info r) { return __ftl_meta_return_type_of(r); }
+
+consteval vector<info> nonstatic_data_members_of(info r, access_context c) {
+  vector<info> v;
+  auto n = __ftl_meta_member_count(r, c);
+  for (unsigned long i = 0; i < n; ++i) v.push_back(__ftl_meta_member_at(r, i, c));
+  return v;
+}
+consteval vector<info> members_of(info r, access_context c) {
+  vector<info> v;
+  auto n = __ftl_meta_members_count(r, c);
+  for (unsigned long i = 0; i < n; ++i) v.push_back(__ftl_meta_members_at(r, i, c));
+  return v;
+}
+consteval vector<info> parameters_of(info r) {
+  vector<info> v;
+  auto n = __ftl_meta_parameter_count(r);
+  for (unsigned long i = 0; i < n; ++i) v.push_back(__ftl_meta_parameter_at(r, i));
+  return v;
+}
+consteval vector<info> enumerators_of(info r) {
+  vector<info> v;
+  auto n = __ftl_meta_enumerator_count(r);
+  for (unsigned long i = 0; i < n; ++i) v.push_back(__ftl_meta_enumerator_at(r, i));
+  return v;
+}
+consteval vector<info> annotations_of(info r) {
+  vector<info> v;
+  auto n = __ftl_meta_annotation_count(r);
+  for (unsigned long i = 0; i < n; ++i) v.push_back(__ftl_meta_annotation_at(r, i));
+  return v;
+}
+consteval string_view identifier_of(info r) {
+  return string_view(__ftl_meta_identifier(r), __ftl_meta_identifier_len(r));
+}
+template <class T> consteval T __ftl_meta_extract(info r) { return T{}; }
+template <class T> consteval T extract(info r) { return __ftl_meta_extract<T>(r); }
+
+template <class T, class R> consteval info substitute(T, R) { return 0; }
+template <class T> consteval info reflect_constant(T) { return 0; }
+template <class T> consteval info reflect_object(T&) { return 0; }
+template <class T> consteval info reflect_constant_string(T) { return 0; }
+template <class T> consteval info reflect_constant_array(T) { return 0; }
+consteval info object_of(info r) { return 0; }
+} // namespace meta
+
+template <class R> consteval meta::info define_static_array(R&& r) { return 0; }
+template <class R> consteval const char* define_static_string(R&& r) { return ""; }
+template <class T> consteval const T* define_static_object(T&& v) { return &v; }
+} // namespace std

@@ -573,9 +573,9 @@ int IN6_IS_ADDR_LOOPBACK(const struct in6_addr* a) {
   static const unsigned char l[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
   return !memcmp(a, l, 16);
 }
-int IN6_IS_ADDR_LINKLOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xfe && (a->s6_addr[1] & 0xc0) == 0x80; }
-int IN6_IS_ADDR_SITELOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xfe && (a->s6_addr[1] & 0xc0) == 0xc0; }
-int IN6_IS_ADDR_MULTICAST(const struct in6_addr* a) { return a->s6_addr[0] == 0xff; }
+int IN6_IS_ADDR_LINKLOCAL(const struct in6_addr* a) { const unsigned char* b = (const unsigned char*)a; return b[0] == 0xfe && (b[1] & 0xc0) == 0x80; }
+int IN6_IS_ADDR_SITELOCAL(const struct in6_addr* a) { const unsigned char* b = (const unsigned char*)a; return b[0] == 0xfe && (b[1] & 0xc0) == 0xc0; }
+int IN6_IS_ADDR_MULTICAST(const struct in6_addr* a) { return ((const unsigned char*)a)[0] == 0xff; }
 int IN6_IS_ADDR_V4MAPPED(const struct in6_addr* a) {
   static const unsigned char m[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
   return !memcmp(a, m, 12);
@@ -893,7 +893,7 @@ int getaddrinfo(const char* node, const char* service, const struct addrinfo* hi
     } else {
       s6->sin6_family = 10;
       s6->sin6_port = htons((unsigned short)port);
-      memcpy(s6->sin6_addr.s6_addr, addrs[i], 16);
+      memcpy(&s6->sin6_addr, addrs[i], 16);
       ai->ai_addrlen = sizeof(struct sockaddr_in6);
     }
     ai->ai_family = fams[i];

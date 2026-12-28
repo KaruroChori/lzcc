@@ -315,6 +315,16 @@ inline constexpr i64 first_fn = 16, native_fns = 0x10000, native_fns_end = 0x200
 // Values that are no function ids are addresses of the host's functions.
 [[nodiscard]] inline bool raw_function_pointers() { return dynamic_loading || native_fn_slots(); }
 inline bool rounding_math = false;
+struct FastMathOptions {
+    bool finite = false;
+    bool associative = false;
+    bool reciprocal = false;
+    bool signed_zeros = true;
+    bool no_math_errno = false;
+    bool no_trapping = false;
+    u8 fp_contract = 1;
+};
+inline FastMathOptions fast_math;
 inline bool popcnt_insn = false;
 
 struct DebugEnv {

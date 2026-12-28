@@ -96,6 +96,7 @@ void lzcc_help() {
         "  -pthread              link with pthread support\n"
         "  -std=<std>, -Wall, -Werror, -w, -x <lang>\n"
         "  -fexceptions / -fno-exceptions, -frtti / -fno-rtti\n"
+        "  -ffast-math           relax floating-point math\n"
         "  -E, -S, -fsyntax-only\n"
         "  --version, -dumpmachine, --help\n"
         "  --plugins             list built-in plugins\n"

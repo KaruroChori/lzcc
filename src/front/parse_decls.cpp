@@ -182,6 +182,7 @@ bool Parser::is_type_start(usize k) const {
                         return true;
                 return names_type(lookup_in(u32(q), peek(qe).sym)) || is_ordering_name(peek(qe), past_global_std(q, pos_ + qe));
             }
+        case Tok::LBrack: return cxx() && peek(k + 1).kind == Tok::Colon;
         case Tok::Ident: {
             const Entry* e;
             usize rlen;
@@ -313,6 +314,15 @@ Type* Parser::nested_type_full(Type* base) {
         if (tmpl) {
             pos_ += 2;
             if (!is(Tok::Lt) && !is(Tok::LBrace) && !is(Tok::LParen) && sfinae_fails()) return base;
+            if (!is(Tok::Lt) && tmpl->is_alias) {
+                Type* pattern = nullptr;
+                if (TemplateDef* target = alias_ctad_target(tmpl, &pattern)) {
+                    Type* ph = ctad_type(target);
+                    ph->base = pattern;
+                    if (pattern && tmpl->constraints()) ctad_alias_[ph] = tmpl;
+                    return ph;
+                }
+            }
             if (!is(Tok::Lt) && tmpl->is_class) {
                 return ctad_type(tmpl);
             }
@@ -993,8 +1003,9 @@ DeclSpec Parser::decl_spec_impl(Type* base) {
                         base = ctad_type(td);
                         continue;
                     }
-                    base = instantiate_class(td, parse_template_arg_list(td));
-                    base = nested_type(base);
+                    Type* __inst = instantiate_class(td, parse_template_arg_list(td));
+                    if (!__inst) fatal(toks_[pos_ ? pos_ - 1 : 0].loc(), "internal: template '{}' did not instantiate", String(interner().name(td->name)));
+                    base = nested_type(__inst);
                     continue;
                 }
                 if (!spec_name(t.sym)) break;
@@ -1452,6 +1463,7 @@ bool Parser::defer_nested_body(Type* st, u32 name, bool packed) {
 
 Type* Parser::struct_spec() {
     Override replacing(replaced_class_, nullptr);
+    usize struct_from = pos_;
     bool is_union = is_ident(S_union);
     u32 pragma_pack = peek().suffix;
     SrcLoc loc = next().loc();
@@ -1706,6 +1718,7 @@ Type* Parser::struct_spec() {
         if (cxx_td_key && cxx()) tags_.try_emplace(cxx_td_key, st);
         if (defer_nested_body(st, name, packed || pragma_pack)) return st;
         packed_body_ = packed ? packed_attr : pragma_pack;
+        attach_annotations(st->sd, struct_from, pos_);
         class_body(st, name);
         for (;;) {
             while (is_ident(S___ftl_packed)) next();
@@ -2568,6 +2581,8 @@ bool Parser::knr_definition(usize open) {
 }
 
 Type* Parser::type_name() {
+    if (is(Tok::KwTypename) && peek(1).kind == Tok::LBrack && peek(2).kind == Tok::Colon) next();
+    if (is(Tok::LBrack) && peek(1).kind == Tok::Colon) return splice_type(peek().loc());
     if (Type* t = lone_type_id()) return t;
     named_type_id_ = 0;
     DeclSpec ds = decl_spec();
@@ -6654,7 +6669,7 @@ void Parser::top_level() {
                 if (it != tu_defs_.end() && it->second.unit == tu_count_) it->second.weak = weak_in_unit(f);
             }
             if (!cxx() && ds.is_static) c_static_fns_.insert(f);
-            if (cxx() && !in_runtime())
+            if (cxx() && (!in_runtime() || ds.is_consteval))
                 f->constexpr_kind = max<u8>(f->constexpr_kind, ds.is_consteval ? 3 : ds.is_constexpr ? 2 : 1);
             declaration_attrs(f, ds.from);
             bool weak_here = weak_in_unit(f);
@@ -8787,7 +8802,7 @@ Expr* Parser::aggregate_init(Expr* obj, Expr* list) {
         }
     }
     live_.resize(elems_mark);
-    return seq ? seq : int_lit(0, int_type, loc);
+    return seq ? seq : bin(ExprKind::Assign, ty, obj, mk(ExprKind::InitList, ty, loc));
 }
 
 void Parser::note_list_backing(Type* t, SrcLoc loc) {

@@ -38,6 +38,18 @@ Ty value_ty(const Type* t) { return value_tys[usize(t->kind)]; }
 
 Ty abi_ty(const Type* t) { return t->kind == TypeKind::Float ? Ty::F32 : value_ty(t); }
 
+bool math_noerrno_libcall(StringView n) {
+    static constexpr StringView names[] = {
+        "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "exp",
+        "exp2", "exp10", "expm1", "log", "log2", "log10", "log1p", "cbrt", "sqrt", "fabs", "fma", "floor", "ceil",
+        "round", "trunc", "rint", "nearbyint", "erf", "erfc", "tgamma", "ldexp", "scalbn", "scalbln", "logb",
+        "ilogb", "lround", "llround", "lrint", "llrint", "fmod", "copysign", "fdim", "fmax", "fmin", "hypot", "pow",
+        "atan2", "nextafter", "nexttoward"};
+    auto has = [&](StringView s) { return std::ranges::contains(names, s); };
+    if (has(n)) return true;
+    return n.size() > 1 && (n.ends_with('f') || n.ends_with('l')) && has(n.substr(0, n.size() - 1));
+}
+
 Ty mem_ty(const Type* t) { return mem_tys[usize(t->kind)]; }
 static const Type* ref_word() { return target_ptr_size == 8 ? Types::long_type : Types::char_ptr_type; }
 
@@ -917,6 +929,9 @@ class Lowerer {
             irf->exc_always = f->may_throw && (irf->attrs & FnAttr::NoReturn);
             if (f->may_throw) irf->attrs &= u16(~(FnAttr::NoReturn | FnAttr::Pure | FnAttr::Const));
         }
+        if (fast_math.no_math_errno && !rounding_math && f->runtime && !f->user_def
+            && math_noerrno_libcall(interner().name(f->name)))
+            irf->attrs |= FnAttr::Const;
         return irf;
     }
     Function* func_of(Func* f) {

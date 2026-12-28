@@ -1699,7 +1699,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 case Op::Call:
                 case Op::Syscall:
                 case Op::MemCopy: m |= rcx | rdx | (owns_r11(i) ? r11 : 0); break;
-                case Op::Switch: m |= r11; break;
+                case Op::Switch: m |= r11 | (Ftl::pic ? (1u << R10) : 0); break;
                 case Op::VOp:
                     if (i->imm & vop_strcmp) {
                         u32 r = i->ty == Ty::V128 ? 1u << XMM0 : rcx;
@@ -9286,6 +9286,9 @@ bool Executable::memo(IR::Function& f, int level) {
         key_u64(h, u64(sanitize.trap) | u64(signed_wrap) << 1 | u64(rounding_math) << 2 | u64(profiling) << 3
                        | u64(m.main == &f) << 5 | u64(f.reachable) << 6
                        | u64(sanitize.cxx20_shift) << 7 | u64(plain_char_signed) << 8 | u64(f.o0_vector) << 9);
+        key_u64(h, u64(fast_math.finite) | u64(fast_math.associative) << 1 | u64(fast_math.reciprocal) << 2
+                       | u64(!fast_math.signed_zeros) << 3 | u64(fast_math.no_math_errno) << 4
+                       | u64(fast_math.no_trapping) << 5 | u64(fast_math.fp_contract) << 6);
         key_u64(h, u64(m.exc_flag >= 0));
         key_global(h, m, m.exc_flag, true, &p->refs);
         if (exact) {

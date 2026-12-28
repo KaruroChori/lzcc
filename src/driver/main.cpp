@@ -215,6 +215,13 @@ struct LinkFlags {
     bool delete_null_checks = true;
     bool wrapv = false;
     bool rounding_math = false;
+    bool finite_math = false;
+    bool associative_math = false;
+    bool reciprocal_math = false;
+    bool signed_zeros = true;
+    bool no_math_errno = false;
+    bool no_trapping_math = false;
+    u8 fp_contract = 1;
     bool unsigned_char = !Ftl::arch_info.char_signed;
     bool debug = false;
     bool ssp = false, ssp_strong = false, ssp_all = false;
@@ -335,6 +342,7 @@ struct Options {
     bool cxx26 = false;
     bool exceptions = true;
     bool rtti = true;
+    bool reflection = false;
     Ftl::FixMode fix = Ftl::FixMode::Off;
     enum class Tri : i8 { Default, Off, On };
     Tri contracts_on = Tri::Default;
@@ -551,6 +559,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-fno-gnuc-macros\tdo not define __GNUC__ and the other GCC macros\n"
      "-fno-exceptions\tdisable C++ exception handling\n"
      "-fno-rtti\tdisable C++ runtime type information\n"
+     "-ffast-math\trelax floating-point math for speed\n"
      "-fcontracts\tC++26 contracts (experimental)\n"
      "-pthread\tdefine _REENTRANT (threads need nothing else)\n"},
     {"warnings",
@@ -925,9 +934,7 @@ constexpr AcceptedOption accepted_f_options[] = {
     {"-f[no-]tree-loop-distribute-patterns"}, {"-f[no-]schedule-insns"}, {"-f[no-]schedule-insns2"},
     {"-f[no-]prefetch-loop-arrays"}, {"-f[no-]peel-loops"}, {"-fvect-cost-model=*"}, {"-fsimd-cost-model=*"},
     {"-ftemplate-depth=*"}, {"-fconstexpr-depth=*"}, {"-fconstexpr-ops-limit=*"},
-    {"-f[no-]fast-math"}, {"-f[no-]finite-math-only"}, {"-f[no-]signed-zeros"}, {"-f[no-]associative-math"},
-    {"-f[no-]reciprocal-math"}, {"-f[no-]unsafe-math-optimizations"}, {"-f[no-]math-errno"}, {"-ffp-contract=*"},
-    {"-f[no-]trapping-math"}, {"-fexcess-precision=*"},
+    {"-fexcess-precision=*"},
     {"-f[no-]asynchronous-unwind-tables"}, {"-f[no-]unwind-tables"},
     {"-f[no-]threadsafe-statics"}, {"-fconcepts"}, {"-fcoroutines"}, {"-fno-short-enums"}, {"-fhosted"},
     {"-f[no-]freestanding"},
@@ -1207,6 +1214,35 @@ Options parse_args(int argc, char** argv) {
         else if (a == "-fno-gnuc-macros")
             o.predefs += "#undef __GNUC__\n#undef __GNUC_MINOR__\n#undef __GNUC_PATCHLEVEL__\n#undef __GNUG__\n"
                          "#undef __GXX_ABI_VERSION\n#undef __GNUC_STDC_INLINE__\n#undef __GNUC_GNU_INLINE__\n";
+        else if (a == "-ffast-math" || a == "-fno-fast-math") {
+            bool on = a == "-ffast-math";
+            o.link.finite_math = on, o.link.associative_math = on, o.link.reciprocal_math = on;
+            o.link.signed_zeros = !on, o.link.no_math_errno = on, o.link.no_trapping_math = on;
+            o.link.fp_contract = on ? 2 : 1;
+            if (on) o.link.rounding_math = false;
+        } else if (a == "-ffinite-math-only" || a == "-fno-finite-math-only") {
+            o.link.finite_math = a == "-ffinite-math-only";
+        } else if (a == "-fsigned-zeros" || a == "-fno-signed-zeros") {
+            o.link.signed_zeros = a == "-fsigned-zeros";
+        } else if (a == "-fassociative-math" || a == "-fno-associative-math") {
+            o.link.associative_math = a == "-fassociative-math";
+        } else if (a == "-freciprocal-math" || a == "-fno-reciprocal-math") {
+            o.link.reciprocal_math = a == "-freciprocal-math";
+        } else if (a == "-funsafe-math-optimizations" || a == "-fno-unsafe-math-optimizations") {
+            bool on = a == "-funsafe-math-optimizations";
+            o.link.associative_math = on, o.link.reciprocal_math = on;
+            o.link.signed_zeros = !on, o.link.no_trapping_math = on;
+        } else if (a == "-fmath-errno" || a == "-fno-math-errno") {
+            o.link.no_math_errno = a == "-fno-math-errno";
+        } else if (a == "-ftrapping-math" || a == "-fno-trapping-math") {
+            o.link.no_trapping_math = a == "-fno-trapping-math";
+        } else if (a.starts_with("-ffp-contract=")) {
+            StringView v = StringView(a).substr(14);
+            if (v == "off") o.link.fp_contract = 0;
+            else if (v == "on") o.link.fp_contract = 1;
+            else if (v == "fast" || v == "fast-honor-pragmas") o.link.fp_contract = 2;
+            else option_error("'%s': expected off, on or fast", a.c_str());
+        }
         else if (f_switch("exceptions", o.link.exceptions) || f_switch("rtti", o.link.rtti)
                  || f_switch("strict-aliasing", o.link.strict_aliasing)
                  || f_switch("delete-null-pointer-checks", o.link.delete_null_checks) || f_switch("wrapv", o.link.wrapv)
@@ -1270,6 +1306,8 @@ Options parse_args(int argc, char** argv) {
             if (a.size() > n && a[n] != '=') option_error("unrecognized command-line option '%s'", a.c_str());
             o.profile = a.size() > n ? a.substr(n + 1) : String();
         } else if (a.starts_with("-f")) {
+            if (a == "-freflection") { o.reflection = true; continue; }
+            if (a == "-fno-reflection") { o.reflection = false; continue; }
             if (a == "-fno-omit-frame-pointer" || a == "-fomit-frame-pointer") o.link.frame_pointer = a[2] == 'n';
             const AcceptedOption* e = accepted_f_option(a);
             if (StringView p = StringView(a).substr(a.starts_with("-fno-") ? 5 : 2);
@@ -1613,6 +1651,8 @@ Options parse_args(int argc, char** argv) {
     }
     Ftl::lex_options.no_char8 = char8 == 0;
     if (o.contracts_on == Options::Tri::Off || (o.contracts_on == Options::Tri::Default && !o.cxx26)) o.contracts = 0;
+    if (o.reflection && !o.cxx26) option_error("'-freflection' only supported with '-std=c++26' or '-std=gnu++26'");
+    if (o.reflection && o.cxx26) o.predefs.insert(0, "#define __cpp_impl_reflection 202603L\n");
     for (usize k = 0; k < o.inputs.size(); ++k)
         if (const char* in = o.inputs[k]; in[0] == '-' && !in[1] && o.input_langs[k] == Options::Lang::ByExtension) {
             if (!o.preprocess) usage("-x c or -x c++ is required when the input is standard input ('-')", nullptr);
@@ -1994,6 +2034,7 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
         if (b == StringView::npos) break;
         StringView h = src.substr(a + 1, b - a - 1);
         if (h == "bits/stdc++.h") sel.all = true;
+        if (h == "meta" && !(Ftl::lex_options.cxx26 && Ftl::lex_options.reflection)) continue;
         if (seen.insert(h).second) sel.headers.push_back(h);
         bool tg = h == "tgmath.h" || h == "ctgmath";
         if ((tg || h == "complex.h" || h == "ccomplex") && seen.insert("complex").second) sel.headers.push_back("complex");
@@ -2003,6 +2044,9 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
                 if (seen.insert(d).second) sel.headers.push_back(d);
         if (h == "ftl/sha256.h")
             for (StringView d : {"array", "string", "string_view"})
+                if (seen.insert(d).second) sel.headers.push_back(d);
+        if (h == "meta")
+            for (StringView d : {"vector", "string", "string_view", "tuple", "variant", "functional", "span", "ranges"})
                 if (seen.insert(d).second) sel.headers.push_back(d);
     }
     bool dunder_import = false;
@@ -2122,9 +2166,14 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
 }
 
 void lex_prelude(const PreludeSelection& sel, bool cxx, Ftl::LexResult& lx) {
-    for (auto [names, text] : Ftl::prelude_sections())
+    for (auto [names, text] : Ftl::prelude_sections()) {
+        if (names.find("meta") != StringView::npos) {
+            if (!(Ftl::lex_options.cxx26 && Ftl::lex_options.reflection)) continue;
+            if (sel.all && sel.headers.empty()) continue;
+        }
         if ((cxx || names.starts_with("-c")) && Ftl::prelude_section_wanted(names, sel.headers, cxx && sel.all))
             Ftl::lex(text, lx);
+    }
 }
 
 Pair<const void*, usize> library_image() {
@@ -2159,6 +2208,7 @@ struct Unit {
     bool cxx26 = false;
     bool exceptions = true;
     bool rtti = true;
+    bool reflection = false;
     bool no_warnings = false;
     bool no_char8 = false;
     LinkFlags link;
@@ -2175,6 +2225,9 @@ constexpr LinkFlagField link_flag_fields[] = {
     {"noexcept", &LinkFlags::exceptions, true},   {"nortti", &LinkFlags::rtti, true},
     {"nosa", &LinkFlags::strict_aliasing, true}, {"nonull", &LinkFlags::delete_null_checks, true},
     {"wrapv", &LinkFlags::wrapv, false},         {"frm", &LinkFlags::rounding_math, false},
+    {"finite", &LinkFlags::finite_math, false},   {"assoc", &LinkFlags::associative_math, false},
+    {"recip", &LinkFlags::reciprocal_math, false}, {"szeros", &LinkFlags::signed_zeros, true},
+    {"noerrno", &LinkFlags::no_math_errno, false}, {"notrap", &LinkFlags::no_trapping_math, false},
     {"uchar", &LinkFlags::unsigned_char, false}, {"debug", &LinkFlags::debug, false},
     {"ssp", &LinkFlags::ssp, false},             {"sspstrong", &LinkFlags::ssp_strong, false},
     {"sspall", &LinkFlags::ssp_all, false},      {"hardened", &LinkFlags::hardened, false},
@@ -2201,6 +2254,8 @@ void code_flags(const Options& opt) {
     Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
     Ftl::rounding_math = l.rounding_math;
     Ftl::dynamic_loading = l.dlopen;
+    Ftl::fast_math = {l.finite_math, l.associative_math, l.reciprocal_math, l.signed_zeros,
+                      l.no_math_errno, l.no_trapping_math, l.fp_contract};
 }
 
 bool runtime_library(StringView n) {
@@ -2358,6 +2413,26 @@ String asm_preprocess(const Options& opt, const char* path, StringView text, boo
 #endif
 }
 
+String meta_compat_predefs() {
+    static constexpr const char* text = R"FTL(#include <meta>
+consteval bool is_same_type(unsigned long a, unsigned long b) { return std::meta::is_same_type(a, b); }
+consteval unsigned long type_of(unsigned long r) { return std::meta::type_of(r); }
+consteval unsigned long remove_const(unsigned long r) { return std::meta::remove_const(r); }
+consteval unsigned long remove_cvref(unsigned long r) { return std::meta::remove_cvref(r); }
+consteval bool is_structural_type(unsigned long r) { return std::meta::is_structural_type(r); }
+consteval bool is_class_type(unsigned long r) { return std::meta::is_class_type(r); }
+consteval bool is_lvalue_reference_type(unsigned long r) { return std::meta::is_lvalue_reference_type(r); }
+consteval unsigned long object_of(unsigned long r) { return std::meta::object_of(r); }
+template <class T> consteval T extract(unsigned long r) { return std::meta::extract<T>(r); }
+template <class T, class R> consteval unsigned long substitute(T t, R r) { return std::meta::substitute(t, r); }
+template <class T> consteval unsigned long reflect_constant(T r) { return std::meta::reflect_constant(r); }
+template <class T> consteval unsigned long reflect_object(T r) { return std::meta::reflect_object(r); }
+template <class T> consteval unsigned long reflect_constant_string(T r) { return std::meta::reflect_constant_string(r); }
+template <class T> consteval unsigned long reflect_constant_array(T r) { return std::meta::reflect_constant_array(r); }
+)FTL";
+    return String(text);
+}
+
 Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* dirs = nullptr, usize k = 0) {
     Unit u;
     StringView in(path);
@@ -2383,7 +2458,8 @@ Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* d
     u.c_stdc_version = opt.c_stdc_version, u.c_before_c23 = opt.c_before_c23, u.gnu89_inline = opt.gnu89_inline;
     u.x87_long_double = i8(opt.x87_long_double), u.zmm = opt.zmm, u.macro_prefix_map = opt.macro_prefix_map;
     u.strict_std = opt.strict_std;
-    u.cxx26 = opt.cxx26, u.contracts = u.cxx ? opt.contracts : 0;
+    u.cxx26 = opt.cxx26, u.reflection = opt.reflection, u.contracts = u.cxx ? opt.contracts : 0;
+    if (u.cxx && u.cxx26 && u.reflection) u.predefs.insert(0, meta_compat_predefs());
     u.exceptions = opt.exceptions, u.rtti = opt.rtti;
     u.opt_level = opt.opt_level;
     u.isa = opt.isa;
@@ -2409,11 +2485,14 @@ String serialize_unit(const Unit& u) {
     if (u.no_warnings) put_field(out, "nowarn", "1");
     if (u.cxx26) put_field(out, "cxx26", "1");
     if (u.no_char8) put_field(out, "nochar8", "1");
+    if (u.reflection) put_field(out, "reflection", "1");
     if (u.contracts) put_field(out, "contracts", std::to_string(u.contracts));
     if (!u.exceptions) put_field(out, "noexc", "1");
     if (!u.rtti) put_field(out, "nortti", "1");
     for (const LinkFlagField& f : link_flag_fields)
         if (u.link.*f.flag != LinkFlags{}.*f.flag) put_field(out, f.key, u.link.*f.flag != f.inverted ? "1" : "0");
+    if (u.link.fp_contract != LinkFlags{}.fp_contract)
+        put_field(out, "fpcontract", std::to_string(u.link.fp_contract));
     if (Ftl::sanitize.checks)
         put_field(out, "san", std::to_string(Ftl::sanitize.checks) + " " + std::to_string(Ftl::sanitize.abort) + " "
                                   + (Ftl::sanitize.trap ? "1" : "0") + (Ftl::sanitize.cxx20_shift ? "1" : "0"));
@@ -2452,9 +2531,11 @@ bool deserialize_unit(StringView in, Unit& u) {
         else if (key == "nowarn") u.no_warnings = v == "1";
         else if (key == "cxx26") u.cxx26 = v == "1";
         else if (key == "nochar8") u.no_char8 = v == "1";
+        else if (key == "reflection") u.reflection = v == "1";
         else if (key == "contracts") u.contracts = u8(std::atoi(v.c_str()));
         else if (key == "noexc") u.exceptions = v != "1";
         else if (key == "nortti") u.rtti = v != "1";
+        else if (key == "fpcontract") u.link.fp_contract = u8(std::atoi(v.c_str()));
         else if (auto f = std::ranges::find(link_flag_fields, key, &LinkFlagField::key); f != std::end(link_flag_fields))
             u.link.*f->flag = (v == "1") != f->inverted;
         else if (key == "san") {
@@ -3204,6 +3285,7 @@ static void live_layout(const Ftl::Program& prog) {
 }
 
 int compile(Options& opt, Vec<Unit>* units, const char* object) {
+    if (object && units && units->size() == 1) opt.predefs = (*units)[0].predefs;
     Vec<Unit>* front_units = object && units && units->size() == 1 ? nullptr : units;
     using namespace Ftl;
     Ftl::loop_stats_on = opt.time_phases;
@@ -3256,8 +3338,12 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             opt.gnu89_inline = first_c->gnu89_inline;
         }
         for (bool LinkFlags::*l : {&LinkFlags::strict_aliasing, &LinkFlags::delete_null_checks, &LinkFlags::wrapv,
-                                   &LinkFlags::rounding_math, &LinkFlags::unsigned_char, &LinkFlags::common})
+                                   &LinkFlags::rounding_math, &LinkFlags::finite_math, &LinkFlags::associative_math,
+                                   &LinkFlags::reciprocal_math, &LinkFlags::signed_zeros, &LinkFlags::no_math_errno,
+                                   &LinkFlags::no_trapping_math, &LinkFlags::unsigned_char, &LinkFlags::common})
             opt.link.*l = LinkFlags{}.*l;
+        bool any_cxx26 = false, any_reflection = false;
+        opt.link.fp_contract = LinkFlags{}.fp_contract;
         for (const Unit& u : *units) {
             auto name = [](const Unit& v) { return (v.shown.empty() ? v.path : v.shown).c_str(); };
             if (u.link.unsigned_char != (*units)[0].link.unsigned_char)
@@ -3273,13 +3359,18 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             opt.opt_level = max(opt.opt_level, u.opt_level);
             opt.isa |= pragma_program_isa(u.src, u.isa);
             if (u.strict_std) Ftl::lex_options.strict_std = true, opt.strict_std = true;
-            if (u.cxx26) Ftl::lex_options.cxx26 = true;
+            any_cxx26 |= u.cxx26;
+            any_reflection |= u.reflection;
             Ftl::lex_options.contracts = max(Ftl::lex_options.contracts, u.contracts);
             for (const LinkFlagField& f : link_flag_fields)
                 if (u.link.*f.flag != LinkFlags{}.*f.flag) opt.link.*f.flag = u.link.*f.flag;
+            if (u.link.fp_contract != LinkFlags{}.fp_contract)
+                opt.link.fp_contract = u.link.fp_contract ? max(opt.link.fp_contract, u.link.fp_contract) : 0;
         }
         opt.link.exceptions = opt.link.rtti = true;   // (only macros: each file's own predefs undefine them)
         code_flags(opt);
+        Ftl::lex_options.cxx26 = any_cxx26;
+        Ftl::lex_options.reflection = any_reflection;
         opt.input = (u0.shown.empty() ? u0.path : u0.shown).c_str();
         every_header = !pull_units(*units, plan, main_lines);
         bool may = any_of(plan.units, [](const auto& u) { return u.intrinsics; });
@@ -3334,15 +3425,18 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         parse_setup.foreign_lines = &foreign_main_lines;
     } else if (opt.runtime_object) {
         opt.input = "<ftlc runtime>";
-        Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
+        Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.reflection = false;
+        Ftl::lex_options.contracts = opt.contracts;
         code_flags(opt);
         cxx = true;
     } else {
         src = units ? (*units)[0].src : read_source(opt.input);
-        Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
+        Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.reflection = opt.reflection;
+        Ftl::lex_options.contracts = opt.contracts;
         if (warn_requested(Warn::Include)) main_text = src, hygiene = true;
         code_flags(opt);
         cxx = input_lang(opt, opt.input) == Options::Lang::Cxx;
+        if (!units && cxx && opt.cxx26 && opt.reflection) opt.predefs.insert(0, meta_compat_predefs());
         u64 macro_isa = pragma_target_isa(src, opt.isa);
         opt.isa &= macro_isa;
         if (opt.strict_ansi & (cxx ? 2 : 1)) opt.predefs.insert(0, "#define __STRICT_ANSI__ 1\n");

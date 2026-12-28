@@ -5610,12 +5610,26 @@ bool Parser::alias_deduce(TemplateDef* g, Vec<Expr*>& args, Vec<TArg>& bound, co
     Type* rt = g->params.empty() || !g->pattern || g->pattern->kind != TypeKind::Func ? nullptr : g->pattern->base;
     if (!rt || rt->kind != TypeKind::Dep) return deduce(g, args, bound);
     Vec<TArg> at;
-    for (usize i = 0; i < rt->params.size(); ++i)
-        if (Type* p = rt->params[i]; p->kind == TypeKind::TParam && !p->pack && !p->cv && p->count >= 0) at.resize(i + 1), at[i].ty = p;
+    Vec<i32> at_idx;
+    for (usize i = 0; i < rt->params.size(); ++i) {
+        Type* p = rt->params[i];
+        if (p->kind == TypeKind::TParam && !p->pack && !p->cv && p->count >= 0) {
+            at.resize(i + 1), at_idx.resize(i + 1, -1);
+            at[i].ty = p;
+            at_idx[i] = i32(p->count);
+        } else if (p->kind == TypeKind::Void && p->tmpl && p->tmpl->ttp_index >= 0) {
+            at.resize(i + 1), at_idx.resize(i + 1, -1);
+            at[i].ty = p;
+            at_idx[i] = p->tmpl->ttp_index;
+        }
+    }
     CtadFixed out;
-    for (auto& [i, a] : fixed)
-        if (TArg b = a; i < at.size() && at[i].ty && (!a.ty || (b.ty = ctad_subst(a.ty, at))))
-            out.push_back({usize(at[i].ty->count), b});
+    for (auto& [i, a] : fixed) {
+        if (i >= at.size() || at_idx[i] < 0) continue;
+        TArg b = a;
+        if (a.ty && !(b.ty = ctad_subst(a.ty, at))) continue;
+        out.push_back({usize(at_idx[i]), b});
+    }
     return deduce_impl(g, args, bound, nullptr, &out);
 }
 
@@ -6469,7 +6483,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
         f->is_explicit = explicit_conv;
         f->declared_inline = is_inline;
         f->in_class = !td->def;
-        if (is_consteval && !td->runtime) f->constexpr_kind = 3;
+        if (is_consteval) f->constexpr_kind = 3;
         else if (is_constexpr && !td->runtime) f->constexpr_kind = 2;
         else if (!td->runtime && !interner().name(td->owner->sd->name).starts_with("__lambda"))
             f->constexpr_kind = 1;
@@ -6537,7 +6551,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
         if (auto it = prog_.rt_fn_attrs.find(td->name); it != prog_.rt_fn_attrs.end()) prog_.rt_fn_attrs[f->name] |= it->second;
     if (!td->runtime && ds.is_constexpr && !ds.is_consteval) f->constexpr_kind = 2;
     else if (!td->runtime && !ds.is_consteval && !td->lambda_sig) f->constexpr_kind = 1;
-    if (!td->runtime && ds.is_consteval) f->constexpr_kind = 3;
+    if (ds.is_consteval) f->constexpr_kind = 3;
     f->ret_cv = last_ret_cv_;
     f->is_noexcept = sig_noexcept;
     f->strict_noexcept = sig_strict;
@@ -11371,6 +11385,7 @@ void Parser::drop_synthetic(usize start, usize n) {
     toks_.resize(start);
     while (!copy_homes_.empty() && copy_homes_.back().first >= start) copy_homes_.pop_back();
     while (!lx_.attrs.empty() && lx_.attrs.back().at >= start) lx_.attrs.pop_back();
+    while (!lx_.annotations.empty() && lx_.annotations.back().at >= start) lx_.annotations.pop_back();
     peek_lim_ = 0;
     no_fold_at_.forget(start, start + n), no_pattern_at_.forget(start, start + n);
     if (trial_span_.second > start) trial_span_ = {SIZE_MAX, 0};

@@ -4181,7 +4181,14 @@ static void catch_crashes(const Vec<const char*>& inputs) {
 #endif
 }
 
+#if !defined(__wasi__)
 #include "driver/lzcc.cpp"
+#else
+int lzcc_driver(int, char**) {
+    std::fprintf(stderr, "ftlc: error: the lzcc driver is not available in WebAssembly-hosted builds\n");
+    return 2;
+}
+#endif
 
 int main_on_large_stack(int argc, char** argv) {
     using namespace Ftl;

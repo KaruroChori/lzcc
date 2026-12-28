@@ -5,7 +5,7 @@ a SQL schema or a pattern and turns it into C++ that the compiler checks against
 FTLC errors, at the line and column of the file they are about. It costs nothing at run time.
 
 The `ftlc` you install has no plugins. `plugins/` in this repository has data (JSON, CSV, TOML), sql,
-regex, and an OpenMP pragma stub. Plugins are experimental: how they are written may change between releases.
+regex, an OpenMP pragma stub, and a git include helper. Plugins are experimental: how they are written may change between releases.
 
 ## Build a compiler with plugins
 
@@ -24,8 +24,8 @@ runtime code that the second one carries, as in [build from source](build.md). S
 Building with xmake also produces plugin-enabled compilers by default and installs them as `lzcc-plugins` and
 `ftlc-plugins`; use `xmake f --plugins=n` to skip them. See [build from source](build.md#with-xmake).
 
-`plugins/ftlc_plugins.inc` lists the plugins to build in. Both build paths write it with all six (json, csv,
-toml, sql, re, omp) when it is missing: leave some out, or add your own, and rebuild.
+`plugins/ftlc_plugins.inc` lists the plugins to build in. Both build paths write it with all seven (json, csv,
+toml, sql, re, omp, git) when it is missing: leave some out, or add your own, and rebuild.
 
 ## data: JSON, CSV and TOML
 
@@ -108,6 +108,34 @@ Use it as `#pragma my answer` or `_Pragma("my answer")`. `PragmaIn` has:
 code. Diagnostics are reported at the pragma (`out.error(0, "...")`), plugin support code and
 `support_headers` work as for other hooks, and `--plugin-trace` prints what each pragma produced. The emitted
 code is not preprocessed again; emit declarations or statements, not preprocessor directives.
+
+## Include prefixes
+
+A plugin can claim include prefixes with `.include_prefixes` and handle them with `.include`. The compiler sends any
+`#include` whose name starts with a claimed prefix to that handler instead of searching the filesystem. This lets an
+extension implement virtual headers, package managers or remote checkouts without adding dependencies to the core
+compiler.
+
+```cpp
+#include "plugin/plugin.h"
+void my_include(const Ftl::Plugin::IncludeIn& in, Ftl::Plugin::IncludeOut& out) {
+    if (in.name == "my:answer") {
+        out.path = "/path/to/materialized/answer.h";
+        out.dirs.push_back("/path/to/materialized/include");  // optional extra search directories
+    } else {
+        out.error(0, "unknown my: include");
+    }
+}
+FTLC_PLUGIN({.name = "my", .include_prefixes = {"my:"}, .include = my_include});
+```
+
+`IncludeIn` has the full `name`, matched `prefix`, `from_dir` (the including file's directory when known), and
+`angle` (whether `<...>` was used). On success set `path` to an existing file and optionally append directories that
+should be searched for nested includes; on failure report an error through `out.error`. Prefixes owned by two plugins
+are rejected when the compiler starts.
+
+The bundled `git` plugin uses this hook for `#include <git:repository@ref#path>`; see
+[Git includes](fork.md#git-includes).
 
 ## Write a plugin
 

@@ -2674,7 +2674,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             f->is_noexcept = ne;
             f->strict_noexcept = strict;
             f->is_ctor = !is_dtor;
-            if (!is_dtor && is_consteval && !in_runtime()) f->constexpr_kind = 3;
+            if (!is_dtor && is_consteval) f->constexpr_kind = 3;
             else if (!in_runtime()) f->constexpr_kind = is_constexpr ? 2 : is_dtor ? 0 : 1;
             f->is_explicit = is_explicit;
             f->is_virtual = is_virtual;
@@ -2788,7 +2788,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             Func* f = make_method(st, n, fty, params, xobj);
             declaration_attrs(f, member_from);
             f->strict_noexcept = last_noexcept_strict_ && !in_runtime();
-            if (!in_runtime()) f->constexpr_kind = is_consteval ? 3 : is_constexpr ? 2 : 1;
+            if (!in_runtime() || is_consteval) f->constexpr_kind = is_consteval ? 3 : is_constexpr ? 2 : 1;
             f->xobj = xobj;
             f->is_explicit = is_explicit;
             if (xobj) {
@@ -3015,7 +3015,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 if (nx_at) defer_nx(f, st, nx_at, params);
                 declaration_attrs(f, member_from);
                 if (ds.is_inline) f->declared_inline = true;
-                if (!in_runtime())
+                if (!in_runtime() || is_consteval || ds.is_consteval)
                     f->constexpr_kind = max<u8>(
                         f->constexpr_kind, is_consteval || ds.is_consteval ? 3 : is_constexpr || ds.is_constexpr ? 2 : 1
                     );

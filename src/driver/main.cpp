@@ -3048,6 +3048,7 @@ void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& unde
 }
 
 int compile(Options& opt, Vec<Unit>* units, const char* object) {
+    if (object && units && units->size() == 1) opt.predefs = (*units)[0].predefs;
     Vec<Unit>* front_units = object && units && units->size() == 1 ? nullptr : units;
     using namespace Ftl;
     Ftl::loop_stats_on = opt.time_phases;
@@ -3102,6 +3103,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         for (bool LinkFlags::*l : {&LinkFlags::strict_aliasing, &LinkFlags::delete_null_checks, &LinkFlags::wrapv,
                                    &LinkFlags::rounding_math, &LinkFlags::unsigned_char, &LinkFlags::common})
             opt.link.*l = LinkFlags{}.*l;
+        bool any_cxx26 = false;
         for (const Unit& u : *units) {
             auto name = [](const Unit& v) { return (v.shown.empty() ? v.path : v.shown).c_str(); };
             if (u.link.unsigned_char != (*units)[0].link.unsigned_char)
@@ -3116,12 +3118,13 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             opt.opt_level = max(opt.opt_level, u.opt_level);
             opt.isa |= pragma_program_isa(u.src, u.isa);
             if (u.strict_std) Ftl::lex_options.strict_std = true, opt.strict_std = true;
-            if (u.cxx26) Ftl::lex_options.cxx26 = true;
+            any_cxx26 |= u.cxx26;
             Ftl::lex_options.contracts = max(Ftl::lex_options.contracts, u.contracts);
             for (const LinkFlagField& f : link_flag_fields)
                 if (u.link.*f.flag != LinkFlags{}.*f.flag) opt.link.*f.flag = u.link.*f.flag;
         }
         code_flags(opt);
+        Ftl::lex_options.cxx26 = any_cxx26;
         opt.input = (u0.shown.empty() ? u0.path : u0.shown).c_str();
         every_header = !pull_units(*units, plan, main_lines);
         bool may = any_of(plan.units, [](const auto& u) { return u.intrinsics; });

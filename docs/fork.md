@@ -51,6 +51,8 @@ lzcc main.o util.o -o app
 lzcc -shared -fPIC library.cpp -o liblibrary.so
 ```
 
+For separate compilation (`-c` plus archives or multi-object links), use the legacy standalone mode (`lzcc --driver=ftlc`, or invoke the binary as `ftlc`). The compatibility driver's `-c` path emits native module objects intended for C-ABI boundaries rather than cross-unit C++ imports.
+
 ### Linker and runtime cache
 
 By default `lzcc` invokes `cc` for the final link. Override it with `LZCC_LINKER`:

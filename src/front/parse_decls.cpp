@@ -307,6 +307,15 @@ Type* Parser::nested_type_full(Type* base) {
         if (tmpl) {
             pos_ += 2;
             if (!is(Tok::Lt) && !is(Tok::LBrace) && !is(Tok::LParen) && sfinae_fails()) return base;
+            if (!is(Tok::Lt) && tmpl->is_alias) {
+                Type* pattern = nullptr;
+                if (TemplateDef* target = alias_ctad_target(tmpl, &pattern)) {
+                    Type* ph = ctad_type(target);
+                    ph->base = pattern;
+                    if (pattern && tmpl->constraints()) ctad_alias_[ph] = tmpl;
+                    return ph;
+                }
+            }
             if (!is(Tok::Lt) && tmpl->is_class) {
                 return ctad_type(tmpl);
             }
@@ -970,8 +979,9 @@ DeclSpec Parser::decl_spec_impl(Type* base) {
                         base = ctad_type(td);
                         continue;
                     }
-                    base = instantiate_class(td, parse_template_arg_list(td));
-                    base = nested_type(base);
+                    Type* __inst = instantiate_class(td, parse_template_arg_list(td));
+                    if (!__inst) fatal(toks_[pos_ ? pos_ - 1 : 0].loc(), "internal: template '{}' did not instantiate", String(interner().name(td->name)));
+                    base = nested_type(__inst);
                     continue;
                 }
                 if (!spec_name(t.sym)) break;
@@ -6386,7 +6396,7 @@ void Parser::top_level() {
                 if (it != tu_defs_.end() && it->second.unit == tu_count_) it->second.weak = weak_in_unit(f);
             }
             if (!cxx() && ds.is_static) c_static_fns_.insert(f);
-            if (cxx() && !in_runtime())
+            if (cxx() && (!in_runtime() || ds.is_consteval))
                 f->constexpr_kind = max<u8>(f->constexpr_kind, ds.is_consteval ? 3 : ds.is_constexpr ? 2 : 1);
             declaration_attrs(f, ds.from);
             bool weak_here = weak_in_unit(f);
@@ -8381,7 +8391,7 @@ Expr* Parser::aggregate_init(Expr* obj, Expr* list) {
         }
     }
     live_.resize(elems_mark);
-    return seq ? seq : int_lit(0, int_type, loc);
+    return seq ? seq : bin(ExprKind::Assign, ty, obj, mk(ExprKind::InitList, ty, loc));
 }
 
 void Parser::note_list_backing(Type* t, SrcLoc loc) {

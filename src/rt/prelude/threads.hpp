@@ -1513,6 +1513,9 @@ template <class T> class __ftl_promise_base {
 };
 template <class T> class promise : public __ftl_promise_base<T> {
  public:
+  promise() = default;
+  template <class A> promise(allocator_arg_t, const A&) : __ftl_promise_base<T>() {}
+  template <class A> promise(allocator_arg_t, const A&, promise&& o) noexcept : __ftl_promise_base<T>(move(o)) {}
   void set_value(const T& v) { this->__set(false, v); }
   void set_value(T&& v) { this->__set(false, move(v)); }
   void set_value_at_thread_exit(const T& v) { this->__set(true, v); }
@@ -1521,6 +1524,9 @@ template <class T> class promise : public __ftl_promise_base<T> {
 };
 template <> class promise<void> : public __ftl_promise_base<void> {
  public:
+  promise() = default;
+  template <class A> promise(allocator_arg_t, const A&) : __ftl_promise_base<void>() {}
+  template <class A> promise(allocator_arg_t, const A&, promise&& o) noexcept : __ftl_promise_base<void>(move(o)) {}
   void set_value() { __set(false); }
   void set_value_at_thread_exit() { __set(true); }
   friend void swap(promise& a, promise& b) noexcept { a.swap(b); }
@@ -1562,6 +1568,9 @@ template <class T> shared_future<T&>::shared_future(future<T&>&& f) : __f(move(f
 template <class T> class promise<T&> {
  public:
   promise<T*> __p;
+  promise() = default;
+  template <class A> promise(allocator_arg_t, const A&) : __p() {}
+  template <class A> promise(allocator_arg_t, const A&, promise&& o) noexcept : __p(move(o.__p)) {}
   future<T&> get_future() { return future<T&>(__p.get_future()); }
   void set_value(T& v) { __p.set_value(&v); }
   template <class U> requires(is_same_v<U, T> && !is_const_v<T>) void set_value(U&&) = delete;

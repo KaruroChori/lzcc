@@ -300,7 +300,7 @@ static bool known_system_header(StringView name) {
         "search.h", "wordexp.h", "cpuid.h", "elf.h", "link.h", "immintrin.h", "x86intrin.h", "x86gprintrin.h", "mmintrin.h",
         "emmintrin.h", "xmmintrin.h", "smmintrin.h", "tmmintrin.h", "nmmintrin.h", "pmmintrin.h", "wmmintrin.h",
         "stdc-predef.h", "features.h", "execinfo.h", "ucontext.h", "sys/ucontext.h", "err.h", "ftw.h", "paths.h", "sysexits.h",
-        "ifaddrs.h", "mntent.h", "utmp.h", "values.h", "sys/types.h", "sys/time.h", "sys/stat.h", "sys/wait.h",
+        "ifaddrs.h", "mntent.h", "utmp.h", "pty.h", "values.h", "sys/types.h", "sys/time.h", "sys/stat.h", "sys/wait.h",
         "sys/mman.h", "sys/socket.h", "sys/epoll.h", "sys/eventfd.h", "sys/ioctl.h", "sys/resource.h",
         "sys/syscall.h", "sys/un.h", "sys/random.h", "sys/vfs.h", "sys/select.h", "sys/uio.h", "sys/utsname.h",
         "sys/param.h", "sys/file.h", "sys/times.h", "sys/statvfs.h", "sys/sysinfo.h", "sys/prctl.h", "sys/auxv.h", "sys/sysmacros.h", "sys/signalfd.h", "sys/timerfd.h", "arpa/inet.h", "netinet/in.h",

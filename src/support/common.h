@@ -297,6 +297,16 @@ inline UnorderedMap<String, String> runtime_forward_symbols;
 inline bool profiling = false;
 inline int stack_protector = 0;
 inline bool rounding_math = false;
+struct FastMathOptions {
+    bool finite = false;
+    bool associative = false;
+    bool reciprocal = false;
+    bool signed_zeros = true;
+    bool no_math_errno = false;
+    bool no_trapping = false;
+    u8 fp_contract = 1;
+};
+inline FastMathOptions fast_math;
 inline bool popcnt_insn = false;
 
 struct DebugEnv {

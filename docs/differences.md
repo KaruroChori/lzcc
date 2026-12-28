@@ -15,7 +15,7 @@ does not support gives one error (the few noted below throw at run time instead)
   sources on the command line. `lzcc` links native objects and system libraries in the usual way.
 - All source files of one command are compiled together; each header is read once.
 - A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty; `__has_include` gives 0.
-- `-f` options are a fixed list: an unknown one is an error. `-ffast-math` has no effect.
+- `-f` options are a fixed list: an unknown one is an error.
 - Any `-mavx512*` flag enables AVX-512 F, BW, DQ and VL together.
 - On Linux and Windows executables load at a fixed address (no PIE); on Linux the stack and the heap are still
   randomized. `-D_FORTIFY_SOURCE` and `-D_GLIBCXX_ASSERTIONS` have no effect. `-fhardened` turns on heap checks,

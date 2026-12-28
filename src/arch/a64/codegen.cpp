@@ -4556,7 +4556,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     void vector(Inst* i) {
         static constexpr VOp3 ops[] = {VOp3::FAdd, VOp3::FSub, VOp3::FMul, VOp3::FDiv};
-        bool f32 = i->ty == Ty::V128 && i->mem == Ty::F32, lanes = f32 || i->ty == Ty::V2F64;
+        bool f32 = i->ty == Ty::V128 && i->mem == Ty::F32, iv = i->ty == Ty::V128 && i->mem == Ty::I32,
+             lanes = f32 || i->ty == Ty::V2F64;
         u32 d = D(i, FS0), dbl = !f32;
         Inst* x = i->ops.empty() ? nullptr : i->ops[0];
         if (i->is_const(0)) {
@@ -4578,6 +4579,36 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (skip_[x->id] == Fold::Operand) swap(x, y);
             u32 a = F(x, FS0);
             a_.ins(vfmul_lane0(dbl, d, a, F(y->ops[0], FS1)));
+        } else if (f32 && is_fcompare(i->op)) {
+            u32 a = F(x, FS0), b = F(i->ops[1], FS1);
+            switch (i->op) {
+                case Op::FEq: a_.ins(vf3(vfcmeq, 0, d, a, b)); break;
+                case Op::FLt: a_.ins(vf3(vfcmgt, 0, d, b, a)); break;
+                case Op::FLe: a_.ins(vf3(vfcmge, 0, d, b, a)); break;
+                case Op::FGt: a_.ins(vf3(vfcmgt, 0, d, a, b)); break;
+                case Op::FGe: a_.ins(vf3(vfcmge, 0, d, a, b)); break;
+                default: fatal("internal: a64: vector compare '{}' not supported", op_name(i->op));
+            }
+        } else if (iv && i->op == Op::Not) {
+            a_.ins(vnot(d, F(x, FS0)));
+        } else if (i->op == Op::Select && i->ty == Ty::V128) {
+            u32 a = F(i->ops[1], FS0), b = F(i->ops[2], FS1), m = F(i->ops[0], FS2);
+            if (d == m) {
+                a_.ins(vbsl(d, a, b));
+            } else {
+                u32 t = d;
+                if (d == a || d == b) {
+                    t = FS0;
+                    if (t == m || t == a || t == b) t = FS1;
+                    if (t == m || t == a || t == b) t = FS2;
+                    a_.ins(vmov(t, m));
+                    a_.ins(vbsl(t, a, b));
+                    a_.ins(vmov(d, t));
+                } else {
+                    a_.ins(vmov(d, m));
+                    a_.ins(vbsl(d, a, b));
+                }
+            }
         } else if (lanes && i->op >= Op::FAdd && i->op <= Op::FDiv) {
             u32 a = F(x, FS0), b = F(i->ops[1], FS1);
             a_.ins(vop3(ops[int(i->op) - int(Op::FAdd)], dbl, d, a, b));

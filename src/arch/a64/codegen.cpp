@@ -4558,6 +4558,11 @@ void Executable::begin(IR::Module& m) {
         m.globals.push_back(std::move(lse));
     }
     if constexpr (target_os_macos) {
+        if (native_libc) {
+            a.ins(ldstp(false, false, 3, 29, 30, SP, -48));
+            a.ins(ldstp(false, false, 2, 19, 20, SP, 16));
+            a.ins(ldst_uimm(3, 0, false, 21, SP, 32));
+        }
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));
     } else {
         mov_addr(a, s_->entry.data, T0, s_->tcb, false, false);
@@ -4567,6 +4572,13 @@ void Executable::begin(IR::Module& m) {
     a.ins(movz(1, FP, 0));
     a.ins(movz(1, LR, 0));
     if constexpr (!target_os_macos) {
+        constexpr StringView gate = "__ftl_cpu_gate";
+        for (Function* f : m.funcs)
+            if (f->name.size() == gate.size() && f->name == gate && !f->is_runtime) {
+                a.ins(mov_sp(X0, SP));
+                emit_call(s_->entry, f);
+                break;
+            }
         a.ins(ldst_uimm(3, 1, false, X0, SP, 0));
         a.ins(add_imm(1, 1, SP, 8));
         a.ins(add_reg(1, 2, 1, X0, 0, 3));
@@ -4596,6 +4608,14 @@ void Executable::begin(IR::Module& m) {
         a.ins(ldst_uimm(2, 0, false, 5, T0, 0));
     }
     emit_call(s_->entry, m.main);
+    if constexpr (target_os_macos) {
+        if (native_libc) {
+            a.ins(ldst_uimm(3, 1, false, 21, SP, 32));
+            a.ins(ldstp(true, false, 2, 19, 20, SP, 16));
+            a.ins(ldstp(true, false, 1, 29, 30, SP, 48));
+            a.ins(ret());
+        }
+    }
     if (exit_fn) emit_call(s_->entry, exit_fn);
     a.ins(brk0());
 }

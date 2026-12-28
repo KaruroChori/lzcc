@@ -5425,7 +5425,8 @@ void Parser::file_scope_asm() {
         }
     };
     auto text_line = [&](StringView l) {
-        af.indirect |= (l.starts_with("call") || l.starts_with("jmp")) && l.contains('*');
+        af.indirect |= arch_info.arch == Arch::Riscv64 ? l.starts_with("jalr") || (l.starts_with("jr") && !l.ends_with("ra"))
+                                                       : (l.starts_with("call") || l.starts_with("jmp")) && l.contains('*');
         code += l, code += '\n';
         code_lines.push_back(loc.line);
         code_secs.push_back(text_sec);
@@ -5576,9 +5577,10 @@ void Parser::file_scope_asm() {
         if (aligning) {
             Vec<StringView> f = asm_split(arg, ',');
             u64 n = number(f[0]);
-            if (dir != ".p2align" && (n & (n - 1)))
+            bool power = dir == ".p2align" || (dir == ".align" && arch_info.arch == Arch::Riscv64);
+            if (!power && (n & (n - 1)))
                 fatal(loc, "file-scope asm: alignment not a power of 2 in '{}'", line);
-            u32 a = dir == ".p2align" ? u32{1} << min<u64>(n, 12) : max<u32>(u32(n), 1);
+            u32 a = power ? u32{1} << min<u64>(n, 12) : max<u32>(u32(n), 1);
             if (name.empty() || !bytes.empty()) {
                 if (!name.empty()) {
                     u8 fill = f.size() > 1 && !trim(f[1]).empty() ? u8(number(f[1])) : 0;
@@ -5668,6 +5670,7 @@ void Parser::file_scope_asm() {
     flush();
     for (const String& l : unset_labels) text_line(l + ":");
     if (code_lines.empty()) return;
+    constexpr bool riscv = arch_info.arch == Arch::Riscv64;
     if constexpr (!target_has_assembler)
         fatal(loc, "file-scope asm functions for target {} are not supported by FTLC yet", target_name());
     auto named_exec = [](const String& s) {
@@ -5689,7 +5692,8 @@ void Parser::file_scope_asm() {
             StringView one = nl == StringView::npos ? rest : rest.substr(0, nl);
             blob += one, blob += '\n';
             blob_lines.push_back(all_lines[line_i]);
-            indirect |= (one.starts_with("call") || one.starts_with("jmp")) && one.contains('*');
+            indirect |= riscv ? one.starts_with("jalr") || (one.starts_with("jr") && !one.ends_with("ra"))
+                              : (one.starts_with("call") || one.starts_with("jmp")) && one.contains('*');
             rest = nl == StringView::npos ? StringView() : rest.substr(nl + 1);
             ++line_i;
         }
@@ -5705,11 +5709,13 @@ void Parser::file_scope_asm() {
         String out;
         Vec<Pair<String, usize>> labels;
         usize code_align = 1, failed = 0;
-        String err = assemble_att(blob, out, &out_af.ext, &labels, &code_align, &failed);
+        String err;
+        if constexpr (riscv) err = assemble_rv(blob, out, &out_af.ext, &labels, &code_align, &failed);
+        else err = assemble_att(blob, out, &out_af.ext, &labels, &code_align, &failed);
         if (!err.empty())
             fatal(SrcLoc{out_af.lines[min(failed, out_af.lines.size() - 1)], 1},
                   "cannot assemble this file-scope asm: {}", err);
-        out += "\x0F\x0B";
+        out += riscv ? StringView("\x02\x90", 2) : StringView("\x0F\x0B", 2);
         lx_.strings.push_back(std::move(out));
         out_af.code = lx_.strings.size() - 1;
         out_af.host = arena().make<Func>();

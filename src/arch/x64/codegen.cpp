@@ -4055,6 +4055,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 return;
             case AsmOp::Isb:
             case AsmOp::Nop:
+            case AsmOp::FenceIo:
             case AsmOp::Rbit:
             case AsmOp::VirtualTimer:
             case AsmOp::ConstantP:

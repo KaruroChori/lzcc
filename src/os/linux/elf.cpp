@@ -17,7 +17,26 @@ constexpr u64 image_base = 0x400000;
 constexpr u32 elf_headers_size = 64 + 4 * 56, elf_dynamic_headers_size = 64 + 7 * 56;
 constexpr usize text_offset = target_os_windows ? os_info.max_page : (elf_headers_size + 15) & ~usize(15);
 constexpr u64 page = os_info.max_page;
-constexpr u32 elf_flags = 0;
+// RISC-V: compressed instructions, the double-float calling convention.
+constexpr u32 elf_flags = arch_info.arch == Arch::Riscv64 ? 5 : 0;
+
+constexpr u32 sht_riscv_attributes = 0x70000003;
+// The .riscv.attributes section: objdump takes the instruction set from it, and assumes rv64gc without one.
+[[maybe_unused]] String riscv_attributes() {
+    static constexpr StringView isa =
+        "rv64i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_v1p0_zicbop1p0_zicond1p0_zicsr2p0_zifencei2p0_zihintpause2p0_zfa1p0"
+        "_zca1p0_zcb1p0_zcd1p0_zba1p0_zbb1p0_zbs1p0";
+    String attrs;
+    attrs += '\x04', attrs += '\x10';  // Tag_RISCV_stack_align (ULEB128), 16
+    attrs += '\x05', attrs += isa, attrs += '\0';  // Tag_RISCV_arch (NTBS)
+    String out = "A";
+    StringView vendor("riscv\0", 6);
+    put_le(out, u32(4 + vendor.size() + 1 + 4 + attrs.size()));
+    out += vendor;
+    out += '\x01';  // Tag_File
+    put_le(out, u32(1 + 4 + attrs.size()));
+    return out += attrs;
+}
 
 struct NamedSection {
     String name;
@@ -129,6 +148,8 @@ struct SymbolData {
     put(strtab.data(), strtab.size());
     Vec<Pair<const char*, String>> extra;
     if (img.debug) extra = dwarf_sections(img, image_base + text_off, m, *sd.glob_addr);
+    usize n_debug = extra.size();
+    if constexpr (arch_info.arch == Arch::Riscv64) extra.push_back({".riscv.attributes", riscv_attributes()});
     Vec<usize> extra_off;
     for (auto& [name, bytes] : extra) {
         extra_off.push_back(base + tail.size());
@@ -171,7 +192,7 @@ struct SymbolData {
             sh(n_named[k], 1, ns.flags, ns.addr, ns.off, ns.size, 0, 0, ns.align, 0);
         }
     for (usize k = 0; k < extra.size(); ++k)
-        sh(n_extra[k], 1, 0, 0, extra_off[k], extra[k].second.size(), 0, 0, 1, 0);
+        sh(n_extra[k], k < n_debug ? 1 : sht_riscv_attributes, 0, 0, extra_off[k], extra[k].second.size(), 0, 0, 1, 0);
     sh(n_shstr, 3, 0, 0, shstr_off, shstr.size(), 0, 0, 1, 0);
     u16 shnum = u16(8 + n_named.size() + extra.size());
     auto patch = [&](usize at, auto v) { std::memcpy(&head[at], &v, sizeof v); };
@@ -249,7 +270,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         if (r.kind != RelocKind::Abs32 && r.kind != RelocKind::Rel32 && r.kind != RelocKind::GotPcRel
             && r.kind != RelocKind::GotTpOff && r.kind != RelocKind::TlsGd && r.kind != RelocKind::TpOff32
             && r.kind != RelocKind::A64MovAbs32
-            && r.kind != RelocKind::A64MovTpOff32 && r.kind != RelocKind::A64AdrPage21)
+            && r.kind != RelocKind::A64MovTpOff32 && r.kind != RelocKind::A64AdrPage21 && r.kind != RelocKind::RvHi20
+            && r.kind != RelocKind::RvTpHi20)
             continue;
         if (r.is_string) str_live[r.index] = 1;
         else if (!glob_live[r.index]) {
@@ -440,6 +462,32 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                 u32 scale = a64_lo12_scale(w);
                 if (addr & ((1u << scale) - 1)) fatal("internal: a misaligned low-12 relocation");
                 patch_or(r.at, u32((addr & 0xFFF) >> scale) << 10);
+                break;
+            }
+            case RelocKind::RvCall: {
+                if (r.func->text_pos < 0 && r.func->undefined) break;
+                if (r.func->text_pos < 0) fatal("internal: call to unemitted function '{}'", r.func->name);
+                i64 off = r.func->text_pos + r.addend - i64(r.at);
+                if (off >= i64{0x7FFFF800} || off < -i64{0x7FFFF800}) fatal("text too large for auipc");
+                patch_or(r.at, u32(off + 0x800) & 0xFFFFF000);
+                patch_or(r.at + 4, u32(off) << 20);
+                break;
+            }
+            case RelocKind::RvHi20:
+            case RelocKind::RvLo12I:
+            case RelocKind::RvLo12S:
+            case RelocKind::RvTpHi20:
+            case RelocKind::RvTpLo12I:
+            case RelocKind::RvTpLo12S: {
+                u64 addr = (r.is_string ? str_addr[r.index] : glob_addr[r.index]) + u64(r.addend);
+                bool tls = r.kind >= RelocKind::RvTpHi20;
+                i64 v = tls ? i64(addr - tcb_addr) : i64(addr);
+                // lui makes a signed 32-bit value.
+                if (v >= i64{0x7FFFF800} || v < -i64{0x7FFFF800})
+                    fatal(tls ? "thread-local data too large" : "data segment too large for absolute addressing");
+                if (r.kind == RelocKind::RvHi20 || r.kind == RelocKind::RvTpHi20) patch_or(r.at, u32(v + 0x800) & 0xFFFFF000);
+                else if (r.kind == RelocKind::RvLo12I || r.kind == RelocKind::RvTpLo12I) patch_or(r.at, u32(v) << 20);
+                else patch_or(r.at, (u32(v) & 0x1F) << 7 | (u32(v) >> 5 & 0x7F) << 25);
                 break;
             }
             case RelocKind::CallRel32: {

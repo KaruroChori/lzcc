@@ -38,11 +38,21 @@ static void check_registry() {
                 for (const char* b : v[j]->pragmas)
                     if (a && b && StringView(a) == b)
                         fatal("plugins '{}' and '{}' both provide the pragma '{}'", v[i]->name, v[j]->name, a);
+            for (const char* a : v[i]->include_prefixes)
+                for (const char* b : v[j]->include_prefixes)
+                    if (a && b && StringView(a) == b)
+                        fatal("plugins '{}' and '{}' both provide include prefix '{}'", v[i]->name, v[j]->name, a);
         }
     for (const Plugin* p : v)
         for (const char* name : p->pragmas)
             if (name && *name && !p->pragma)
                 fatal("plugin '{}' claims the pragma '{}' but has no pragma handler", p->name, name);
+    for (const Plugin* p : v)
+        for (const char* prefix : p->include_prefixes)
+            if (prefix) {
+                if (!*prefix) fatal("plugin '{}' claims an empty include prefix", p->name);
+                if (!p->include) fatal("plugin '{}' claims include prefix '{}' but has no include handler", p->name, prefix);
+            }
 }
 
 bool report(const Plugin* pl, const Vec<Message>& messages, SrcLoc fallback, const char* derive) {
@@ -208,6 +218,22 @@ const Plugin* find_provider(StringView path, const char** ext) {
             if (iequal(s, path.substr(path.size() - s.size())))
                 best = p, best_len = s.size(), ext ? void(*ext = e) : void();
         }
+    return best;
+}
+
+const Plugin* find_include_prefix(StringView name, StringView* prefix) {
+    check_registry();
+    const Plugin* best = nullptr;
+    StringView matched;
+    for (const Plugin* p : all())
+        for (const char* value : p->include_prefixes) {
+            if (!value || !*value) continue;
+            StringView candidate(value);
+            if (candidate.size() <= matched.size() || name.size() < candidate.size() || !name.starts_with(candidate)) continue;
+            best = p;
+            matched = candidate;
+        }
+    if (prefix) *prefix = matched;
     return best;
 }
 

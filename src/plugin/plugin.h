@@ -83,6 +83,17 @@ struct PragmaIn {
     Pos pos;
 };
 
+struct IncludeIn {
+    StringView name;
+    StringView prefix;
+    StringView from_dir;
+    bool angle = false;
+};
+struct IncludeOut : Diags {
+    String path;
+    Vec<String> dirs;
+};
+
 inline bool pragma_name(StringView text, StringView& name, StringView& rest) {
     const char* b = text.data();
     usize n = text.size(), i = 0;
@@ -318,6 +329,8 @@ struct Plugin {
     void (*provide)(const FileIn&, Out&) = nullptr;
     const char* pragmas[8] = {};
     void (*pragma)(const PragmaIn&, Out&) = nullptr;
+    const char* include_prefixes[8] = {};
+    void (*include)(const IncludeIn&, IncludeOut&) = nullptr;
     const char* derives[8] = {};
     void (*derive)(const DeriveIn&, Out&) = nullptr;
     void (*collect)(const Program&, StringView attr, Out&) = nullptr;
@@ -364,6 +377,7 @@ bool iequal(StringView a, StringView b);
 const Plugin* find_loader(StringView ext);
 const Plugin* find_provider(StringView path, const char** ext = nullptr);
 const Plugin* find_pragma(StringView name);
+const Plugin* find_include_prefix(StringView name, StringView* prefix = nullptr);
 const Plugin* find(StringView name);
 usize utf8_invalid(const u8* b, const u8* e);
 void add_uses(Vec<const Plugin*>& used);

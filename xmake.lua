@@ -90,6 +90,7 @@ local function helpers(os, io, path, hash, option, try, catch)
                 '#include "sql/sql.cpp"',
                 '#include "regex/re.cpp"',
                 '#include "omp/omp.cpp"',
+                '#include "git/git.cpp"',
                 ""
             }, "\n"))
         end

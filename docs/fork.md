@@ -205,6 +205,39 @@ WebAssembly freestanding builds can emit bare modules with explicit exports and 
 ftlc -ffreestanding -Wl,--export=entry -Wl,--max-memory=65536 module.c -o module.wasm
 ```
 
+## Git includes
+
+The compiler exposes include-prefix hooks for plugins. The bundled `git` plugin uses the `git:` prefix to fetch a
+header from a git repository and cache it locally. It is part of the plugin builds (`ftlc-plugins` / `lzcc-plugins`);
+a plain `ftlc`/`lzcc` without plugins reports `git:` includes as unresolved. This makes examples and small libraries
+usable without a manual checkout or `-I` flag:
+
+```c
+#include <git:github.com/KaruroChori/kd3@da0866e8c73f1e33eec4e3f88261725f81da0ddf#include/kd3/kd3.hpp>
+```
+
+The syntax is:
+
+```text
+#include <git:REPOSITORY[@REF]#PATH>
+```
+
+- `REPOSITORY` is a URL (`https://`, `ssh://`, `git://`, `file://`), an absolute local path, a GitHub shorthand
+  `github.com/owner/repo`, or `owner/repo`.
+- `REF` is optional and may be a branch, tag, or commit. Pin a commit for reproducible builds; without it the
+  repository's default branch is used.
+- `PATH` is relative to the repository root.
+
+Fetched repositories live under `$LZCC_GIT_CACHE` (or `$FTLC_GIT_CACHE`, then `$XDG_CACHE_HOME/lzcc/git`, then
+`~/.cache/lzcc/git`). Directories containing the header are added to the include search path so nested
+`<...>`/`"..."` includes in the fetched library resolve as usual. `git` must be installed; network access is only
+needed when a repository/ref is not already cached. Host builds (x86-64 and arm64 Linux) fetch as needed; the
+Windows-hosted compiler does not provide the plugin. A WebAssembly-hosted compiler cannot spawn `git`, so its git
+plugin resolves headers that were preloaded into a cache directory named by `$LZCC_GIT_CACHE`.
+
+Plugins register an include prefix with `.include_prefixes` and handle it with `.include` (see
+[Plugins](plugins.md#include-prefixes)).
+
 ## Plugins and pragmas
 
 Plugins are compiled into the compiler binary; they are not loaded at run time. Build `ftlc-plugins` with `sh plugins/build.sh`, then use that binary directly or as the `lzcc` personality (copy or symlink it as `lzcc`). The `lzcc` driver forwards plugin options to the compiler backend:

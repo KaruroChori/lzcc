@@ -179,7 +179,8 @@ struct alignas(64) Inst {
     bool crossing : 1 = false;
     bool int_addr : 1 = false;
     bool call_copy : 1 = false;
-    bool spare : 2 = false;
+    bool func_addr : 1 = false;
+    bool spare : 1 = false;
     bool fresh = false;
     bool lifetime = false;
     u8 tbaa = 0;
@@ -412,6 +413,10 @@ struct Function {
     void* code = nullptr;
     void* memo = nullptr;
     i64 text_pos = -1, table_pos = -1;
+    i32 address_arg = -1;   // of an undefined function: calls go to the address in this word of its stack arguments
+    Function* alias_of = nullptr;
+    u32 alias_off = 0;
+    String section;
     u64 written_params = ~u64{0};
     u64 target_isa = 0;
     u64 low_isa = 0;
@@ -419,6 +424,8 @@ struct Function {
     i8 allocator = -1;
     bool reachable = false;
     bool avx512_target = false;
+    bool variadic = false;
+    u32 fixed_params = 0;
     u32 decl_line = 0;
     Vec<u8> restrict_params;
     Vec<u32> deref_params;
@@ -761,6 +768,8 @@ struct Global {
     bool exported = false;
     bool weak = false;
     bool common = false;
+    bool imported = false;   // (--native-object) the address of the C library's object of this name
+    String section;
     struct Reloc {
         u32 offset;
         i32 string_index;
@@ -789,6 +798,13 @@ struct Module {
     Vec<Function*> funcs;
     Unique<UnorderedMap<const Function*, Vec<AsmFix>>> asm_fixes;
     Vec<Global> globals;
+    struct NamedSym {
+        String name;
+        i64 offset = 0;
+        i32 global = -1;
+        u32 size = 0;
+    };
+    Vec<NamedSym> named_syms;
     Vec<String> strings;
     Vec<u8> written_globals;
     Vec<u8> address_taken_globals;
@@ -815,6 +831,7 @@ struct Module {
     UnorderedMap<const Function*, Pair<String, String>> host_imports;
     Vec<Pair<Function*, String>> host_exports;
     i64 fn_ids = 0;
+    Vec<Function*> fn_entries;   // what the host calls for a function pointer, by its number from first_fn; or null
     Vec<i32> const_pool;
     UnorderedMap<u64, Vec<i32>> const_pool_index;
     Vec<DebugType> debug_types;

@@ -293,7 +293,8 @@ template <class T> struct __ftl_mv_ptr {
   T&& operator[](long i) const { return static_cast<T&&>(p[i]); }
 };
 template <bool End = false, class V, class It> void __ftl_insert_range(V& v, long at, It f, It l) {
-  if constexpr (requires { l - f; } && !__builtin_ftl_lvalue(*declval<It&>())) {
+  // A sized forward range can support subtraction without supporting indexing.
+  if constexpr (requires { l - f; } && (!requires { f[0L]; } || !__builtin_ftl_lvalue(*declval<It&>()))) {
     long k = l - f;
     if (k > 0) __ftl_insert_k<End>(v, at, k, __ftl_fwd_at<It>{f, f});
     return;
@@ -672,6 +673,9 @@ void __ftl_throw_bad_function_call() { throw bad_function_call(); }
 void* __ftl_callable_manage(long id, void* obj, int op);
 class type_info;
 [[ftl::hooks(fn_base = __ftl_function_base, fn_id = __id, fn_obj = __obj, fn_x = __x)]];
+// std::function where its name alone is a template argument.
+template <class F> using __ftl_function_t = std::function<F>;
+template <class F> using __ftl_move_only_function_t = std::move_only_function<F>;
 template <class S> struct __ftl_function_base;
 template <class R, class... A> struct __ftl_function_base<R(A...)> {
   using __ftl_relocatable = void;

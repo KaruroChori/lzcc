@@ -65,7 +65,7 @@ functions that still need call or data relocations after optimization. This chec
 compatibility, pointer use or runtime assumptions. The caller must supply the correct signature and
 alignment. This mode skips the build cache.
 
-On Apple Silicon, run `tests/emit-function.sh /path/to/ftlc` to link the bytes into a native test
+On Apple Silicon, the `emit-function.sh` case in the [lzcc-tests](https://github.com/KaruroChori/lzcc-tests) repository links the bytes into a native test
 caller and check both the results and rejected inputs.
 
 ## Speed

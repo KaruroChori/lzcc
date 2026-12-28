@@ -705,6 +705,7 @@ struct Func {
     bool rt_vol = false;
     bool uses_alloca = false;
     bool always_inline = false;
+    bool deferred = false;
     bool conv_by_name = false;
     u8 lib_nodiscard = 0;
     u16 attrs = 0;

@@ -21,8 +21,11 @@ is used like `ftlc`, and is as fast; it can also be copied or symlinked as `lzcc
 runtime code that the second one carries, as in [build from source](build.md). Set `FTLC` to build with an
 `ftlc` that is not on the `PATH`.
 
-`plugins/ftlc_plugins.inc` lists the plugins to build in. The script writes it with all six (json, csv,
-toml, sql, re, omp) when it is missing: leave some out, or add your own, and run the script again.
+Building with xmake also produces plugin-enabled compilers by default and installs them as `lzcc-plugins` and
+`ftlc-plugins`; use `xmake f --plugins=n` to skip them. See [build from source](build.md#with-xmake).
+
+`plugins/ftlc_plugins.inc` lists the plugins to build in. Both build paths write it with all six (json, csv,
+toml, sql, re, omp) when it is missing: leave some out, or add your own, and rebuild.
 
 ## data: JSON, CSV and TOML
 

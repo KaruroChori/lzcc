@@ -2711,7 +2711,8 @@ class Lowerer {
     Inst* vector_builtin(Expr* e) {
         if (!e->fn->runtime) return nullptr;
         StringView n = interner().name(e->fn->name);
-        if (n.size() < 15 || n[0] != '_' || (n[14] != 'v' && n[14] != 'y' && n[14] != 'z')
+        bool a64 = n.starts_with("__builtin_ftl_a64_");
+        if (n.size() < 15 || n[0] != '_' || (!a64 && n[14] != 'v' && n[14] != 'y' && n[14] != 'z')
             || !n.starts_with("__builtin_ftl_"))
             return nullptr;
         auto constant = [&](Expr* a) {
@@ -2742,6 +2743,95 @@ class Lowerer {
             Inst* st = emit(Op::Store, Ty::None, {p, v});
             st->mem = v->ty;
         };
+        if (a64) {
+            auto arg = [&](usize k) { return value(e->cargs()[k]); };
+            if (n == "__builtin_ftl_a64_vload" && e->cargs().size() == 2) {
+                Inst* d = arg(0);
+                Inst* l = vload_t(arg(1), Ty::V128);
+                vstore(d, l);
+                return d;
+            }
+            if (n == "__builtin_ftl_a64_vstore" && e->cargs().size() == 2) {
+                Inst* p = arg(0);
+                vstore(p, vload_t(arg(1), Ty::V128));
+                return p;
+            }
+            if (n == "__builtin_ftl_a64_vsplat_f" && e->cargs().size() == 2) {
+                Inst* d = arg(0);
+                Inst* x = arg(1);
+                if (x->ty == Ty::F64) x = emit(Op::FTrunc, Ty::F32, {x});
+                Inst* r = emit(Op::Splat, Ty::V128, {x});
+                r->imm = 0, r->mem = Ty::F32;
+                vstore(d, r);
+                return d;
+            }
+            if (n == "__builtin_ftl_a64_vsplat_u" && e->cargs().size() == 2) {
+                Inst* d = arg(0);
+                Inst* x = arg(1);
+                Inst* r = emit(Op::Splat, Ty::V128, {x});
+                r->imm = 0, r->mem = Ty::I32;
+                vstore(d, r);
+                return d;
+            }
+            if (n == "__builtin_ftl_a64_vbin" && e->cargs().size() == 4) {
+                i64 op = constant(e->cargs()[0]);
+                Inst* d = value(e->cargs()[1]);
+                Inst* a = vload_t(value(e->cargs()[2]), Ty::V128);
+                Inst* b = vload_t(value(e->cargs()[3]), Ty::V128);
+                Inst* r = nullptr;
+                auto bin = [&](Op o, Ty lane) {
+                    r = emit(o, Ty::V128, {a, b});
+                    r->mem = lane;
+                };
+                switch (op) {
+                    case 0: bin(Op::FAdd, Ty::F32); break;
+                    case 1: bin(Op::FSub, Ty::F32); break;
+                    case 2: bin(Op::FMul, Ty::F32); break;
+                    case 3: bin(Op::FDiv, Ty::F32); break;
+                    case 4: bin(Op::FMin, Ty::F32); break;
+                    case 5: bin(Op::FMax, Ty::F32); break;
+                    case 6:
+                    case 7: {
+                        r = emit(op == 6 ? Op::FAbs : Op::FNeg, Ty::V128, {a});
+                        r->mem = Ty::F32;
+                        break;
+                    }
+                    case 8: bin(Op::FEq, Ty::F32); break;
+                    case 9: bin(Op::FLt, Ty::F32); break;
+                    case 10: bin(Op::FLe, Ty::F32); break;
+                    case 11: bin(Op::FGt, Ty::F32); break;
+                    case 12: bin(Op::FGe, Ty::F32); break;
+                    case 13: bin(Op::And, Ty::I32); break;
+                    case 14: bin(Op::Or, Ty::I32); break;
+                    case 15: bin(Op::Xor, Ty::I32); break;
+                    case 16: {
+                        Inst* nb = emit(Op::Not, Ty::V128, {b});
+                        nb->mem = Ty::I32;
+                        r = emit(Op::And, Ty::V128, {a, nb});
+                        r->mem = Ty::I32;
+                        break;
+                    }
+                    case 17:
+                        r = emit(Op::Not, Ty::V128, {a});
+                        r->mem = Ty::I32;
+                        break;
+                    default: fatal(e->loc, "internal: unknown AArch64 NEON operation {}", op);
+                }
+                vstore(d, r);
+                return d;
+            }
+            if (n == "__builtin_ftl_a64_vsel" && e->cargs().size() == 4) {
+                Inst* d = arg(0);
+                Inst* m = vload_t(arg(1), Ty::V128);
+                Inst* a = vload_t(arg(2), Ty::V128);
+                Inst* b = vload_t(arg(3), Ty::V128);
+                Inst* r = emit(Op::Select, Ty::V128, {m, a, b});
+                r->mem = Ty::F32;
+                vstore(d, r);
+                return d;
+            }
+            fatal(e->loc, "internal: unknown AArch64 vector builtin '{}'", n);
+        }
         if ((n == "__builtin_ftl_vop" && e->cargs().size() == 4)
             || (n == "__builtin_ftl_vop3" && e->cargs().size() == 5)) {
             i64 enc = constant(e->cargs()[0]);

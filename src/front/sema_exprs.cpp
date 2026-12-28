@@ -1033,6 +1033,7 @@ static void check_vector_shape(const Type* elem, i64 bytes, SrcLoc loc) {
 }
 
 Type* Parser::cxx_gvec(Type* elem, i64 bytes, SrcLoc loc) {
+    if (bytes == dependent_vector_bytes && in_pattern_) return dep_type();
     check_vector_shape(elem, bytes, loc);
     prog_.gnu_vectors = true;
     const Entry* e = lookup_q(qual_std, S___ftl_gvec);
@@ -1058,6 +1059,7 @@ bool Parser::vec_shape(Type* t, Type*& elem, i64& n) {
 }
 
 Type* Parser::gnu_vector(Type* elem, i64 bytes, SrcLoc loc) {
+    if (bytes == dependent_vector_bytes && in_pattern_) return dep_type();
     check_vector_shape(elem, bytes, loc);
     prog_.gnu_vectors = true;
     String key = Types::str(elem) + "," + std::to_string(bytes);

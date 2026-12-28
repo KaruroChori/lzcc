@@ -1341,7 +1341,7 @@ Expr* Parser::vector_from_list(Expr* v, Expr* list) {
     }
     if (cxx() && !reassign && list->args().size() >= 2 && list->args()[0]->kind != ExprKind::InitList)
         if (const Type* tag = Types::unqual(unref(list->args()[0]->ty));
-            tag->is_struct() && tag->sd && interner().name(tag->sd->name) == "from_range_t") {
+            tag->is_struct() && tag->sd && !tag->sd->user_class && interner().name(tag->sd->name) == "from_range_t") {
             Vec<Expr*> args = list->args();
             return vector_init_at([&] { return v; }, v->ty, args, nullptr, list->loc);
         }

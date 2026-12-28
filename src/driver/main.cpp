@@ -2637,8 +2637,9 @@ void link_summary(const Ftl::Program& prog, bool cxx, Unit& u) {
     }
     for (const Ftl::Var* g : prog.globals)
         if (!g->weak_undef && (!g->undefined || g->referenced)) add(g->undefined ? u.undefs : u.defs, Ftl::interner().name(g->name));
-    for (u32 sym : prog.asm_defs) add(u.defs, Ftl::interner().name(sym));
-    u.summarized = true;
+   for (u32 sym : prog.asm_defs) add(u.defs, Ftl::interner().name(sym));
+   for (u32 n : prog.asm_undefs) add(u.undefs, Ftl::interner().name(n));
+   u.summarized = true;
 }
 
 void lines(StringView t, auto&& each) {

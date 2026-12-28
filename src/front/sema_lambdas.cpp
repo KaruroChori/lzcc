@@ -874,11 +874,14 @@ Expr* Parser::generic_lambda(LambdaCtx* L, Vec<Pair<u32, Var*>>& init_vars, SrcL
                 if (v->global || interner().name(sym).starts_with("__")) continue;
                 if (!v->bf() && !owns_var(fn_, v) && !mentioned(sym)) see_unevaluated(v);
                 if (v->bf() ? !v->bf()->bit_width || v->bf_obj()->global : !in_lambda || owns_var(fn_, v)) continue;
-                if ((v->name != S_this && !mentioned(sym)) || constexpr_image_of_.contains(v)) continue;
-                if (in_lambda && !can_capture(v, lambdas_.size() - 1)) continue;
+                const bool self = v->name == S_this || sym == S_this;
+                if ((!self && !mentioned(sym)) || constexpr_image_of_.contains(v)) continue;
+                if (in_lambda && !self && !can_capture(v, lambdas_.size() - 1)) continue;
                 if (v->bf() && L->default_ref)
                     fatal(loc, "cannot bind bit-field '{}' to a reference", String(interner().name(sym)));
-                if (!captured(v)) caps.push_back({v, L->default_ref && v->name != S_this});
+                if (captured(v)) continue;
+                if (self && v->name != S_this) g->renames.push_back({v, S_this});
+                caps.push_back({v, L->default_ref && !self});
             }
     }
     for (auto& [sym, tv] : init_vars)

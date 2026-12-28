@@ -660,8 +660,8 @@ class Parser {
     };
     struct MetaInfo {
         enum Kind : u8 { Type, Member, Annotation, Function, Param, Enumerator, Namespace, Template } kind = Type;
-        Type* type = nullptr;
-        Type* owner = nullptr;
+        Ftl::Type* type = nullptr;
+        Ftl::Type* owner = nullptr;
         u32 field = 0;
         Expr* expr = nullptr;
         Func* fn = nullptr;

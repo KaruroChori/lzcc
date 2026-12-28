@@ -30,6 +30,27 @@ build/stage2 $flags $memo -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage
 compiler with GCC 14 or later: `g++ -std=c++23 -O0 -w -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage0`
 (and `mkembed`, `mkimage` with g++ the same way), then use `build/stage0` for stage 1.
 
+## With xmake
+
+A stock xmake 3.x installation can build and install the compiler from a fresh checkout, without a preinstalled
+`lzcc` or `ftlc`:
+
+```sh
+xmake
+xmake install -o ~/.local
+```
+
+The script uses xmake's configured host C++ compiler for the bridge build (GCC 14+ or an equivalent C++23
+Clang), then performs the staged self-hosted build, records the runtime memo, and checks that stages 2 and 3 are
+identical. It builds the normal and plugin-enabled variants by default and installs:
+
+- `bin/lzcc` and the compatibility symlink `bin/ftlc`;
+- `bin/lzcc-plugins` and the compatibility symlink `bin/ftlc-plugins`.
+
+Use `xmake f --plugins=n` to skip building the plugin variants, `xmake -r` to force a full rebuild, and
+`xmake clean` to remove the generated `build/xmake` tree. Existing builds are skipped when the sources and host
+compiler are unchanged.
+
 ## Other targets
 
 Targets: `x64-linux`, `a64-linux`, `a64-macos`, `x64-windows`, `wasm64-wasi`, `wasm32-wasi`. For example

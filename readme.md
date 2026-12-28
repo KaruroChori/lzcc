@@ -12,7 +12,7 @@
 - **Shared `libftlc.so` and DSOs**: `lzcc -shared` builds or reuses a cached shared runtime and links modules against it; `-fPIC` module objects can be loaded with `dlopen` without exporting runtime symbols from the main executable.
 - **Runtime symbol forwarding**: forward selected runtime symbols to host libc or custom symbols with `--forward-profile`, `--forward-symbol`, and `--no-forward`. A default `libc` profile is embedded in the driver to allow interop with native stuff.
 - **Freestanding builds**: `-ffreestanding` (and no-runtime aliases) omits the hosted runtime, provides a minimal freestanding prelude, supports custom entries with `-e`/`--entry`, runtime-free native objects, and bare WebAssembly modules on x86-64/AArch64 Linux and WASI.
-- **Plugin pragmas and OpenMP stub**: plugins can claim and handle `#pragma` / `_Pragma` names; the default `ftlc-plugins` build includes a serial OpenMP pragma stub.
+- **Plugin pragmas and OpenMP stub**: plugins can claim and handle `#pragma` / `_Pragma` names; the plugin-enabled builds (`lzcc-plugins` / `ftlc-plugins`) include a serial OpenMP pragma stub.
 - **Experimental C++26 reflection**: `-std=c++26 -freflection` enables `<meta>`, `^^` type reflection, `[: :]` splices, `[[=...]]` annotations, `template for`, and consteval reflection queries. The tested subset has been validated on real projects (including `reflite` and `mcpp`); this is not yet the complete C++26 reflection standard.
 - **Fork-managed updates**: `ftlc upgrade` is disabled because updates come from the fork.
 
@@ -20,12 +20,21 @@ See [Fork guide](docs/fork.md) for examples, environment variables, and current 
 
 ## Build
 
-Build the fork from source using [docs/build.md](docs/build.md). The driver selects its personality from `argv[0]`; a symlink or copy named `lzcc` enables the GCC/Clang-compatible workflow:
+Build and install the fork with stock xmake:
+
+```sh
+xmake
+xmake install -o ~/.local
+```
+
+This installs `lzcc`, the `ftlc` compatibility symlink, and their plugin-enabled variants (`lzcc-plugins` and `ftlc-plugins`). See [docs/build.md](docs/build.md) for the manual staged build and xmake options. The driver selects its personality from `argv[0]`; a symlink or copy named `lzcc` enables the GCC/Clang-compatible workflow:
 
 ```sh
 ln -sf build/stage2 build/lzcc
 ./build/lzcc hello.c -o hello
 ```
+
+For xmake projects that use lzcc as their compiler, see [Using lzcc with Xmake](docs/fork.md#using-lzcc-with-xmake).
 
 The upstream FTLC installer (`curl https://ftlc.sh`) installs upstream binaries, not the fork features described in [docs/fork.md](docs/fork.md).
 

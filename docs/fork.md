@@ -240,6 +240,26 @@ Self-update is disabled in the fork: `ftlc upgrade` reports that lzcc is updated
 
 For maintainers, upstream releases are synchronized with merge commits so upstream history and tags remain ancestors of the fork's `master`; backup branches are kept for rewritten work.
 
+## Using lzcc with Xmake
+
+The repository includes an `lzcc` toolchain definition for ordinary stock xmake projects; no custom xmake build
+is required. Install the compiler as described in [Build from source](build.md), then either include the toolchain
+directly in a project's `xmake.lua`:
+
+```lua
+includes("/path/to/lzcc/xmake/toolchains/lzcc/xmake.lua")
+
+set_toolchains("lzcc")
+```
+
+or copy/symlink `xmake/toolchains/lzcc` into `~/.xmake/toolchains/lzcc` and select it with
+`set_toolchains("lzcc")` or `xmake f --toolchain=lzcc`. The toolchain finds `lzcc` on `PATH`, or uses the binary
+named by the `LZCC` environment variable:
+
+```sh
+LZCC="$HOME/.local/bin/lzcc" xmake
+```
+
 ## Current scope
 
 - Native object, module, and shared-runtime output is currently x86-64 Linux.

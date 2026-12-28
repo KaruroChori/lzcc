@@ -13,6 +13,7 @@
 - **Runtime symbol forwarding**: forward selected runtime symbols to host libc or custom symbols with `--forward-profile`, `--forward-symbol`, and `--no-forward`. A default `libc` profile is embedded in the driver to allow interop with native stuff.
 - **Freestanding builds**: `-ffreestanding` (and no-runtime aliases) omits the hosted runtime, provides a minimal freestanding prelude, supports custom entries with `-e`/`--entry`, runtime-free native objects, and bare WebAssembly modules on x86-64/AArch64 Linux and WASI.
 - **Plugin pragmas and OpenMP stub**: plugins can claim and handle `#pragma` / `_Pragma` names; the default `ftlc-plugins` build includes a serial OpenMP pragma stub.
+- **Experimental C++26 reflection**: `-std=c++26 -freflection` enables `<meta>`, `^^` type reflection, `[: :]` splices, `[[=...]]` annotations, `template for`, and consteval reflection queries. The tested subset has been validated on real projects (including `reflite` and `mcpp`); this is not yet the complete C++26 reflection standard.
 - **Fork-managed updates**: `ftlc upgrade` is disabled because updates come from the fork.
 
 See [Fork guide](docs/fork.md) for examples, environment variables, and current limitations.

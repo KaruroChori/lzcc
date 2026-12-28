@@ -179,6 +179,7 @@ bool Parser::is_type_start(usize k) const {
                         return true;
                 return names_type(lookup_in(u32(q), peek(qe).sym));
             }
+        case Tok::LBrack: return cxx() && peek(k + 1).kind == Tok::Colon;
         case Tok::Ident: {
             const Entry* e;
             usize rlen;
@@ -1403,6 +1404,7 @@ bool Parser::elaborated_template_id(usize k) const {
 }
 
 Type* Parser::struct_spec() {
+    usize struct_from = pos_;
     bool is_union = is_ident(S_union);
     u32 pragma_pack = peek().suffix;
     SrcLoc loc = next().loc();
@@ -1605,6 +1607,7 @@ Type* Parser::struct_spec() {
         st->sd->def_pos = u32(pos_), st->sd->def_unit = u32(tu_count_);
         if (cxx_td_key && cxx()) tags_.try_emplace(cxx_td_key, st);
         packed_body_ = packed ? packed_attr : pragma_pack;
+        attach_annotations(st->sd, struct_from, pos_);
         class_body(st, name);
         for (;;) {
             while (is_ident(S___ftl_packed)) next();
@@ -2429,6 +2432,8 @@ bool Parser::knr_definition(usize open) {
 }
 
 Type* Parser::type_name() {
+    if (is(Tok::KwTypename) && peek(1).kind == Tok::LBrack && peek(2).kind == Tok::Colon) next();
+    if (is(Tok::LBrack) && peek(1).kind == Tok::Colon) return splice_type(peek().loc());
     if (Type* t = lone_type_id()) return t;
     named_type_id_ = 0;
     DeclSpec ds = decl_spec();

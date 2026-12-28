@@ -1234,6 +1234,17 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 else if (t[j].kind == Tok::RBrack || t[j].kind == Tok::RParen) --d;
                 ++j;
             }
+            if (j + 1 < t.size() && i + 2 < j && t[i + 2].kind == Tok::Assign) {
+                if (!(cxx && Ftl::lex_options.cxx26 && Ftl::lex_options.reflection))
+                    fatal(t[i].loc(), "annotations are only available in C++26 with '-freflection'");
+                LexResult::AnnotationRec rec;
+                rec.at = u32(w);
+                rec.loc = t[i].loc();
+                rec.toks.assign(t.begin() + i + 3, t.begin() + j);
+                lx.annotations.push_back(std::move(rec));
+                i = j + 2;
+                continue;
+            }
             if (j + 1 < t.size() && cxx && has_plugin_attribute(t, i + 2, j)) {
                 lx.plugin_attr_lists = true;
                 usize rest = split_plugin_attributes(t, i, j, kept);

@@ -1475,6 +1475,170 @@ bool Parser::member_ptr_declarator_ahead(usize k) {
     return false;
 }
 
+Expr* Parser::reflect_type_expr(SrcLoc loc) {
+    next();
+    next();
+    usize start = pos_;
+    usize p = pos_;
+    bool global = false;
+    if (toks_[p].kind == Tok::ColonColon) global = true, ++p;
+    Vec<u32> segs;
+    bool path_ok = true, angle = false;
+    for (;;) {
+        if (toks_[p].kind != Tok::Ident) { path_ok = false; break; }
+        segs.push_back(toks_[p].sym);
+        ++p;
+        if (toks_[p].kind == Tok::Lt) { angle = true; break; }
+        if (toks_[p].kind == Tok::ColonColon) { ++p; continue; }
+        break;
+    }
+    Tok after = toks_[p].kind;
+    if (after == Tok::Amp || after == Tok::AmpAmp || after == Tok::Star || after == Tok::LParen
+        || after == Tok::LBrack || after == Tok::Lt)
+        path_ok = false;
+    u64 info = 0;
+    if (path_ok && !angle && !segs.empty()) {
+        u32 ns = 0;
+        Type* cur = nullptr;
+        bool ok = true;
+        for (usize si = 0; si < segs.size() && ok; ++si) {
+            u32 sym = segs[si];
+            bool last = si + 1 == segs.size();
+            if (cur) {
+                Type* ct = Types::unqual(cur);
+                if (ct->is_enum) {
+                    const EnumDef* d = enum_def(ct);
+                    if (!d) { ok = false; break; }
+                    for (usize i = 0; d && i < d->scope.size(); ++i)
+                        if (d->scope[i].first == sym) {
+                            if (!last) { ok = false; break; }
+                            info = meta_enumerator_info(ct, u32(i));
+                            break;
+                        }
+                    if (!info) ok = false;
+                    break;
+                }
+                if (!ct->is_struct() || !ct->sd) { ok = false; break; }
+                if (Type* nt = ct->sd->nested_named(sym); nt && !last) { cur = nt; continue; }
+                if (Type* nt = ct->sd->nested_named(sym); nt) { info = meta_type_info(nt); break; }
+                for (auto& [n, td] : ct->sd->nested_templates)
+                    if (n == sym) {
+                        if (!last) { ok = false; break; }
+                        info = meta_template_info(td);
+                        break;
+                    }
+                if (info) break;
+                Func* mf = nullptr;
+                for (Func* m : ct->sd->methods.vec)
+                    if (m && m->method == sym && !m->is_ctor && sym != S_dtor) { mf = m; break; }
+                if (mf) {
+                    if (!last) { ok = false; break; }
+                    info = meta_function_info(mf);
+                    break;
+                }
+                u32 fi = 0;
+                bool found_field = false;
+                for (; fi < ct->sd->fields.size(); ++fi)
+                    if (ct->sd->fields[fi].name == sym) { found_field = true; break; }
+                if (found_field) {
+                    if (!last) { ok = false; break; }
+                    info = meta_member_info(ct, fi);
+                    break;
+                }
+                ok = false;
+                break;
+            }
+            const Entry* e = nullptr;
+            if (si == 0 && !global) e = lookup(sym);
+            else e = lookup_in(ns, sym, false);
+            if (!e) { ok = false; break; }
+            switch (e->kind) {
+                case EntryKind::Namespace:
+                    ns = u32(e->value);
+                    if (last) info = meta_namespace_info(ns);
+                    break;
+                case EntryKind::Type: {
+                    Type* t = static_cast<Type*>(e->p);
+                    if (last) info = meta_type_info(t);
+                    else cur = t;
+                    break;
+                }
+                case EntryKind::Template:
+                    if (!last) { ok = false; break; }
+                    info = meta_template_info(static_cast<TemplateDef*>(e->p));
+                    break;
+                case EntryKind::Func:
+                    if (!last) { ok = false; break; }
+                    info = meta_function_info(static_cast<Func*>(e->p));
+                    break;
+                case EntryKind::EnumConst: {
+                    if (!last) { ok = false; break; }
+                    Type* et = static_cast<Type*>(e->p);
+                    if (!et) { ok = false; break; }
+                    const EnumDef* d = enum_def(Types::unqual(et));
+                    if (!d) d = enum_def(et);
+                    u32 idx = 0;
+                    bool found = false;
+                    if (d)
+                        for (; d && idx < d->scope.size(); ++idx)
+                            if (d->scope[idx].first == sym) { found = true; break; }
+                    if (!found) { ok = false; break; }
+                    info = meta_enumerator_info(et, idx);
+                    break;
+                }
+                default: ok = false; break;
+            }
+            if (!ok || (info && last)) break;
+        }
+        if (ok && info) {
+            pos_ = p;
+            return int_lit(i64(info), ulong_type, loc);
+        }
+    }
+    pos_ = start;
+    Type* t = type_name();
+    return int_lit(i64(meta_type_info(t)), ulong_type, loc);
+}
+
+Expr* Parser::splice_expr(SrcLoc loc) {
+    if (!reflection_enabled()) fatal(loc, "reflection splices are only available in C++26 with '-freflection'");
+    expect(Tok::LBrack);
+    expect(Tok::Colon);
+    Func* save_fn = fn_;
+    usize tmark = temps_.size();
+    if (!fn_ && cxx()) fn_ = global_init_func();
+    Expr* e = expression();
+    if (!save_fn && temps_.size() > tmark) temps_.resize(tmark);
+    fn_ = save_fn;
+    expect(Tok::Colon);
+    expect(Tok::RBrack);
+    return e;
+}
+
+Expr* Parser::resolve_expression_splice(SrcLoc loc, Expr* raw) {
+    i64 v = 0;
+    if (raw->kind == ExprKind::Int) v = raw->ival;
+    else if (!const_eval(raw, &v)) return raw;
+    const MetaInfo* mi = meta_info(u64(v));
+    if (!mi) return raw;
+    if (mi->kind == MetaInfo::Enumerator) {
+        Type* et = mi->type;
+        const EnumDef* d = et ? enum_def(Types::unqual(et)) : nullptr;
+        if (!d && et) d = enum_def(et);
+        if (!d || mi->field >= d->scope.size()) fatal(loc, "reflection splice does not name an enumerator");
+        return int_lit(d->scope[mi->field].second, et, loc);
+    }
+    if (mi->kind == MetaInfo::Function) {
+        Func* f = mi->fn;
+        if (!f) fatal(loc, "reflection splice does not name a function");
+        if (f->cls && !f->is_static) fatal(loc, "member function splice requires '&'");
+        deduce_ret_now(f);
+        use(f);
+        return fn_ref(f, loc);
+    }
+    return raw;
+}
+
 Expr* Parser::builtin_operand(Expr* a, bool integral, SrcLoc loc) {
     if (!cxx() || !unref(a->ty)->is_struct()) return a;
     Func* m = arith_conversion(a, integral);
@@ -1539,6 +1703,12 @@ Expr* Parser::unary_full() {
     bool clit_static = false;
     bool ts1 = false;
     switch (peek().kind) {
+        case Tok::Caret:
+            if (peek(1).kind == Tok::Caret) {
+                if (!reflection_enabled()) fatal(loc, "reflection is only available in C++26 with '-freflection'");
+                return reflect_type_expr(loc);
+            }
+            break;
         case Tok::Minus:
         case Tok::Bang:
         case Tok::Tilde:
@@ -1568,6 +1738,32 @@ Expr* Parser::unary_full() {
             break;
         case Tok::Amp: {
             next();
+            if (cxx() && is(Tok::LBrack) && peek(1).kind == Tok::Colon) {
+                if (!reflection_enabled()) fatal(loc, "reflection is only available in C++26 with '-freflection'");
+                Expr* raw = splice_expr(loc);
+                i64 v = 0;
+                if (raw->kind == ExprKind::Int) v = raw->ival;
+                else if (!const_eval(raw, &v)) fatal(raw->loc, "reflection splice is not a constant expression");
+                const MetaInfo* mi = meta_info(u64(v));
+                if (!mi) fatal(loc, "reflection splice does not name an entity");
+                if (mi->kind == MetaInfo::Function) {
+                    Func* f = mi->fn;
+                    if (!f) fatal(loc, "reflection splice does not name a function");
+                    if (f->cls && !f->is_static) return member_fn_pointer(f, f->cls, loc);
+                    deduce_ret_now(f);
+                    use(f);
+                    return func_address(f, loc);
+                }
+                if (mi->kind == MetaInfo::Member && mi->owner && mi->owner->is_struct() && mi->owner->sd
+                    && mi->field < mi->owner->sd->fields.size()) {
+                    const Field& fld = mi->owner->sd->fields[mi->field];
+                    if (fld.bit_width) fatal(loc, "cannot take the address of a bit-field");
+                    u8 cv = u8((fld.is_const ? Type::cv_const : 0) | (fld.is_volatile ? Type::cv_volatile : 0));
+                    Type* mty = cv && cxx() ? Types::qual(fld.ty, cv) : fld.ty;
+                    return int_lit(fld.offset + 1, member_ptr_type(mi->owner, mty), loc);
+                }
+                fatal(loc, "address of reflection splice is not a function or data member");
+            }
             if (cxx())
                 if (Expr* pm = member_pointer(loc)) return pm;
             usize sv_amp = amp_pos_;
@@ -2259,6 +2455,24 @@ Expr* Parser::postfix_full(Expr* e) {
             bool arrow = next().kind == Tok::Arrow;
             bool of_prvalue = !arrow && cxx() && e->ty->is_struct() && is_rvalue(e);
             if (arrow) e = finish_arrow(e, loc);
+            if (is(Tok::LBrack) && peek(1).kind == Tok::Colon) {
+                Expr* sp = splice_expr(loc);
+                i64 v = 0;
+                if (sp->kind == ExprKind::Int) v = sp->ival;
+                else if (!const_eval(sp, &v)) fatal(sp->loc, "member splice is not a constant expression");
+                const MetaInfo* mi = meta_info(u64(v));
+                if (!mi || mi->kind != MetaInfo::Member || !mi->owner || !mi->owner->sd || mi->field >= mi->owner->sd->fields.size())
+                    fatal(loc, "splice does not name a member");
+                const Field& sf = mi->owner->sd->fields[mi->field];
+                Type* s = e->ty;
+                u32 off = 0;
+                const VBase* via = nullptr;
+                const Field* fd = find_field(s, sf.name, &off, &via);
+                if (!fd || via) fatal(loc, "member splice is not accessible");
+                bool xv = e->xvalue || (cxx() && is_rvalue(e));
+                e = postfix(field_of(e, off, fd, xv));
+                continue;
+            }
             bool global_q = cxx() && is(Tok::ColonColon) && peek(1).kind == Tok::Ident;
             if (global_q) next();
             if (cxx() && is(Tok::Ident)) {
@@ -3999,6 +4213,11 @@ Expr* Parser::primary_full() {
         case Tok::KwFalse: next(); return int_lit(0, bool_type, loc);
         case Tok::KwNullptr: next(); return int_lit(0, nullptr_type, loc);
         case Tok::LBrack:
+            if (cxx() && peek(1).kind == Tok::Colon) {
+                if (!reflection_enabled()) fatal(loc, "reflection splices are only available in C++26 with '-freflection'");
+                Expr* raw = splice_expr(loc);
+                return resolve_expression_splice(loc, raw);
+            }
             if (cxx()) return lambda(loc);
             break;
         case Tok::LParen: return paren_primary(loc);

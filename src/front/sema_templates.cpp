@@ -11210,6 +11210,7 @@ void Parser::drop_synthetic(usize start, usize n) {
         if (toks_[k].kind == Tok::LBrace) return;
     toks_.resize(start);
     while (!lx_.attrs.empty() && lx_.attrs.back().at >= start) lx_.attrs.pop_back();
+    while (!lx_.annotations.empty() && lx_.annotations.back().at >= start) lx_.annotations.pop_back();
     peek_lim_ = 0;
     no_fold_at_.forget(start, start + n), no_pattern_at_.forget(start, start + n);
     if (trial_span_.second > start) trial_span_ = {SIZE_MAX, 0};

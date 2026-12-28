@@ -384,6 +384,10 @@ ParamCv Parser::param_cv(Type* fty, const Vec<Var*>& params) {
 void Parser::set_defaults(Func* f, Vec<Var*>& params) {
     if (params.size() < f->hidden) return;
     usize n = params.size() - f->hidden;
+    if (f->param_names.size() != n) f->param_names.resize(n, 0);
+    for (usize i = 0; i < n; ++i)
+        if (!f->param_names[i] && params[f->hidden + i])
+            f->param_names[i] = params[f->hidden + i]->name;
     if (f->defaults.empty() && none_of(params.begin() + f->hidden, params.end(), &Var::dflt_pos))
         return;
     if (f->defaults.size() < n) f->defaults.resize(n, 0);
@@ -2951,6 +2955,30 @@ Expr* Parser::call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first) {
         && interner().name(f->name) == "__builtin_isinf_sign") {
         if (Type* t = rvalue(args[0])->ty; !is_ld(t)) return sf_call(t, "isinf_sign", std::move(args), loc);
         f = rt(HookId::rt_x87_isinf_sign);
+    }
+    if (StringView fname = interner().name(f->name); fname.contains("define_static_string")) {
+        if (!args.empty()) {
+            String s;
+            if (const_eval_string(args[0], s)) return decay(str_literal(s, loc));
+        }
+    }
+    if (StringView fname = interner().name(f->name); fname.contains("define_static_array")) {
+        Expr* inner = meta_find_call(args.empty() ? nullptr : args[0], "nonstatic_data_members_of");
+        if (inner) {
+            for (Expr* a : inner->args()) {
+                i64 iv = 0;
+                if (a->kind == ExprKind::Int) iv = a->ival;
+                else if (!const_eval(a, &iv)) continue;
+                Type* t = meta_reflected_type(u64(iv));
+                if (!t || t->kind != TypeKind::Struct || !t->sd) continue;
+                if (!t->sd->complete) complete_lazy(t);
+                Vec<u64> elems;
+                for (u32 i = 0; i < t->sd->fields.size(); ++i) elems.push_back(meta_member_info(t, i));
+                u64 rid = meta_range_seq_++;
+                meta_ranges_.emplace(rid, std::move(elems));
+                return int_lit(i64(rid), ulong_type, loc);
+            }
+        }
     }
     if (!decltype_depth_) complete_grown(f->ty->base);
     if (!f->ty->params.empty() && !decltype_depth_) complete_grown(f->ty->params[0]);

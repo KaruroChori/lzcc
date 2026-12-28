@@ -221,6 +221,19 @@ Plugins can claim `#pragma` and `_Pragma` names through `.pragmas` and handle th
 
 The default plugin build also includes an OpenMP stub (`plugins/omp/omp.cpp`): `#pragma omp ...` and `_Pragma("omp ...")` are accepted but intentionally produce no parallel code, so programs remain serial. A plain `ftlc`/`lzcc` binary without plugins lists no plugins for `--plugins` and does not include the stub; use an `ftlc-plugins` build (optionally copied or symlinked as `lzcc`) for plugin support.
 
+## C++26 reflection (experimental)
+
+The fork implements a practical subset of C++26 reflection for `-std=c++26 -freflection`. Both the C++26 language mode and the flag are required; reflection syntax and `-freflection` are rejected otherwise.
+
+- `<meta>` and `std::meta::info`, plus `access_context::unchecked()` and `current()`;
+- reflection `^^` for types, class templates, namespaces, fields, member/free functions, parameters, and enumerators;
+- type, member, value/enumerator, and function/member-pointer splices (`[: expr :]`, `&[:Fn:]`, `typename [: ... :]`), and `template for (constexpr auto mem : members)`;
+- annotations `[[= value ]]` on data members, classes/structs, and functions;
+- consteval queries used by the library ecosystem: `nonstatic_data_members_of`, `members_of`, `parameters_of`, `return_type_of`, `enumerators_of`, `annotations_of`, `identifier_of`, `type_of`, `template_of`, `dealias`, `remove_const`, `remove_cvref`, `is_same_type`, `is_structural_type`, `is_class_type`, `is_lvalue_reference_type`, `is_integral_type`, `is_floating_point_type`, `is_type`, `is_function`, `has_identifier`, `is_static_member`, `extract`, and `reflect_constant*` entry points;
+- `std::define_static_array`, `std::define_static_string`, and `std::define_static_object`.
+
+This is intentionally a focused subset rather than full standard reflection; it has been validated on real projects (including `reflite` and `mcpp`). The full standard API surface (including reflection-based type generation and every metafunction) is not implemented yet.
+
 ## Fork update policy
 
 Self-update is disabled in the fork: `ftlc upgrade` reports that lzcc is updated from the fork and does not install upstream releases. Build or pull the fork and rebuild as described in [Build from source](build.md).

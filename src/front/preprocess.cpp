@@ -343,7 +343,7 @@ static bool cxx_standard_header(StringView n) {
         "deque", "exception", "execution", "expected", "filesystem", "flat_map", "flat_set", "format",
         "forward_list", "fstream", "functional", "future", "generator", "initializer_list", "inplace_vector",
         "iomanip", "ios", "iosfwd", "iostream", "istream", "iterator", "latch", "limits", "list", "locale", "map",
-        "mdspan", "memory", "memory_resource", "mutex", "new", "numbers", "numeric", "optional", "ostream", "print",
+        "mdspan", "memory", "memory_resource", "meta", "mutex", "new", "numbers", "numeric", "optional", "ostream", "print",
         "queue", "random", "ranges", "ratio", "regex", "scoped_allocator", "semaphore", "set", "shared_mutex",
         "source_location", "span", "spanstream", "sstream", "stack", "stacktrace", "stdexcept", "stdfloat",
         "stop_token", "streambuf", "string", "string_view", "syncstream", "system_error", "thread",

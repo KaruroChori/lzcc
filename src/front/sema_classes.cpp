@@ -1963,6 +1963,49 @@ static bool binds_incomplete(const StructDef* sd, bool lazy_too = false) {
     return false;
 }
 
+Expr* Parser::parse_annotation_expr(const LexResult::AnnotationRec& rec) {
+    if (rec.toks.empty()) return nullptr;
+    Token end = rec.toks.back();
+    usize at = append_tokens(rec.toks, end);
+    usize save = pos_;
+    Func* save_fn = fn_;
+    if (!fn_ && cxx()) fn_ = global_init_func();
+    pos_ = at;
+    Expr* e = expression();
+    bool ok = is(Tok::Eof);
+    drop_synthetic(at, rec.toks.size() + 1);
+    pos_ = save;
+    fn_ = save_fn;
+    if (!ok) fatal(rec.loc, "invalid annotation expression");
+    return e;
+}
+
+void Parser::attach_annotations_to(Vec<Expr*>& out, usize from, usize to) {
+    if (!cxx() || in_runtime() || lx_.annotations.empty()) return;
+    for (usize i = 0; i < lx_.annotations.size(); ++i) {
+        if (lx_.annotations[i].used) continue;
+        usize at = lx_.annotations[i].at;
+        if (at >= from && at <= to) {
+            lx_.annotations[i].used = true;
+            LexResult::AnnotationRec rec = lx_.annotations[i];
+            Expr* e = parse_annotation_expr(rec);
+            if (e) out.push_back(e);
+        }
+    }
+}
+
+void Parser::attach_annotations(Field& field, usize from, usize to) {
+    attach_annotations_to(field.annotations, from, to);
+}
+
+void Parser::attach_annotations(Func* f, usize from, usize to) {
+    if (f && !f->runtime) attach_annotations_to(f->annotations, from, to);
+}
+
+void Parser::attach_annotations(StructDef* sd, usize from, usize to) {
+    if (sd && !sd->tmpl) attach_annotations_to(sd->annotations, from, to);
+}
+
 Type* Parser::class_body(Type* st, u32 name) {
     StructDef* sd = st->sd;
     u32 incomplete_at = incomplete_param_decls_;
@@ -3014,6 +3057,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 f->strict_noexcept = last_noexcept_strict_ && !in_runtime();
                 if (nx_at) defer_nx(f, st, nx_at, params);
                 declaration_attrs(f, member_from);
+                attach_annotations(f, member_from, decl_end);
                 if (ds.is_inline) f->declared_inline = true;
                 if (!in_runtime() || is_consteval || ds.is_consteval)
                     f->constexpr_kind = max<u8>(
@@ -3516,6 +3560,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             if (fn_ && has_vla(ft)) [[unlikely]]
                 error(dloc, "FTLC does not support a variable-length array in a struct");
             sd->fields.push_back({fname, ft, off, dflt});
+            attach_annotations(sd->fields.back(), member_from, decl_end);
             if (fal < max(ft->align, ds.align)) sd->fields.back().packed_align = u16(fal);
             mark_member_name(fname);
             if (w_ufield_ && decl_from >= user_start_ && !in_runtime()) [[unlikely]]

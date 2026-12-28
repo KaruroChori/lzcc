@@ -1858,6 +1858,8 @@ class Parser {
     Type* tt_marker(TemplateDef* t);
     void declare_pack_elem(u32 sym, Type* el);
     bool signature_may_fail(TemplateDef* td, const Vec<TArg>* args = nullptr);
+    // The parameters whose types deduction has just formed with the arguments of the next instantiate_func.
+    u32 types_formed_ = 0;
     bool alias_may_fail(u32 sym, u32 ns, int depth, const Type* owner = nullptr);
     bool alias_body_may_fail(const TemplateDef* a, u32 sym, int depth);
     u32 qualifier_ns(usize k, u32 ns) const;
@@ -3784,6 +3786,9 @@ class Parser {
     };
     Vec<LateNx> late_nx_;
     bool nx_defer_ok_ = false;
+    // The function declarator with these parameters only shows whether its type can be formed, and that never depends on a
+    // noexcept operand. The classes that it instantiates on the way have function declarators of their own.
+    const Vec<Var*>* nx_skip_params_ = nullptr;
     usize nx_defer_at_ = 0;
     Type* nx_defer_ty_ = nullptr;
     struct NxDefer {

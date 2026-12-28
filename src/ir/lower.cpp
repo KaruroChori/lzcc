@@ -357,6 +357,11 @@ static Function* ensure_tls_get_addr(Module& mod) {
     return mod.tls_get_addr;
 }
 
+// Whether an undefined variable can be one of a C library's. (The names of C++ and of FTLC's own are not.)
+static bool importable(const Var* v) {
+    return native_object && !v->tls && interner().name(v->name).find_first_of(":.<") == StringView::npos;
+}
+
 static Vec<Pair<Var*, u32>> section_bounds(Program& prog) {
     UnorderedMap<StringView, u32> named;
     for (auto [v, s] : prog.section_vars)
@@ -389,11 +394,14 @@ static void place_sections(LowerShared& sh, const Vec<Pair<Var*, u32>>& bounds) 
                                                      : g.size >= 32 ? 32 : g.size >= 16 ? 16 : g.size >= 8 ? 8 : 1;
         u32 al = max<u32>(v->ty->align, v->align ? v->align : by_size);
         if (first) {
+            sh.mod.named_syms.push_back({g.name, 0, v->id, g.size});
             obj.name = "__start_" + String(interner().name(s));
+            obj.section = String(interner().name(s));
             obj.align = al;
             continue;
         }
         u32 at = (obj.size + al - 1) / al * al;
+        sh.mod.named_syms.push_back({g.name, at, it->second, g.size});
         obj.data.resize(at, 0);
         obj.data.insert(obj.data.end(), g.data.begin(), g.data.end());
         obj.size = at + g.size;
@@ -453,7 +461,6 @@ class Lowerer {
             u32 by_size = gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : 1;
             gl.align = max<u32>(max<u32>(g->ty->align, g->align), by_size);
             const bool runtime_external = Ftl::external_runtime && g->runtime;
-            gl.external = g->undefined || g->weak_undef;
             gl.internal = g->internal;
             gl.runtime = g->runtime;
             gl.weak = g->weak || g->weak_undef || (runtime_external && !gl.external);
@@ -462,22 +469,34 @@ class Lowerer {
                 && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
             gl.tls = g->tls;
             gl.lazy_guard = g->lazy_guard;
+            const bool imported_var = g->undefined && importable(g);
+            gl.external = (g->undefined || g->weak_undef) && !imported_var;
             gl.readonly = !gl.external && g->ro_image && !g->tls && !g->lazy_guard && !has_mutable(g->ty);
+            for (auto [v, s] : prog.section_vars)
+                if (v == g) {
+                    gl.section = String(interner().name(s));
+                    break;
+                }
             if (gl.external) gl.data.clear();
             if ((Ftl::runtime_object && !gl.external) || runtime_external)
                 gl.link_name = runtime_symbol_name(gl.name);
             if (Ftl::native_object && g->host_names[2] && !gl.external)
                 gl.link_name = String(interner().name(g->host_names[2] - 1));
-            else if (Ftl::native_object && g->host_names[1] && gl.external)
+            else if (Ftl::native_object && g->host_names[1] && (gl.external || imported_var))
                 gl.link_name = String(interner().name(g->host_names[1] - 1));
             gl.exported = Ftl::runtime_object
                 ? !gl.external && !gl.name.empty()
-                : (Ftl::native_object && !gl.external && !gl.internal && !gl.name.empty()
+                : (Ftl::native_object && !gl.external && !gl.internal && !imported_var && !gl.name.empty()
                    && !gl.name.starts_with("__ftl_") && gl.name[0] != '.'
                    && gl.name.find_first_of(".<> :") == StringView::npos);
             if (Ftl::native_object && g->host_names[2] && !gl.external) gl.exported = true;
             if (runtime_external && !gl.external) gl.exported = false;
             mod.lazy_guards |= g->lazy_guard;
+            if (g->undefined && importable(g)) {
+                gl.imported = true, gl.zero = gl.readonly = false;
+                gl.size = gl.align = u32(target_ptr_size);
+                gl.data.assign(gl.size, 0);
+            }
             for (auto& r : g->relocs) {
                 if (r.target && r.target->weak_undef) [[unlikely]] {
                     u64 v = u64(r.addend);
@@ -565,11 +584,15 @@ class Lowerer {
             Function* irf = LowerShared::node_of(g).irf;
             irf->undefined = true;
             if (!sh.forward_target(g).empty() && mod.host_imports.contains(irf)) continue;
+            if (prog.by_address.contains(g)) continue;
             if (Ftl::external_runtime && g->runtime && g->c_runtime && g->body && !g->user_def) {
                 mod.host_imports[irf] = {String("ftlc_runtime"), runtime_symbol_name(irf->name)};
                 continue;
             }
             if (g->runtime && target_host_function(irf->name)) continue;
+            constexpr StringView libc = "__ftl_libc_";
+            if (native_object && g->runtime && irf->name.starts_with(libc))
+                mod.host_imports[irf].second = irf->name.substr(libc.size());
             if (mod.host_imports.contains(irf)) continue;
             opts.undefined->push_back({g, u, irf});
         }
@@ -589,6 +612,10 @@ class Lowerer {
             }
             mod.runtime_exit = ef;
         }
+        if (raw_function_pointers())
+            lower_jit_names(prog, mod,
+                            [](const Func* f) { return f->lower_node ? LowerShared::node_of(f).irf : nullptr; }, undefined);
+        erase_if(*opts.undefined, [](const UndefinedUse& u) { return !u.irf->undefined; });
         if (opts.debug) {
             Lowerer l(sh, top);
             for (Function* f : mod.funcs)
@@ -856,7 +883,12 @@ class Lowerer {
                         {static_cast<u8>(i), u8(max<u32>(p->align, 8)), rp});
             }
         }
-        if (f->va) irf->params.push_back(Ty::I64);
+        if (target_os_macos && native_libc && !f->body && f->ty->variadic) {
+            irf->variadic = true;
+            irf->fixed_params = u32(f->ty->params.size());
+        } else if (f->va) {
+            irf->params.push_back(Ty::I64);
+        }
         irf->is_runtime = f->runtime;
         irf->c_runtime = f->c_runtime;
         irf->grows = f->runtime && f->name && (f->name == prog_.vec_grow[0] || f->name == prog_.vec_grow[1]);
@@ -873,6 +905,8 @@ class Lowerer {
             irf->dispatch_targets =
                 u16(std::min<usize>(0xffff, f->body->clist()[0]->clist().size()));
         irf->always_inline = f->always_inline;
+        if (f->asm_section) irf->section = String(interner().name(f->asm_section - 1));
+        irf->alias_off = f->asm_alias_off;
         irf->avx512_target = (f->attrs & FnAttr::Avx512) != 0;
         irf->raises_isa = (f->attrs & FnAttr::RaisesIsa) != 0;
         irf->no_popcnt = (f->attrs & FnAttr::NoPopcnt) != 0;
@@ -908,6 +942,7 @@ class Lowerer {
             return n->irf;
         }
         Function* irf = make_ir_function(f);
+        if (f->asm_alias) irf->alias_of = func_of(f->asm_alias);
         std::unique_lock<Mutex> lock(sh_.mu);
         if (auto* n = static_cast<const LowerShared::Node*>(slot.load(std::memory_order_relaxed))) {
             lock.unlock();
@@ -1066,7 +1101,7 @@ class Lowerer {
         return (t->atomic || t->vol || vol) && (t->is_integer() || t->is_ptr() || t->is_float()) && t->size <= 8;
     }
     static u32 access_width(const Type* t) {
-        return u32(t->size) | (arch_info.arch == Arch::A64 && !t->atomic ? asm_plain_access : 0);
+        return u32(t->size) | (target_weakly_ordered && !t->atomic ? asm_plain_access : 0);
     }
     static bool atomic_word_struct(const Type* t) {
         return t->atomic && t->is_struct() && t->size <= 8 && std::has_single_bit(t->size);
@@ -1129,9 +1164,14 @@ class Lowerer {
             if (x->kind == ExprKind::Member) {
                 if (bits && x->bit_width && (x != e || !bit_unit_alone(x))) return false;
                 x = x->a;
-            } else if (x->kind == ExprKind::Deref && (x->a->kind == ExprKind::Add || x->a->kind == ExprKind::Sub)) {
-                const Expr* p = x->a->a->kind == ExprKind::AddrOf ? x->a->a : x->a->b;
-                if (p->kind != ExprKind::AddrOf || p->a->ty->kind != TypeKind::Array) return true;
+            } else if (x->kind == ExprKind::Deref) {
+                const Expr* p = x->a;
+                for (;;)
+                    if (p->kind == ExprKind::Cast && p->ty->kind == TypeKind::Ptr && p->a->ty->kind == TypeKind::Ptr) p = p->a;
+                    else if (p->kind == ExprKind::Add || p->kind == ExprKind::Sub)
+                        p = p->a->ty->kind == TypeKind::Ptr ? p->a : p->b;
+                    else break;
+                if (p->kind != ExprKind::AddrOf) return true;
                 x = p->a;
             } else if (x->kind == ExprKind::Deref && x->a->kind == ExprKind::AddrOf) {
                 x = x->a->a;
@@ -1264,9 +1304,9 @@ class Lowerer {
         }
         if (!src->fp_table.empty()) {
             i64 top = 0;
-            for (auto [id, t] : src->fp_table) top = max(top, id);
+            for (auto [id, t] : src->fp_table) top = max(top, id ? fn_number(id) : 0);
             f->fnptr_table.assign(usize(top) + 1, func_of(src->fp_table[0].second));
-            for (auto [id, t] : src->fp_table) f->fnptr_table[id] = func_of(t);
+            for (auto [id, t] : src->fp_table) f->fnptr_table[id ? fn_number(id) : 0] = func_of(t);
         }
         vol_objs_ = prog_.has_volatile || src->vol_locals
             || (src->c_runtime && prog_.cxx && (src->rt_vol || prog_.rt_vol_global));
@@ -1640,6 +1680,13 @@ class Lowerer {
 
     void stmt(Stmt* s) {
         if (stack_low()) stack_overflow(src_ ? src_->loc : s->loc);
+        if (dbg_ && s->in_library) [[unlikely]] {   // (an initializer of the library's, in the program's)
+            if (dbg_line_) dbg_line_ = 0, dbg_marks_.push_back({f_->next_id, 0});
+            dbg_ = false;
+            stmt(s);
+            dbg_ = true;
+            return;
+        }
         if (dbg_) [[unlikely]] mark_line(s->loc.line);
         if (ub_ && s->kind != StmtKind::Decl) [[unlikely]]
             ub_stmt_loc_ = s->loc;
@@ -2706,8 +2753,10 @@ class Lowerer {
             case ExprKind::Var:
                 if (e->var->weak_undef) [[unlikely]]
                     return iconst(0, ptr_ty);
-                if (e->var->undefined && !names_statics(e->var->ty)) [[unlikely]]
-                    refs_.undefined.push_back(e->var);
+                if (e->var->undefined) [[unlikely]] {
+                    if (importable(e->var)) return load(Types::ptr(void_type), global_addr(e->var->id));
+                    if (!names_statics(e->var->ty)) refs_.undefined.push_back(e->var);
+                }
                 return e->var->global ? var_addr(e->var) : var_slot(e->var);
             case ExprKind::Deref: return value(e->a);
             case ExprKind::Member:
@@ -3276,11 +3325,23 @@ class Lowerer {
                     if (e->fn->ty->base->is_float()) return fconst(0);
                     return iconst(0, e->fn->ty->base->kind == TypeKind::Void ? Ty::I64 : abi_ty(e->fn->ty->base));
                 }
+                if (!e->fn->body && !e->fn->link && !prog_.other_type_arms.empty()) [[unlikely]]
+                    if (auto it = prog_.other_type_arms.find(src_);
+                        it != prog_.other_type_arms.end() && it->second.contains(e->fn)) {
+                        emit(Op::Syscall, Ty::I64)->imm = asm_imm(AsmOp::Trap);
+                        emit(Op::Unreachable, Ty::None);
+                        set_block(new_block());
+                        Type* t = e->fn->ty->base;
+                        if (t->is_aggregate()) return new_alloca(t->size, t->align);
+                        if (t->is_float()) return fconst(0);
+                        return iconst(0, t->kind == TypeKind::Void ? Ty::I64 : abi_ty(t));
+                    }
                 bool terminate = e->fn == prog_.throw_point && !handlers();
                 Function* callee = func_of(terminate ? prog_.uncaught : e->fn);
                 f_->calls_vec_alloc |= callee->vec_alloc;
                 Inst* c = mark_narrow(f_->new_inst(Op::Call, callee->ret_ty), e->fn->ty->base);
-                if (callee->is_runtime && callee->name == "__ftl_fnptr_raw")
+                bool raw_call = callee->is_runtime && (callee->name == "__ftl_fnptr_raw" || callee->name == "__ftl_fnptr_raw_wide");
+                if (raw_call)
                     c->ty = e->ty->kind == TypeKind::Void ? Ty::None : abi_ty(e->ty);
                 bool checked = e->b && prog_.exc_active && e->fn->may_throw && handlers();
                 Inst *ret_dst = nullptr, *ret_tmp = nullptr;
@@ -3372,7 +3433,23 @@ class Lowerer {
                 Vec<Inst*> c_var_regs, c_var_stack;
                 for (usize ai = 0; ai < args.size(); ++ai) {
                     Expr* a = args[ai];
-                    Inst* v = early.empty() ? value(a) : early[ai];
+                    Func* host_fn = nullptr;
+                    if (target_os_macos && native_libc && !e->fn->body && early.empty()) {
+                        Expr* u = a;
+                        while (u && u->kind == ExprKind::Cast) u = u->a;
+                        if (u && u->kind == ExprKind::Int && u->fn && u->fn->body) host_fn = u->fn;
+                    }
+                    Inst* v = nullptr;
+                    if (host_fn) {
+                        Function* target = func_of(host_fn);
+                        f_->fnptr_table.push_back(target);
+                        Inst* g = emit(Op::GlobalAddr, Ty::I64);
+                        g->func_addr = true;
+                        g->callee = target;
+                        v = g;
+                    } else {
+                        v = early.empty() ? value(a) : early[ai];
+                    }
                     if (atomic_word_struct(a->ty) && a->kind != ExprKind::Call) v = atomic_struct_copy(a->ty, v);
                     usize k = c->ops.size();
                     if (k == 0 && checked && callee->reg_ret && !fresh_temporary(a)) {
@@ -3451,7 +3528,8 @@ class Lowerer {
                         }
                         continue;
                     }
-                    if (k < callee->params.size() && callee->params[k] == Ty::F32 && v->ty == Ty::F64)
+                    if (k < callee->params.size() ? callee->params[k] == Ty::F32 && v->ty == Ty::F64
+                                                  : raw_call && v->ty == Ty::F64 && a->ty->is_float() && a->ty->size == 4)
                         v = to_f32(v);
                     c->ops.push_back(v);
                 }

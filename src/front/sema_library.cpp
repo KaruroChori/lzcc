@@ -1330,6 +1330,12 @@ Expr* Parser::vector_from_list(Expr* v, Expr* list) {
         Vec<Expr*> args = list->args();
         return vector_init_at([&] { return v; }, v->ty, args, nullptr, list->loc);
     }
+    if (cxx() && !reassign && list->args().size() >= 2 && list->args()[0]->kind != ExprKind::InitList)
+        if (const Type* tag = Types::unqual(unref(list->args()[0]->ty));
+            tag->is_struct() && tag->sd && interner().name(tag->sd->name) == "from_range_t") {
+            Vec<Expr*> args = list->args();
+            return vector_init_at([&] { return v; }, v->ty, args, nullptr, list->loc);
+        }
     if (cxx() && !reassign && !list->args().empty())
         if (Expr* al = list->args().back(); al->kind != ExprKind::InitList
             && lib_tmpl(Types::unqual(unref(al->ty)), "allocator")
@@ -1896,7 +1902,9 @@ Expr* Parser::vector_method(Expr* v, StringView name, Vec<Expr*>& args, SrcLoc l
     if (cxx() && fn_ && !unevaluated() && v->is_lvalue() && writes_in(v) && name != "emplace_back") {
         Var* p = new_temp(obj_const(v) ? pointee_const_ptr(v->ty) : ptr(v->ty), loc);
         Expr* pre = assign(var_ref(p, loc), addr_of(v));
-        return comma(pre, vector_method(un(ExprKind::Deref, v->ty, var_ref(p, loc)), name, args, loc));
+        Expr* r = vector_method(un(ExprKind::Deref, v->ty, var_ref(p, loc)), name, args, loc);
+        bool element = (name == "front" || name == "back" || name == "at") && lvalue_like(r);
+        return element ? lvalue_comma(comma(pre, r)) : comma(pre, r);
     }
     if (!emplacing_) check_const_modifier(v, name, loc);
     if (name == "at") ++not_noexcept_;
@@ -1919,7 +1927,7 @@ Expr* Parser::vector_method(Expr* v, StringView name, Vec<Expr*>& args, SrcLoc l
             Override emplacing(emplacing_, true);
             r = vector_method(deref(var_ref(pv, loc), loc), name, args, loc);
         }
-        return comma(comma(set, cast(r, void_type)), last_elem(pv));
+        return lvalue_comma(comma(comma(set, cast(r, void_type)), last_elem(pv)));
     }
     if (name == "size") return un(ExprKind::Cast, ulong_type, vec_size(v));
     if (name == "empty") return bin(ExprKind::Eq, cmp_type(), vec_size(v), int_lit(0, ulong_type));
@@ -1957,7 +1965,8 @@ Expr* Parser::vector_method(Expr* v, StringView name, Vec<Expr*>& args, SrcLoc l
         return comma(comma(set, push), last_elem(pv));
     }
     if (name == "push_back") {
-        Expr* x = as_const_source(arg_at(args, 0));
+        Expr* x = arg_at(args, 0);
+        if (same_type(Types::unqual(et), Types::unqual(unref(x->ty)))) x = as_const_source(x);
         if (Expr* e = cxx() && x->kind == ExprKind::InitList ? list_ref_elem(ref(et), x) : nullptr)
             x = e;
         if (cxx() && et->is_class() && has_user_ctor(et)
@@ -2173,6 +2182,7 @@ bool Parser::exec_policy_arg(const Vec<Expr*>& args, usize callee) {
 }
 
 Vec<Expr*> Parser::parse_args() {
+    Override object(qual_obj_, nullptr);   // (in p->Base::f(p->x), Base::f is still asked for on *p afterwards)
     Vec<Expr*> args;
     usize callee = pos_ > 0 && toks_[pos_ - 1].kind == Tok::Ident ? pos_ - 1 : SIZE_MAX;
     expect(Tok::LParen);
@@ -4288,6 +4298,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
     }
     if (nullary("__builtin_ftl_optimizing")) return int_lit(lex_options.optimize ? 1 : 0, bool_type, loc);
     if (nullary("__builtin_ftl_cxx26")) return int_lit(lex_options.cxx26 ? 1 : 0, bool_type, loc);
+    if (nullary("__builtin_ftl_dlopen")) return int_lit(dynamic_loading, int_type, loc);
     if (nullary("__builtin_ftl_native_object")) return int_lit(native_object, int_type, loc);
     if (nullary("__builtin_ftl_c_abi")) return int_lit(c_abi, int_type, loc);
     if (nullary("__builtin_ftl_stack_protector")) return int_lit(stack_protector, int_type, loc);

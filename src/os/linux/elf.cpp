@@ -14,10 +14,15 @@ using namespace IR;
 namespace {
 
 constexpr u64 image_base = 0x400000;
-constexpr u32 elf_headers_size = 64 + 4 * 56;
+constexpr u32 elf_headers_size = 64 + 4 * 56, elf_dynamic_headers_size = 64 + 7 * 56;
 constexpr usize text_offset = target_os_windows ? os_info.max_page : (elf_headers_size + 15) & ~usize(15);
 constexpr u64 page = os_info.max_page;
+constexpr u32 elf_flags = 0;
 
+struct NamedSection {
+    String name;
+    u64 addr = 0, off = 0, size = 0, align = 1, flags = 2;
+};
 struct SymbolData {
     usize text_off, data_off, data_size, bss_end;
     u64 data_addr;
@@ -25,6 +30,7 @@ struct SymbolData {
     u64 ro_addr;
     const Vec<u64>* glob_addr;
     const Vec<u8>* glob_live;
+    const Vec<NamedSection>* named = nullptr;
 };
 [[maybe_unused]] void append_symbols(
     Vec<u8>& head, Vec<u8>& tail, usize base, LinkImage& img, const IR::Module& m, const SymbolData& sd
@@ -54,19 +60,51 @@ struct SymbolData {
         u64 addr, size;
     };
     Vec<Sym> syms;
+    auto named_index = [&](StringView name) -> u16 {
+        if (!sd.named || name.empty()) return 0;
+        for (usize k = 0; k < sd.named->size(); ++k)
+            if ((*sd.named)[k].name == name) return u16(7 + k);
+        return 0;
+    };
+    auto named_at = [&](u64 addr) -> u16 {
+        if (!sd.named) return 0;
+        for (usize k = 0; k < sd.named->size(); ++k)
+            if (addr >= (*sd.named)[k].addr && addr < (*sd.named)[k].addr + (*sd.named)[k].size)
+                return u16(7 + k);
+        return 0;
+    };
     for (usize k = 0; k < fs.size(); ++k) {
+        Function* f = fs[k].second;
         u64 addr = image_base + text_off + fs[k].first;
         u64 size = (k + 1 < fs.size() ? fs[k + 1].first : img.code_size) - fs[k].first;
-        syms.push_back({fs[k].second->name, 2, ShText, addr, size});
+        u16 shndx = ShText;
+        if (f->alias_of && f->alias_of->text_pos >= 0) {
+            addr = image_base + text_off + u64(f->alias_of->text_pos) + f->alias_off;
+            if (u16 n = named_index(f->alias_of->section)) shndx = n;
+            size = 0;
+        } else if (u16 n = named_index(f->section)) {
+            shndx = n;
+        }
+        syms.push_back({f->name, 2, shndx, addr, size});
     }
-    if (img.debug || img.symbols)
+    if (img.debug || img.symbols) {
         for (usize i = 0; i < m.globals.size(); ++i) {
             const Global& g = m.globals[i];
             if (!(*sd.glob_live)[i] || g.tls || g.name.empty() || g.name[0] == '.') continue;
             u64 addr = (*sd.glob_addr)[i];
             u16 sec = addr - sd.ro_addr < sd.ro_size ? ShRodata : g.zero ? ShBss : ShData;
+            if (u16 n = named_index(g.section)) sec = n;
+            else if (u16 n = named_at(addr)) sec = n;
             syms.push_back({g.name, 1, sec, addr, g.size});
         }
+        for (const auto& ns : m.named_syms) {
+            if (ns.global < 0 || usize(ns.global) >= m.globals.size() || !(*sd.glob_live)[usize(ns.global)]) continue;
+            u64 addr = (*sd.glob_addr)[ns.global] + u64(ns.offset);
+            u16 sec = named_at(addr);
+            if (!sec) sec = ShData;
+            syms.push_back({ns.name, 1, sec, addr, ns.size});
+        }
+    }
     UnorderedMap<StringView, u32> uses;
     for (const Sym& s : syms) ++uses[s.name];
     auto local = [&](const Sym& s) {
@@ -89,11 +127,11 @@ struct SymbolData {
     usize sym_size = base + tail.size() - sym_off;
     usize str_off = base + tail.size();
     put(strtab.data(), strtab.size());
-    Vec<Pair<const char*, String>> dwarf;
-    if (img.debug) dwarf = dwarf_sections(img, image_base + text_off, m, *sd.glob_addr);
-    Vec<usize> dwarf_off;
-    for (auto& [name, bytes] : dwarf) {
-        dwarf_off.push_back(base + tail.size());
+    Vec<Pair<const char*, String>> extra;
+    if (img.debug) extra = dwarf_sections(img, image_base + text_off, m, *sd.glob_addr);
+    Vec<usize> extra_off;
+    for (auto& [name, bytes] : extra) {
+        extra_off.push_back(base + tail.size());
         put(bytes.data(), bytes.size());
     }
     String shstr(1, '\0');
@@ -106,8 +144,11 @@ struct SymbolData {
     usize shstr_off = base + tail.size();
     u32 n_text = shname(".text"), n_data = shname(".data"), n_bss = shname(".bss"), n_sym = shname(".symtab"),
         n_str = shname(".strtab"), n_ro = shname(".rodata");
-    Vec<u32> n_dwarf;
-    for (auto& d : dwarf) n_dwarf.push_back(shname(d.first));
+    Vec<u32> n_named;
+    if (sd.named)
+        for (const NamedSection& ns : *sd.named) n_named.push_back(shname(ns.name.c_str()));
+    Vec<u32> n_extra;
+    for (auto& d : extra) n_extra.push_back(shname(d.first));
     u32 n_shstr = shname(".shstrtab");
     put(shstr.data(), shstr.size());
     pad(8);
@@ -124,9 +165,15 @@ struct SymbolData {
     sh(n_sym, 2, 0, 0, sym_off, sym_size, ShStrtab, n_local, 8, 24);
     sh(n_str, 3, 0, 0, str_off, strtab.size(), 0, 0, 1, 0);
     sh(n_ro, 1, 2, sd.ro_addr, sd.ro_off, sd.ro_size, 0, 0, 8, 0);
-    for (usize k = 0; k < dwarf.size(); ++k) sh(n_dwarf[k], 1, 0, 0, dwarf_off[k], dwarf[k].second.size(), 0, 0, 1, 0);
+    if (sd.named)
+        for (usize k = 0; k < sd.named->size(); ++k) {
+            const NamedSection& ns = (*sd.named)[k];
+            sh(n_named[k], 1, ns.flags, ns.addr, ns.off, ns.size, 0, 0, ns.align, 0);
+        }
+    for (usize k = 0; k < extra.size(); ++k)
+        sh(n_extra[k], 1, 0, 0, extra_off[k], extra[k].second.size(), 0, 0, 1, 0);
     sh(n_shstr, 3, 0, 0, shstr_off, shstr.size(), 0, 0, 1, 0);
-    u16 shnum = u16(8 + dwarf.size());
+    u16 shnum = u16(8 + n_named.size() + extra.size());
     auto patch = [&](usize at, auto v) { std::memcpy(&head[at], &v, sizeof v); };
     patch(40, u64{sh_off}), patch(58, u16{64});
     patch(60, shnum), patch(62, u16(shnum - 1));
@@ -138,8 +185,54 @@ struct SymbolData {
 #include "os/windows/pe.h"
 #endif
 
+namespace {
+
+constexpr char elf_loader[] = "/lib64/ld-linux-x86-64.so.2";
+constexpr char elf_names[] = "\0libc.so.6\0libdl.so.2\0libpthread.so.0\0dlsym";
+constexpr usize dynamic_entries = 13;
+
+struct DynamicSection {
+    u64 addr = 0;
+    usize names = 0, symbols = 0, relocs = 0, table = 0;
+};
+
+DynamicSection place_dynamic(Vec<u8>& data, u64 data_addr) {
+    while ((data_addr + data.size()) % 16) data.push_back(0);
+    DynamicSection d;
+    d.addr = data_addr + data.size();
+    d.names = sizeof elf_loader;
+    d.symbols = (d.names + sizeof elf_names + 7) & ~usize{7};
+    d.relocs = d.symbols + 2 * 24;
+    d.table = d.relocs + 24;
+    data.resize(data.size() + d.table + dynamic_entries * 16, 0);
+    return d;
+}
+
+void fill_dynamic(
+    Vec<u8>& data, u64 data_addr, const DynamicSection& d, const IR::Module& m, const Vec<u64>& glob_addr,
+    const Vec<u8>& glob_live
+) {
+    u8* base = data.data() + (d.addr - data_addr);
+    auto put = [&](usize at, auto... v) { ((std::memcpy(base + at, &v, sizeof v), at += sizeof v), ...); };
+    std::memcpy(base, elf_loader, sizeof elf_loader);
+    std::memcpy(base + d.names, elf_names, sizeof elf_names);
+    put(d.symbols + 24, u32{38}, u8{0x12}, u8{0}, u16{0}, u64{0}, u64{0});
+    u64 slot = 0;
+    for (usize i = 0; i < m.globals.size(); ++i)
+        if (glob_live[i] && m.globals[i].name == "__ftl_dl_dlsym") slot = glob_addr[i];
+    constexpr u64 r_x86_64_64 = 1;
+    if (slot) put(d.relocs, slot, u64{1} << 32 | r_x86_64_64, u64{0});
+    enum : u64 { Needed = 1, Strtab = 5, Symtab = 6, Rela = 7, RelaSz = 8, RelaEnt = 9, StrSz = 10, SymEnt = 11, Debug = 21, BindNow = 24 };
+    put(d.table, u64{Needed}, u64{1}, u64{Needed}, u64{11}, u64{Needed}, u64{22}, u64{Strtab}, d.addr + d.names, u64{Symtab}, d.addr + d.symbols,
+        u64{Rela}, d.addr + d.relocs, u64{RelaSz}, u64{slot ? 24u : 0u}, u64{RelaEnt}, u64{24}, u64{StrSz},
+        u64{sizeof elf_names}, u64{SymEnt}, u64{24}, u64{BindNow}, u64{0}, u64{Debug}, u64{0});
+}
+
+}
+
 void write_executable(const char* path, LinkImage& img, IR::Module& m) {
-    usize text_off = img.code_align > 16 && !target_os_windows
+    usize text_off = dynamic_loading ? (elf_dynamic_headers_size + max(img.code_align, 16u) - 1) & ~usize(max(img.code_align, 16u) - 1)
+        : img.code_align > 16 && !target_os_windows
         ? (elf_headers_size + img.code_align - 1) & ~usize(img.code_align - 1)
         : text_offset;
     usize text_end = text_off + img.code_size;
@@ -262,6 +355,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     std::memcpy(data.data() + (tcb_addr - data_addr), &tcb_addr, 8);
     u64 tls_image = data_addr + data.size() - (tls_size - tls_init);
     data.resize(data.size() + tls_init, 0);
+    DynamicSection dyn;
+    if (dynamic_loading) dyn = place_dynamic(data, data_addr);
     usize bss = data.size();
     for (int big = 0; big < 2; ++big)
         for (usize i = 0; i < m.globals.size(); ++i) {
@@ -298,6 +393,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             std::memcpy(image_at(glob_addr[i]), info, 40);
             break;
         }
+    if (dynamic_loading) fill_dynamic(data, data_addr, dyn, m, glob_addr, glob_live);
     static_assert(std::endian::native == std::endian::little, "patch32 stores the word's host bytes");
     auto patch32 = [&](u32 at, u32 v) { std::memcpy(img.code + at, &v, 4); };
     auto patch_or = [&](u32 at, u32 bits) {
@@ -408,21 +504,64 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     std::memcpy(out.data(), ident, 16);
     u64 entry_addr = image_base + text_off + (img.entry > 0 ? u64(img.entry) : 0);
     put(16, u16{2}, u16{arch_info.elf_machine}, u32{1}, entry_addr, u64{64});
-    put(52, u16{64}, u16{56}, u16{4});
+    put(48, elf_flags);
+    put(52, u16{64}, u16{56}, u16(dynamic_loading ? 7 : 4));
     constexpr u32 pt_load = 1, pt_gnu_stack = 0x6474e551, pf_x = 1, pf_w = 2, pf_r = 4;
+    constexpr u32 pt_dynamic = 2, pt_interp = 3, pt_tls = 7;
     usize ph = 64;
     auto segment = [&](u32 type, u32 flags, u64 off, u64 addr, u64 file_size, u64 mem_size, u64 align) {
         put(ph, type, flags, off, addr, addr, file_size, mem_size, align);
         ph += 56;
     };
+    if (dynamic_loading) {
+        u64 at = dyn.addr - data_addr + data_off;
+        segment(pt_interp, pf_r, at, dyn.addr, sizeof elf_loader, sizeof elf_loader, 1);
+        segment(pt_dynamic, pf_r | pf_w, at + dyn.table, dyn.addr + dyn.table, dynamic_entries * 16, dynamic_entries * 16, 8);
+        segment(pt_tls, pf_r, tls_start - data_addr + data_off, tls_start, tls_size, tls_size, tls_align);
+    }
     segment(pt_load, pf_r | pf_x, 0, image_base, text_end, text_end, page);
     segment(pt_load, pf_r, ro_off, ro_addr, ro.size(), ro.size(), page);
     segment(pt_load, pf_r | pf_w, data_off, data_addr, data.size(), max<usize>(bss, 1), page);
     segment(pt_gnu_stack, pf_r | pf_w, 0, 0, 0, 0, 16);
+    Vec<NamedSection> named;
+    auto add_named = [&](String name, u64 addr, u64 off, u64 size, u64 align, u64 flags) {
+        if (name.empty() || !size) return;
+        for (NamedSection& ns : named)
+            if (ns.name == name) {
+                u64 end = max(ns.addr + ns.size, addr + size);
+                ns.addr = min(ns.addr, addr);
+                ns.off = min(ns.off, off);
+                ns.size = end - ns.addr;
+                ns.align = max(ns.align, align);
+                ns.flags |= flags;
+                return;
+            }
+        named.push_back({std::move(name), addr, off, size, align ? align : 1, flags});
+    };
+    Vec<Pair<usize, Function*>> placed;
+    for (Function* f : m.funcs)
+        if (f->text_pos >= 0) placed.push_back({usize(f->text_pos), f});
+    stable_sort(placed, [](auto& a, auto& b) { return a.first < b.first; });
+    for (usize k = 0; k < placed.size(); ++k) {
+        Function* f = placed[k].second;
+        if (f->section.empty() || f->alias_of) continue;
+        usize start = placed[k].first;
+        usize end = k + 1 < placed.size() ? placed[k + 1].first : img.code_size;
+        if (end < start) end = start;
+        add_named(f->section, image_base + text_off + start, text_off + start, end - start, 16, 6);
+    }
+    for (usize i = 0; i < m.globals.size(); ++i) {
+        const Global& g = m.globals[i];
+        if (!glob_live[i] || g.section.empty()) continue;
+        u64 addr = glob_addr[i];
+        u64 off = addr >= data_addr ? data_off + (addr - data_addr) : ro_off + (addr - ro_addr);
+        u64 flags = g.readonly && !g.zero ? 2u : 3u;
+        add_named(g.section, addr, off, g.size, g.align, flags);
+    }
     if (syms)
         append_symbols(out, tail, data_off + data.size(), img, m,
                        {text_off, data_off, data.size(), max<usize>(bss, data.size()), data_addr, ro_off,
-                        ro.size(), ro_addr, &glob_addr, &glob_live});
+                        ro.size(), ro_addr, &glob_addr, &glob_live, &named});
     const u8 pad[16] = {};
     auto bytes = [](const void* p, usize n) { return StringView(static_cast<const char*>(p), n); };
     write_output_file(path,
@@ -444,7 +583,7 @@ String object_file(const String& payload) {
         "ELF";
     out += '\x02', out += '\x01', out += '\x01', out += '\0';
     out.append(8, '\0');
-    put(u16{1}, u16{arch_info.elf_machine}, u32{1}, u64{0}, u64{0}, shoff, u32{0});
+    put(u16{1}, u16{arch_info.elf_machine}, u32{1}, u64{0}, u64{0}, shoff, elf_flags);
     put(u16{64}, u16{0}, u16{0}, u16{64}, u16{3}, u16{2});
     out += payload;
     out.append(shstr, sizeof shstr);

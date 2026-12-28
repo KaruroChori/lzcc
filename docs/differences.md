@@ -8,19 +8,21 @@ does not support gives one error (the few noted below throw at run time instead)
 ## Building
 
 - In the default hosted `ftlc` workflow the output is one executable: static on Linux; on macOS and Windows it
-  links only the system's own libraries. No shared libraries; `dlopen` returns null. The fork's `lzcc` and
-  native-object modes add shared libraries, prebuilt objects, and host interoperability; see the
-  [fork guide](fork.md).
+  links only the system's own libraries. No shared libraries; `dlopen` returns null, except with `-fdlopen` or
+  `--native-object` on x86-64 Linux (see its target page). The fork's `lzcc` and native-object modes add shared
+  libraries, prebuilt objects, and host interoperability; see the [fork guide](fork.md).
 - The default `ftlc` workflow links only what it compiles: no prebuilt `.o`, `.a` or `.so`. Put a library's
   sources on the command line. `lzcc` links native objects and system libraries in the usual way.
 - All source files of one command are compiled together; each header is read once.
 - A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty; `__has_include` gives 0.
 - `-f` options are a fixed list: an unknown one is an error.
+- `-fno-exceptions` and `-fno-rtti` only leave their feature macros (`__cpp_exceptions`, `__cpp_rtti` ...) undefined.
 - Any `-mavx512*` flag enables AVX-512 F, BW, DQ and VL together.
 - On Linux and Windows executables load at a fixed address (no PIE); on Linux the stack and the heap are still
   randomized. `-D_FORTIFY_SOURCE` and `-D_GLIBCXX_ASSERTIONS` have no effect. `-fhardened` turns on heap checks,
   and stack canaries on x86-64; other targets warn and go without canaries.
 - Without `-g` an executable has no symbol table and no unwind tables: `nm` and debuggers see no function names.
+- `backtrace` (`<execinfo.h>`) finds no frames and returns 0; `backtrace_symbols` gives addresses, not names.
 - No OpenMP, no `--coverage`, no sanitizers except `-fsanitize=undefined`. The fork has a serial OpenMP pragma stub; see the [fork guide](fork.md).
 
 ## Language
@@ -28,16 +30,20 @@ does not support gives one error (the few noted below throw at run time instead)
 - C is C23 with GNU extensions (`gnu23`) by default. C++ is C++23 (`__cplusplus` is `202302`); `-std=c++26`
   (`202400`) adds contracts (experimental).
 - Standards below C23 and C++23 are not supported and warn; every `-std=c++` value below `c++26` compiles
-  C++23: no `std::auto_ptr`, `register` or `throw(...)`.
+  C++23: no `std::auto_ptr`, `register` or `throw(...)`. Only `u8""` differs: it is an array of `char` before C++20
+  and with `-fno-char8_t`.
 - C89 forms (implicit `int`, undeclared functions) are errors with every `-std`; GCC 14 accepts them with
   `-std=gnu89`.
 - Modules: only `import std;` and `import std.compat;`.
+- A narrowing conversion of a value that is not a constant (`int n{u}` with `unsigned u`) is a warning, as in GCC; with
+  `-fstrict-std` it is an error, as in Clang.
 - No decimal floats, nested functions, `.intel_syntax` or `ms_abi`.
 - No `ifunc`, `target` multiversioning, `weakref` or `#pragma weak`.
 - `_BitInt` is at most 128 bits.
 - No single object of 4 GiB or more (`malloc` has no limit).
 - In C++, `offsetof(S, a[n])` needs a constant `n`.
-- A function pointer holds a small number, not a code address. Assembly that calls through one, or puts one on a
+- A function pointer holds a small number, not a code address (except with
+  [`--native-object`](targets/x64-linux.md)). Assembly that calls through one, or puts one on a
   new stack as a return address (hand-written fiber switches), crashes. Call the function by name from a
   file-scope `asm` block (`call f`, `jmp f`); an `asm` statement inside a function cannot name it yet. Native
   object/C ABI modes bridge function pointers and host callbacks; see the [fork guide](fork.md).
@@ -53,8 +59,8 @@ does not support gives one error (the few noted below throw at run time instead)
 - At `-O1` and above the default rounding mode is assumed, and constant operations are folded without raising
   their floating-point flags (`#pragma STDC FENV_ACCESS ON` is ignored).
 - `_Float16` and `__bf16` are experimental: computed in `float`, rounded when stored.
-- On arm64, macOS and WebAssembly `long double` has `double`'s precision. On Windows it is the 80-bit type of
-  x86-64 Linux, in 16 bytes.
+- On arm64, macOS and WebAssembly `long double` has `double`'s precision. On Windows it is the 80-bit type
+  of x86-64 Linux, in 16 bytes.
 - `long double _Complex` is `double _Complex`.
 - A bit-field wider than `int` keeps its declared type in arithmetic, as in Clang.
 
@@ -75,7 +81,6 @@ does not support gives one error (the few noted below throw at run time instead)
 - A program that defines its own `malloc` and `free` gets the library's allocations through them too.
 - `std::vector<bool>` stores one byte per element.
 - `sizeof` of library types differs (`std::string` is 24 bytes).
-- `rbegin()` returns the container's own type, not `std::reverse_iterator<iterator>`.
 - `std::streampos` is a `long`.
 - No C++98 binders (`bind1st`, `mem_fun` ...) or `<strstream>`.
 - `std::regex` is ECMAScript only: a POSIX grammar compiles and throws `std::regex_error` at run time.

@@ -12,6 +12,7 @@ namespace Ftl::Backend {
 struct CodegenOptions {
     const char* input = nullptr;
     const char* entry = nullptr;
+    StringView emit_function;
     bool optimize = false;
     u64 isa = 0;
     bool debug = false;
@@ -54,7 +55,7 @@ class Executable final : public IR::FunctionSink {
     void begin(IR::Module& m) override;
     void take(IR::Function& f) override;
     bool memo(IR::Function& f, int level) override;
-#if defined(FTL_ARCH_X64)
+#if defined(FTL_ARCH_X64) || defined(FTL_ARCH_A64)
     bool take_copy(IR::Function& dup, const IR::Function& rep) override;
     bool same_code(const IR::Function& a, const IR::Function& b) override;
 #endif
@@ -132,6 +133,9 @@ struct ImportLibrary {
 };
 #endif
 inline bool windows_gui = false;
+#if defined(FTL_OS_MACOS)
+inline Vec<String> macos_dylibs;
+#endif
 
 struct LinkImage {
     u8* code = nullptr;
@@ -157,7 +161,8 @@ Vec<Pair<const char*, String>> dwarf_sections(
 );
 
 inline i32 add_tcb_global(IR::Module& m) {
-    if (target_os_unix && !Ftl::external_runtime && none_of(m.funcs, [](const auto* f) { return f->name == "__ftl_clone"; }))
+    if (target_os_unix && !Ftl::external_runtime && !dynamic_loading
+        && none_of(m.funcs, [](const auto* f) { return f->name == "__ftl_clone"; }))
         for (auto& g : m.globals) g.tls = false;
     IR::Global tcb;
     tcb.name = "__ftl_tcb";

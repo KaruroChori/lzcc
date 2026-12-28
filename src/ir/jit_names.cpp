@@ -257,7 +257,7 @@ struct JitNames {
         Glue g(mod, *f);
         usize hidden = src->ty->base->is_aggregate();
         Vec<Inst*> in, ops, stack;
-        for (Ty t : Vec<Ty>(f->params)) in.push_back(g.arg(t, false));
+        for (Ty t : f->params) in.push_back(g.arg(t, false));
         Registers regs;
         if (s.ret.kind == HostValue::Memory) ops.push_back(in[0]), regs.ints = 1;
         auto whole = [&](Inst* p, u32 size) {   // (no read past the end of the class)
@@ -324,7 +324,7 @@ struct JitNames {
         if (s.why.empty()) return import(src, f, s, true);
         f->undefined = false;
         Glue g(mod, *f);
-        for (Ty t : Vec<Ty>(f->params)) g.arg(t, false);
+        for (Ty t : f->params) g.arg(t, false);
         for (Function* bad : mod.funcs)
             if (bad->is_runtime && bad->name == "__ftl_dl_bad_call") g.call(bad, Ty::None);
         g.b.make(Op::Unreachable, Ty::None);

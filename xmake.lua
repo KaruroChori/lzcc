@@ -89,6 +89,9 @@ local function helpers(os, io, path, hash, option, try, catch)
                 '#include "data/toml.cpp"',
                 '#include "sql/sql.cpp"',
                 '#include "regex/re.cpp"',
+                '#include "si/si.cpp"',
+                '#include "soa/soa.cpp"',
+                '#include "layout/layout.cpp"',
                 '#include "omp/omp.cpp"',
                 '#include "git/git.cpp"',
                 ""

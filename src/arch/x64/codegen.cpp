@@ -5204,7 +5204,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         a_.pop(RBP);
         if (dbg_) [[unlikely]] cfi(dw_rsp, 8, 0);
     }
-    static inline const Vec<Function*> no_table_;
+    static inline const ThinVec<Function*> no_table_;
     bool narrow_import(const Inst* c) const {
         return raw_function_pointers() && c->callee && c->callee->undefined && (c->mem == Ty::I8 || c->mem == Ty::I16);
     }
@@ -6003,7 +6003,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         for (Block* b : f_.blocks)
             for (Inst* i : b->insts) {
                 if (calls(i) && i->op != Op::Call) return;
-                if (calls(i)) call_depth = max(call_depth, b->loop_depth), any_call = true;
+                if (calls(i)) call_depth = max(call_depth, i32(b->loop_depth)), any_call = true;
             }
         for (Block* b : f_.blocks)
             for (Inst* i : b->insts) {
@@ -7908,7 +7908,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 return;
             }
             case Op::Call: {
-                const Vec<Function*>& table = i->callee ? i->callee->fnptr_table : no_table_;
+                const ThinVec<Function*>& table = i->callee ? i->callee->fnptr_table : no_table_;
                 bool bound = !table.empty() && !i->callee->fnptr_unchecked;
                 Reg id = NoReg;
                 for (int gi = 0, fi = 0, k = 0; !table.empty() && k <= i->callee->dispatch_arg; ++k) {
@@ -8924,8 +8924,9 @@ struct KeyWords {
 };
 
 void key_u64(KeyWords& h, u64 v) { h.add_u64(v); }
-template <class T>
-void key_bytes(KeyWords& h, const Vec<T>& v) {
+template <class List>
+void key_bytes(KeyWords& h, const List& v) {
+    using T = typename List::value_type;
     h.field(StringView(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(T)));
 }
 

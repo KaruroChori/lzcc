@@ -249,6 +249,14 @@ inline u32 vfmul_lane(u32 rd, u32 rn, u32 rm, u32 lane) { return 0x4FC09000u | l
 inline u32 vfabs(u32 dbl, u32 rd, u32 rn) { return 0x4EA0F800u | dbl << 22 | rn << 5 | rd; }
 inline u32 vfneg(u32 dbl, u32 rd, u32 rn) { return 0x6EA0F800u | dbl << 22 | rn << 5 | rd; }
 inline u32 vfcmgt(u32 dbl, u32 rd, u32 rn, u32 rm) { return 0x6EA0E400u | dbl << 22 | rm << 16 | rn << 5 | rd; }
+inline u32 vfcmge(u32 dbl, u32 rd, u32 rn, u32 rm) { return 0x6E20E400u | dbl << 22 | rm << 16 | rn << 5 | rd; }
+inline u32 vfcmeq(u32 dbl, u32 rd, u32 rn, u32 rm) { return 0x4E20E400u | dbl << 22 | rm << 16 | rn << 5 | rd; }
+inline u32 vand(u32 rd, u32 rn, u32 rm) { return 0x4E201C00u | rm << 16 | rn << 5 | rd; }
+inline u32 vorr(u32 rd, u32 rn, u32 rm) { return 0x4EA01C00u | rm << 16 | rn << 5 | rd; }
+inline u32 veor(u32 rd, u32 rn, u32 rm) { return 0x6E201C00u | rm << 16 | rn << 5 | rd; }
+inline u32 vbic(u32 rd, u32 rn, u32 rm) { return 0x4E601C00u | rm << 16 | rn << 5 | rd; }
+inline u32 vmvn(u32 rd, u32 rn) { return 0x6E205800u | rn << 5 | rd; }
+inline u32 vdupw(u32 rd, u32 rn) { return 0x4E040C00u | rn << 5 | rd; }
 inline u32 vbsl(u32 rd, u32 rn, u32 rm) { return 0x6E601C00u | rm << 16 | rn << 5 | rd; }
 inline u32 vdup_gpr64(u32 rd, u32 rn) { return 0x4E080C00u | rn << 5 | rd; }
 inline u32 cnt8b(u32 vd, u32 vn) { return 0x0E205800u | vn << 5 | vd; }

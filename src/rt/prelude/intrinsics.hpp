@@ -3,11 +3,16 @@
 
 //@section-c arm_neon.h
 #if defined(__aarch64__)
-// Unaligned NEON loads and stores may cross a vector alignment boundary.
+void __builtin_ftl_a64_vload(void* d, const void* a);
+void __builtin_ftl_a64_vstore(void* d, const void* a);
+void __builtin_ftl_a64_vsplat_f(void* d, float x);
+void __builtin_ftl_a64_vsplat_u(void* d, unsigned x);
+void __builtin_ftl_a64_vbin(long op, void* d, const void* a, const void* b);
+void __builtin_ftl_a64_vsel(void* d, const void* m, const void* a, const void* b);
 #define __FTL_NEON_IO(S, T, V) \
   typedef __ftl_gvec_size(16) T V; \
-  static inline V vld1q_##S(const T* p) { V v; __builtin_memcpy(&v, p, 16); return v; } \
-  static inline void vst1q_##S(T* p, V v) { __builtin_memcpy(p, &v, 16); }
+  static inline V vld1q_##S(const T* p) { V v; __builtin_ftl_a64_vload(&v, p); return v; } \
+  static inline void vst1q_##S(T* p, V v) { __builtin_ftl_a64_vstore(p, &v); }
 __FTL_NEON_IO(s8, signed char, int8x16_t)
 __FTL_NEON_IO(u8, unsigned char, uint8x16_t)
 __FTL_NEON_IO(s16, short, int16x8_t)
@@ -16,10 +21,70 @@ __FTL_NEON_IO(s32, int, int32x4_t)
 __FTL_NEON_IO(u32, unsigned, uint32x4_t)
 __FTL_NEON_IO(s64, int64_t, int64x2_t)
 __FTL_NEON_IO(u64, uint64_t, uint64x2_t)
+__FTL_NEON_IO(f32, float, float32x4_t)
 #undef __FTL_NEON_IO
 static inline int64x2_t vreinterpretq_s64_s32(int32x4_t x) {
   int64x2_t r;
   __builtin_memcpy(&r, &x, 16);
+  return r;
+}
+static inline float32x4_t vdupq_n_f32(float x) {
+  float32x4_t r;
+  __builtin_ftl_a64_vsplat_f(&r, x);
+  return r;
+}
+static inline uint32x4_t vdupq_n_u32(unsigned x) {
+  uint32x4_t r;
+  __builtin_ftl_a64_vsplat_u(&r, x);
+  return r;
+}
+#define __FTL_NEON_BIN(name, op) \
+  static inline float32x4_t name(float32x4_t a, float32x4_t b) { \
+    float32x4_t r; \
+    __builtin_ftl_a64_vbin(op, &r, &a, &b); \
+    return r; \
+  }
+__FTL_NEON_BIN(vaddq_f32, 0)
+__FTL_NEON_BIN(vsubq_f32, 1)
+__FTL_NEON_BIN(vmulq_f32, 2)
+__FTL_NEON_BIN(vminq_f32, 4)
+__FTL_NEON_BIN(vmaxq_f32, 5)
+#undef __FTL_NEON_BIN
+static inline float32x4_t vabsq_f32(float32x4_t a) {
+  float32x4_t r;
+  __builtin_ftl_a64_vbin(6, &r, &a, &a);
+  return r;
+}
+#define __FTL_NEON_CMP(name, op) \
+  static inline uint32x4_t name(float32x4_t a, float32x4_t b) { \
+    uint32x4_t r; \
+    __builtin_ftl_a64_vbin(op, &r, &a, &b); \
+    return r; \
+  }
+__FTL_NEON_CMP(vceqq_f32, 8)
+__FTL_NEON_CMP(vcltq_f32, 9)
+__FTL_NEON_CMP(vcleq_f32, 10)
+__FTL_NEON_CMP(vcgtq_f32, 11)
+__FTL_NEON_CMP(vcgeq_f32, 12)
+#undef __FTL_NEON_CMP
+#define __FTL_NEON_U32_BIN(name, op) \
+  static inline uint32x4_t name(uint32x4_t a, uint32x4_t b) { \
+    uint32x4_t r; \
+    __builtin_ftl_a64_vbin(op, &r, &a, &b); \
+    return r; \
+  }
+__FTL_NEON_U32_BIN(vandq_u32, 13)
+__FTL_NEON_U32_BIN(vorrq_u32, 14)
+__FTL_NEON_U32_BIN(vbicq_u32, 16)
+#undef __FTL_NEON_U32_BIN
+static inline uint32x4_t vbslq_u32(uint32x4_t m, uint32x4_t a, uint32x4_t b) {
+  uint32x4_t r;
+  __builtin_ftl_a64_vsel(&r, &m, &a, &b);
+  return r;
+}
+static inline float32x4_t vbslq_f32(uint32x4_t m, float32x4_t a, float32x4_t b) {
+  float32x4_t r;
+  __builtin_ftl_a64_vsel(&r, &m, &a, &b);
   return r;
 }
 #endif

@@ -1451,11 +1451,14 @@ class FuncGen : public LoadStoreGen<FuncGen> {
     }
     void vector(Inst* i) {
         static constexpr VOp3 ops[] = {VOp3::FAdd, VOp3::FSub, VOp3::FMul, VOp3::FDiv};
-        bool f32 = i->ty == Ty::V128 && i->mem == Ty::F32, lanes = f32 || i->ty == Ty::V2F64;
+        bool f32 = i->ty == Ty::V128 && i->mem == Ty::F32, iv = i->ty == Ty::V128 && i->mem == Ty::I32,
+             lanes = f32 || i->ty == Ty::V2F64;
         u32 d = D(i, FS0), dbl = !f32;
         Inst* x = i->ops.empty() ? nullptr : i->ops[0];
         if (i->op == Op::Splat && x->is_const(0)) {
             a_.ins(vmovi_zero(d));
+        } else if (i->op == Op::Splat && iv && i->imm == 0 && x->ty == Ty::I32) {
+            a_.ins(vdupw(d, R(x, S0)));
         } else if (i->op == Op::VConst && ty_size(i->ty) == 16) {
             u64 half[2];
             std::memcpy(half, vconst_bytes(mod_, f_, i), 16);
@@ -1467,6 +1470,39 @@ class FuncGen : public LoadStoreGen<FuncGen> {
             a_.ins(vdup_lane0(dbl, d, F(x, FS1)));
         } else if (i->op == Op::Copy || i->op == Op::Bitcast) {
             if (u32 r = F(x, FS0); r != d) a_.ins(vmov(d, r));
+        } else if (f32 && is_fcompare(i->op)) {
+            u32 a = F(x, FS0), b = F(i->ops[1], FS1);
+            switch (i->op) {
+                case Op::FEq: a_.ins(vfcmeq(0, d, a, b)); break;
+                case Op::FLt: a_.ins(vfcmgt(0, d, b, a)); break;
+                case Op::FLe: a_.ins(vfcmge(0, d, b, a)); break;
+                case Op::FGt: a_.ins(vfcmgt(0, d, a, b)); break;
+                case Op::FGe: a_.ins(vfcmge(0, d, a, b)); break;
+                default: fatal("internal: a64: vector compare '{}' not supported", op_name(i->op));
+            }
+        } else if (iv && (i->op == Op::And || i->op == Op::Or || i->op == Op::Xor)) {
+            u32 a = F(x, FS0), b = F(i->ops[1], FS1);
+            a_.ins(i->op == Op::And ? vand(d, a, b) : i->op == Op::Or ? vorr(d, a, b) : veor(d, a, b));
+        } else if (iv && i->op == Op::Not) {
+            a_.ins(vmvn(d, F(x, FS0)));
+        } else if (i->op == Op::Select && i->ty == Ty::V128) {
+            u32 a = F(i->ops[1], FS0), b = F(i->ops[2], FS1), m = F(i->ops[0], FS2);
+            if (d == m) {
+                a_.ins(vbsl(d, a, b));
+            } else {
+                u32 t = d;
+                if (d == a || d == b) {
+                    t = FS0;
+                    if (t == m || t == a || t == b) t = FS1;
+                    if (t == m || t == a || t == b) t = FS2;
+                    a_.ins(vmov(t, m));
+                    a_.ins(vbsl(t, a, b));
+                    a_.ins(vmov(d, t));
+                } else {
+                    a_.ins(vmov(d, m));
+                    a_.ins(vbsl(d, a, b));
+                }
+            }
         } else if (i->ty == Ty::V2F64 && i->op == Op::FMul
                    && (skip_[x->id] == Fold::Operand || skip_[i->ops[1]->id] == Fold::Operand)) {
             Inst* vn = skip_[x->id] == Fold::Operand ? i->ops[1] : x;

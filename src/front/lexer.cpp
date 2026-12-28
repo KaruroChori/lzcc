@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #pragma once
+#include "support/scan.h"
 #include "front/preprocess.cpp"
 
 namespace Ftl {
@@ -215,14 +216,27 @@ static void finish_tokens(Vec<Token>& toks, LexResult& out, usize base, bool che
     auto passes = [](const Token& t) {
         return !finish_kinds[u8(t.kind)] || (t.kind == Tok::Ident && t.sym != sym_pragma);
     };
+    // The kinds and names of the tokens that are not read yet do not change.
+    const bool marked = toks.size() - base >= Ftl::long_list && Ftl::jobs() > 1;
+    Vec<u32> stops;
+    if (marked) stops = Ftl::places_where(base, toks.size(), [&](usize k) { return !passes(toks[k]); });
+    usize stop_at = 0;
+    auto next_stop = [&](usize e) {
+        usize n = toks.size();
+        if (marked) {
+            while (stop_at < stops.size() && stops[stop_at] < e) ++stop_at;
+            return stop_at < stops.size() ? usize(stops[stop_at]) : n;
+        }
+        while (e < n && passes(toks[e])) ++e;
+        return e;
+    };
     for (; r < toks.size(); ++r) {
         Tok k = toks[r].kind;
         if (passes(toks[r])) {
             if (spill) {
                 res.push_back(toks[r]);
             } else {
-                usize e = r + 1, n = toks.size();
-                while (e < n && passes(toks[e])) ++e;
+                usize e = next_stop(r + 1);
                 if (w != r) std::memmove(&toks[w], &toks[r], (e - r) * sizeof(Token));
                 w += e - r;
                 r = e - 1;
@@ -371,8 +385,8 @@ static Vec<const char*> chunk_starts(const char* b, const char* e, usize size, V
     int unclosed = 0;
     auto raw_end_after = [&](const char* at) -> const char* {
         while (lex_options.cxx && scanned < at && unclosed < 8) {
-            const char* q = static_cast<const char*>(memmem(scanned, usize(at - scanned), "R\"", 2));
-            if (!q) break;
+            const char* q = find_pair(scanned, at, 'R', '"');
+            if (q == at) break;
             scanned = q + 2;
             const char* open = Lit::raw_string_open(b, q + 1, e);
             const char* past = open ? Lit::raw_string_close(q + 1, open, e) : nullptr;
@@ -402,6 +416,8 @@ static Vec<const char*> chunk_starts(const char* b, const char* e, usize size, V
 }
 
 struct TokenBytes {
+    // Not set, so that a large Vec of them costs nothing before it is written, side by side.
+    TokenBytes() {}
     alignas(Token) unsigned char b[sizeof(Token)];
 };
 static bool lex_chunked(
@@ -433,8 +449,12 @@ static bool lex_chunked(
     Vec<Chunk> ch(n);
     Vec<u32> first_lines(n, 1);
     first_lines[0] = line0;
-    for (usize i = 1; lex_options.files && i < n; ++i)
-        first_lines[i] = first_lines[i - 1] + u32(std::count(lines[i - 1], lines[i], '\n'));
+    if (lex_options.files) {
+        parallel_for(iota_order(n - 1), size / 512 * work_ns, [&](u32 i) {
+            first_lines[i + 1] = u32(count_byte(lines[i], lines[i + 1], '\n'));
+        });
+        std::partial_sum(first_lines.begin(), first_lines.end(), first_lines.begin());
+    }
     parallel_for(iota_order(n), size / 16 * work_ns, [&](u32 i) {
         Chunk& c = ch[i];
         c.cx.stops = &stops;
@@ -520,8 +540,8 @@ static bool lex_chunked(
     store.resize(ntok);
     Token* dst = reinterpret_cast<Token*>(store.data());
     out.strings.resize(nstr);
-    parallel_for(used, ntok / 4 * work_ns, [&](u32 i) {
-        Chunk& c = ch[i];
+    parallel_for_kernel(used.size(), ntok / 4 * work_ns, [&](usize k) {
+        Chunk& c = ch[used[k]];
         u32 dl = c.line_base - 1, ds = u32(c.str_at);
         Token* d = dst + c.tok_at;
         for (const Token& t0 : c.toks) {

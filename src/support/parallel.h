@@ -86,11 +86,45 @@ void parallel_for(const Vec<u32>& order, u64 work, F&& fn) {
     parallel_for_erased(order, work, call, const_cast<void*>(static_cast<const void*>(&fn)));
 }
 
+// For work that mostly waits for the kernel, for files or for memory that is written for the first time. On macOS the
+// threads wait for each other there, and eight are slower than four.
+#ifdef __APPLE__
+constexpr usize kernel_jobs = 4;
+#else
+constexpr usize kernel_jobs = 64;
+#endif
+template <class F>
+void parallel_for_kernel(usize n, u64 work, F&& fn) {
+    std::atomic<usize> next{0};
+    parallel_for(iota_order(std::min(n, kernel_jobs)), work, [&](u32) {
+        for (usize k; (k = next.fetch_add(1, std::memory_order_relaxed)) < n;) fn(k);
+    });
+}
+
 template <class F>
 void parallel_runs(usize n, usize run, u64 work, F&& fn) {
     parallel_for(iota_order((n + run - 1) / run), work, [&](u32 r) {
         fn(usize{r}, r * run, std::min(n, (r + 1) * run));
     });
+}
+
+// The numbers from `from` to `to` that `test` accepts, in order. Meant for the tokens of a large program: below
+// long_list the caller had better look at them one by one.
+constexpr usize long_list = usize{1} << 17;
+template <class Test>
+Vec<u32> places_where(usize from, usize to, Test&& test) {
+    constexpr usize run = usize{1} << 15;
+    Vec<Vec<u32>> found((to - from + run - 1) / run);
+    parallel_runs(to - from, run, (to - from) / 16 * work_ns, [&](usize c, usize a, usize z) {
+        for (usize k = from + a; k < from + z; ++k)
+            if (test(k)) found[c].push_back(u32(k));
+    });
+    Vec<u32> all;
+    usize n = 0;
+    for (const Vec<u32>& f : found) n += f.size();
+    all.reserve(n);
+    for (const Vec<u32>& f : found) all.insert(all.end(), f.begin(), f.end());
+    return all;
 }
 
 struct DeferredTask {

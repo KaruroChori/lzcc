@@ -2134,6 +2134,7 @@ class Parser {
     void check_assign_in_condition();
     __attribute__((noinline)) void check_unreachable_after(usize at);
     __attribute__((noinline)) void note_user_of(Func* f);
+    bool lone_undeclared_name() const;
     void check_template_names();
     Vec<Pair<usize, Type*>> tmpl_at_;
     usize prog_end_ = 0;

@@ -9,9 +9,9 @@ the build, and what is left goes through the same optimizer as the rest of your 
 (``re`[a-z]+` ``), load a file as typed constants (`__load("config.toml")`), import a file as code
 (`__import("schema.sql")`) or act on an attribute (`[[soa::layout]]`).
 
-The `ftlc` you install has no plugins. `plugins/` in this repository has ten: data (JSON, CSV, TOML), sql,
-regex, si, soa, layout, an OpenMP pragma stub, and a git include helper. Plugins are experimental: how they are
-written may change between releases.
+The `ftlc` you install has no plugins. `plugins/` in this repository has eleven: data (JSON, CSV, TOML), sql,
+regex, si, soa, layout, an OpenMP pragma stub, a git include helper, and string interpolation. Plugins are
+experimental: how they are written may change between releases.
 
 ## Build a compiler with plugins
 
@@ -30,8 +30,8 @@ runtime code that the second one carries, as in [build from source](build.md). S
 Building with xmake also produces plugin-enabled compilers by default and installs them as `lzcc-plugins` and
 `ftlc-plugins`; use `xmake f --plugins=n` to skip them. See [build from source](build.md#with-xmake).
 
-`plugins/ftlc_plugins.inc` lists the plugins to build in. Both build paths write it with all ten (json, csv,
-toml, sql, re, si, soa, layout, omp, git) when it is missing: leave some out, or add your own, and rebuild.
+`plugins/ftlc_plugins.inc` lists the plugins to build in. Both build paths write it with all eleven (json, csv,
+toml, sql, re, si, soa, layout, omp, git, interp) when it is missing: leave some out, or add your own, and rebuild.
 
 ## data: JSON, CSV and TOML
 
@@ -273,8 +273,8 @@ companion is placed after it. Transform attributes currently require a non-templ
 restriction on derive attributes.
 
 Full examples: `plugins/regex/re.cpp` (a literal), `plugins/sql/sql.cpp` (an import), `plugins/data/json.cpp` (a
-loader), `plugins/si/si.cpp` (a literal with support code and an explainer), `plugins/soa/soa.cpp` (a derive)
-and `plugins/layout/layout.cpp` (a check and an emitter).
+loader), `plugins/si/si.cpp` (a literal with support code and an explainer), `plugins/soa/soa.cpp` (a derive),
+`plugins/layout/layout.cpp` (a check and an emitter) and `plugins/interp/interp.cpp` (string interpolation).
 
 ## Highlighting in VS Code
 

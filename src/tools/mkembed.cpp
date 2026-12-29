@@ -35,29 +35,43 @@ void write_if_changed(const fs::path& path, const string& text) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 4 && string_view(argv[1]) == "--rtmemo") {
-            fs::create_directories(argv[3]);
+        std::vector<const char*> args;
+        bool compress = false;
+        for (int i = 1; i < argc; ++i) {
+            if (string_view(argv[i]) == "--compress-embedded") compress = true;
+            else args.push_back(argv[i]);
+        }
+        if (args.size() == 3 && string_view(args[0]) == "--rtmemo") {
+            fs::create_directories(args[2]);
             string summary;
-            write_if_changed(fs::path(argv[3]) / "rtmemo.inc", Embed::rtmemo(argv[2], &summary));
+            write_if_changed(fs::path(args[2]) / "rtmemo.inc", Embed::rtmemo(args[1], &summary));
             std::printf("rtmemo: %s\n", summary.c_str());
             return 0;
         }
 #if FTLC_CUDA
-        if (argc == 5 && string_view(argv[1]) == "--cuda") return Embed::cuda_image_files(argv, write_if_changed);
-        if (argc < 3 || argc > 4)
-            die("usage: mkembed SRC GEN [ARCH-OS] | mkembed --rtmemo RECORDS GEN | mkembed --cuda LOW HIGH GEN");
+        if (args.size() == 4 && string_view(args[0]) == "--cuda") {
+            std::vector<char*> cuda_argv;
+            cuda_argv.reserve(args.size() + 1);
+            cuda_argv.push_back(const_cast<char*>("mkembed"));
+            for (const char* a : args) cuda_argv.push_back(const_cast<char*>(a));
+            return Embed::cuda_image_files(cuda_argv.data(), write_if_changed);
+        }
+        if (args.size() < 2 || args.size() > 3)
+            die("usage: mkembed [--compress-embedded] SRC GEN [ARCH-OS] | mkembed --rtmemo RECORDS GEN | mkembed --cuda LOW HIGH GEN");
 #else
-        if (argc < 3 || argc > 4) die("usage: mkembed SRC GEN [ARCH-OS] | mkembed --rtmemo RECORDS GEN");
+        if (args.size() < 2 || args.size() > 3)
+            die("usage: mkembed [--compress-embedded] SRC GEN [ARCH-OS] | mkembed --rtmemo RECORDS GEN");
 #endif
-        fs::path src = argv[1], gen = argv[2];
+        fs::path src = args[0], gen = args[1];
         fs::create_directories(gen);
 #if FTLC_CUDA
         const fs::path rt = Embed::cuda_rt(src, gen);
-        write_if_changed(gen / "runtime_embed.cpp", Embed::runtime_embed(rt, "x64-linux"));
+        write_if_changed(gen / "runtime_embed.cpp", Embed::runtime_embed(rt, "x64-linux", compress));
         write_if_changed(gen / "own_files_embed.cpp", Embed::own_files(rt, {}));
         Embed::cuda_files(src, gen, write_if_changed);
 #else
-        write_if_changed(gen / "runtime_embed.cpp", Embed::runtime_embed(src / "rt", argc == 4 ? argv[3] : "x64-linux"));
+        write_if_changed(gen / "runtime_embed.cpp",
+                         Embed::runtime_embed(src / "rt", args.size() == 3 ? args[2] : "x64-linux", compress));
 #endif
         std::vector<fs::path> files;
         for (const auto& entry : fs::recursive_directory_iterator(src))

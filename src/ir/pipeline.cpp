@@ -849,7 +849,8 @@ static void note_undefined_calls(Function& f) {
 
 static bool shareable(const Module& m, const Function& f) {
     return &f != m.main && !f.blocks.empty() && !(f.is_runtime && !f.in_class && !f.tmpl_inst) && !f.c_runtime
-        && !f.profiled && !f.naked_asm && !f.memo && !f.code && f.local_consts.empty() && f.fnptr_table.empty();
+        && !f.profiled && !f.naked_asm && !f.memo && !f.code && f.local_consts.empty() && f.fnptr_table.empty()
+        && f.raw_jump_slot < 0 && f.tls_addr_global < 0;
 }
 
 static u64 facts_key(const Function& f) {

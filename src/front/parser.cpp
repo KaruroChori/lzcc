@@ -384,6 +384,7 @@ void Parser::assign_cxx_link_symbols() {
         f->link_name = interner().intern(cxx_link_symbol(f));
         bool weak = f->tmpl_inst || f->in_class || f->declared_inline || f->inline_out_of_class || f->implicit
             || f->defaulted || f->constexpr_kind >= 2 || f->inst_of;
+        if (n.find("::__") != StringView::npos) weak = true;
         if (f->cls && f->cls->is_struct() && f->cls->sd && (f->cls->sd->tmpl || f->cls->sd->spec_of)) weak = true;
         if (tu_main_lines_ && !in_runtime()) {
             SrcLoc def = f->def_loc.line ? f->def_loc : f->loc;

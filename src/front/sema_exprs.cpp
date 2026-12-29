@@ -447,7 +447,23 @@ Vec<Expr*> Parser::pack_varargs(Vec<Expr*> args, usize fixed, SrcLoc loc) {
     }
     args.resize(fixed);
     Expr* p = cast(decay(var_ref(slots, loc)), ptr(char_type));
-    args.push_back(comma(all, p));
+    if (!sysv_cxx_varargs()) {
+        args.push_back(comma(all, p));
+        return args;
+    }
+    Var* tag = new_temp(array(long_type, 3), loc);
+    Expr* tagp = cast(addr_of(var_ref(tag, loc)), ptr(char_type));
+    auto tfield = [&](i64 off, Type* ft) -> Expr* {
+        Expr* q = off ? bin(ExprKind::Add, ptr(char_type), tagp, int_lit(off, long_type, loc)) : tagp;
+        return deref(cast(q, ptr(ft)), loc);
+    };
+    Expr* init = nullptr;
+    auto add = [&](Expr* e) { init = init ? comma(init, e) : e; };
+    add(assign(tfield(0, uint_type), int_lit(48, uint_type, loc)));
+    add(assign(tfield(4, uint_type), int_lit(176, uint_type, loc)));
+    add(assign(tfield(8, ptr(char_type)), p));
+    add(assign(tfield(16, ptr(char_type)), p));
+    args.push_back(comma(comma(all, init), tagp));
     return args;
 }
 

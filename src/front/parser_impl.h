@@ -4557,6 +4557,9 @@ class Parser : TokenCursor, ParseState, SoftState {
         if (c_varargs_fn(f)) return false;
         return f->ty->variadic && (!f->cls || !f->runtime);
     }
+    bool sysv_cxx_varargs() const {
+        return cxx() && Ftl::target_is_x64 && Ftl::target_os_linux && Ftl::external_runtime;
+    }
     Vec<Expr*> pack_varargs(Vec<Expr*> args, usize fixed, SrcLoc loc);
     Expr* c_va_start(Expr* ap, SrcLoc loc);
     Expr* c_va_arg(Expr* ap, Type* t, SrcLoc loc);

@@ -4240,7 +4240,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
     }
     if (name == "va_copy" || name == "__builtin_va_copy") {
         auto a = call_args();
-        if (c_abi_fn(fn_)) return c_va_copy(arg_at(a, 0), arg_at(a, 1), loc);
+        if (c_abi_fn(fn_) || sysv_cxx_varargs()) return c_va_copy(arg_at(a, 0), arg_at(a, 1), loc);
         return cast(assign(arg_at(a, 0), arg_at(a, 1)), void_type);
     }
     if (name == "va_end" || name == "__builtin_va_end") {
@@ -4256,12 +4256,29 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         expect(Tok::RParen);
         if (t->kind == TypeKind::Void) fatal(loc, "second argument to 'va_arg' is of incomplete type 'void'");
         if (c_abi_fn(fn_)) return c_va_arg(ap, t, loc);
+        if (sysv_cxx_varargs() && !(cxx() && t->is_class() && !(t->is_struct() && t->size <= 8)))
+            return c_va_arg(ap, t, loc);
         bool two = (is_sf(t) && t->size == 16) || is_i128(t);
         i64 step = two ? 16 : 8;
         if (!cxx() && t->is_struct() && t->size > 8) step = (t->size + 7) / 8 * 8;
-        Expr* bumped = compound_assign(ExprKind::Add, ap, int_lit(step, long_type), loc);
-        Expr* p = binary(ExprKind::Sub, bumped, int_lit(step, long_type), loc);
-        if (t->is_float() && t->size == 4) return cast(pun(deref(cast(p, ptr(double_type)), loc)), t);
+        Expr* pre = nullptr;
+        Expr* p = nullptr;
+        if (sysv_cxx_varargs()) {
+            Var* tag = new_temp(ptr(char_type), loc);
+            Var* cur = new_temp(ptr(char_type), loc);
+            Expr* tp = cast(rvalue(ap), ptr(char_type));
+            auto ovp = [&]() { return bin(ExprKind::Add, ptr(char_type), var_ref(tag, loc), int_lit(8, long_type, loc)); };
+            pre = comma(assign(var_ref(tag, loc), tp),
+                        assign(var_ref(cur, loc), deref(cast(ovp(), ptr(ptr(char_type))), loc)));
+            pre = comma(pre, assign(deref(cast(ovp(), ptr(ptr(char_type))), loc),
+                                    bin(ExprKind::Add, ptr(char_type), var_ref(cur, loc), int_lit(step, long_type, loc))));
+            p = var_ref(cur, loc);
+        } else {
+            Expr* bumped = compound_assign(ExprKind::Add, ap, int_lit(step, long_type), loc);
+            p = binary(ExprKind::Sub, bumped, int_lit(step, long_type), loc);
+        }
+        auto wrap = [&](Expr* e) { return pre ? comma(pre, e) : e; };
+        if (t->is_float() && t->size == 4) return wrap(cast(pun(deref(cast(p, ptr(double_type)), loc)), t));
         if (two) {
             Var* tmp = new_temp(t, loc);
             Var* pw = new_temp(ptr(long_type), loc);
@@ -4270,11 +4287,11 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
             for (int h = 0; h < 2; ++h)
                 seq = comma(seq, assign(index(dst, int_lit(h, long_type), loc),
                                         index(var_ref(pw, loc), int_lit(h, long_type), loc)));
-            return comma(seq, var_ref(tmp, loc));
+            return wrap(comma(seq, var_ref(tmp, loc)));
         }
         if (cxx() && t->is_class() && !(t->is_struct() && t->size <= 8))
-            return deref(deref(cast(p, ptr(ptr(t))), loc), loc);
-        return pun(deref(cast(p, ptr(t)), loc));
+            return wrap(deref(deref(cast(p, ptr(ptr(t))), loc), loc));
+        return wrap(pun(deref(cast(p, ptr(t)), loc)));
     }
     if (name == "__builtin_bit_cast" && peek(1).kind == Tok::LParen) {
         next();

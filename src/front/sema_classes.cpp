@@ -8036,6 +8036,15 @@ Expr* Parser::rebase(Type* c, Type* from, Var* p, u32 at, u32 io, SrcLoc loc) {
 
 void Parser::build_dispatcher(Func* f, Func* d) {
     SrcLoc loc = f->loc;
+    if (Ftl::external_runtime && cxx() && !in_runtime() && f->cls && f->cls->sd
+        && f->cls->sd->user_class && !f->cls->sd->local_class && f->is_pure) {
+        bool local_impl = false;
+        for (Type* c : poly_family(f->cls))
+            if (!final_overrider(c, f)->is_pure) { local_impl = true; break; }
+        if (!local_impl)
+            fatal(loc, "virtual pure method '{}' has no implementation visible in this translation unit in C++ object mode",
+                  signature(f));
+    }
     Override in_d(fn_, d);
     d->locals.resize(d->params.size());
     Var* self = d->params[f->hidden - 1];

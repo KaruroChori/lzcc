@@ -329,6 +329,15 @@ int lzcc_compile_unit(const String& src, const String& out, const Vec<String>& c
     base.push_back(program_name());
     for (const String& f : cflags) base.push_back(f);
     for (const String& f : forward_args) base.push_back(f);
+    if (force_pic) {
+        Vec<String> mod = base;
+        mod.push_back("--module-object");
+        mod.push_back("-o"); mod.push_back(out); mod.push_back(src);
+        String err;
+        int r = lzcc_run(mod, &err);
+        lzcc_print_err(err);
+        return r;
+    }
     Vec<String> native = base;
     native.push_back("--external-runtime");
     native.push_back("--native-object");

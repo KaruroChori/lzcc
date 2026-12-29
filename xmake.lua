@@ -94,6 +94,7 @@ local function helpers(os, io, path, hash, option, try, catch)
                 '#include "layout/layout.cpp"',
                 '#include "omp/omp.cpp"',
                 '#include "git/git.cpp"',
+                '#include "interp/interp.cpp"',
                 ""
             }, "\n"))
         end

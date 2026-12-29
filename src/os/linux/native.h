@@ -143,6 +143,28 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
         rel[k].push_back({at, (u64(a.symbol) << 32) | type, a.offset + addend});
     };
     constexpr u32 abs64 = 1, pc32 = 2, plt32 = 4, gotpc = 9, abs32 = 11, tlsgd = 19, gottpoff = 22, tpoff32 = 23;
+    // Imported functions are undefined ELF symbols, just like calls to them. Data relocations need
+    // the same symbol so an address taken in a static initializer can be resolved by the linker.
+    UnorderedMap<String, u32> imported_functions;
+    auto import_symbol = [&](StringView sym) -> u32 {
+        auto it = imported_functions.find(String(sym));
+        if (it != imported_functions.end()) return it->second;
+        u32 id = u32(symbols.size());
+        symbols.push_back({name(sym), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, SHN_UNDEF, 0, 0});
+        imported_functions.emplace(String(sym), id);
+        return id;
+    };
+    auto import_function_symbol = [&](const Function* fn) -> u32 {
+        auto it = m.host_imports.find(fn);
+        if (it == m.host_imports.end() || it->second.second.empty())
+            fatal("missing native import for '{}'", fn->name);
+        return import_symbol(it->second.second);
+    };
+    auto find_imported_function = [&](StringView name) -> const Function* {
+        for (const auto& [fn, imp] : m.host_imports)
+            if (fn && fn->name == name) return fn;
+        return nullptr;
+    };
     // An imported object's own global holds its address, for the code. Another global's initializer names the object.
     Vec<Address> named = globals;
     for (usize i = 0; i < live.size(); ++i) {
@@ -183,8 +205,14 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
         for (const auto& r : m.globals[i].relocs) {
             if (!r.func_name.empty()) {
                 const Function* fn = find_fn(r.func_name);
-                if (!fn || fn->text_pos < 0) fatal("native object: missing function address target '{}'", r.func_name);
-                fix(globals[i].symbol, globals[i].offset + r.offset, abs64, {Text, fn->text_pos}, r.addend);
+                if (fn && fn->text_pos >= 0) {
+                    fix(globals[i].symbol, globals[i].offset + r.offset, abs64, {Text, fn->text_pos}, r.addend);
+                } else {
+                    if (!fn) fn = find_imported_function(r.func_name);
+                    if (!fn) fatal("native object: missing function address target '{}'", r.func_name);
+                    u32 sym = import_function_symbol(fn);
+                    fix(globals[i].symbol, globals[i].offset + r.offset, abs64, {sym, 0}, r.addend);
+                }
             } else if (r.global_index >= 0) {
                 usize gi = usize(r.global_index);
                 Address a = m.globals[gi].imported ? named[gi] : gaddr(gi);
@@ -214,16 +242,12 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
                 std::memcpy(bytes[Data].data() + globals[i].offset + 8, &slots_size, 8);
             }
     }
-    UnorderedMap<String, u32> imports;
     for (const Reloc& r : img.relocs) {
         switch (r.kind) {
         case RelocKind::CallRel32: case RelocKind::CallRel32Off:
             if (r.func->undefined) {
-                auto it = m.host_imports.find(r.func);
-                if (it == m.host_imports.end()) fatal("missing native import for '{}'", r.func->name);
-                auto [pos, fresh] = imports.emplace(it->second.second, u32(symbols.size()));
-                if (fresh) symbols.push_back({name(pos->first), ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, SHN_UNDEF, 0, 0});
-                fix(Text, r.at, plt32, {pos->second, 0}, r.addend - 4);
+                u32 sym = import_function_symbol(r.func);
+                fix(Text, r.at, plt32, {sym, 0}, r.addend - 4);
             } else {
                 i64 displacement = r.func->text_pos + r.addend - (r.at + 4);
                 if (r.func->text_pos < 0 || i32(displacement) != displacement) fatal("invalid native call target");
@@ -233,7 +257,14 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
             break;
         case RelocKind::FuncAbs32: case RelocKind::TableAbs32: {
             i64 off = r.kind == RelocKind::FuncAbs32 ? r.func->text_pos : r.func->table_pos;
-            if (off < 0) fatal("unsupported function address in native object");
+            if (off < 0) {
+                if (r.kind == RelocKind::FuncAbs32 && r.func->undefined) {
+                    u32 sym = import_function_symbol(r.func);
+                    fix(Text, r.at, abs32, {sym, 0}, 0);
+                    break;
+                }
+                fatal("unsupported function address in native object");
+            }
             fix(Text, r.at, abs32, {Text, off}, 0);
             break;
         }

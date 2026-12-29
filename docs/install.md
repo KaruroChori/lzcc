@@ -1,7 +1,26 @@
 # Install, upgrade, remove
 
-This fork is built from source; see [build from source](build.md). The fork disables self-update:
-`ftlc upgrade` reports that lzcc is updated from the fork.
+The fork disables self-update: `ftlc upgrade` reports that lzcc is updated from the fork.
+
+## Precompiled fork binaries
+
+Precompiled binaries for every supported target are attached to the fork's
+[GitHub Releases](https://github.com/KaruroChori/lzcc/releases). Each release includes `checksums.txt` with the
+SHA-256 of every uploaded binary.
+
+| Target | Assets | Notes |
+|---|---|---|
+| `x64-linux` | `lzcc-x64-linux`, `lzcc-x64-linux-plugins` | Primary target. |
+| `a64-linux` | `lzcc-a64-linux`, `lzcc-a64-linux-plugins` | Experimental. |
+| `a64-macos` | `lzcc-a64-macos`, `lzcc-a64-macos-plugins` | Experimental; Apple silicon. |
+| `x64-windows` | `lzcc-x64-windows.exe`, `lzcc-x64-windows-plugins.exe` | Experimental. |
+| `wasm32-wasi` | `ftlc-wasm32-wasi.wasm`, `ftlc-wasm32-wasi-plugins.wasm` | WASI-hosted compiler module; needs a runtime with simd128, tail calls and exception handling. |
+| `wasm64-wasi` | `ftlc-wasm64-wasi.wasm`, `ftlc-wasm64-wasi-plugins.wasm` | As wasm32-wasi, plus memory64. |
+
+Desktop binaries named `lzcc-*` select the GCC/Clang-compatible driver automatically. Copy or rename one to
+`ftlc` to select the standalone `ftlc` personality. The `-plugins` assets include the bundled plugins (JSON, CSV,
+TOML, SQL, regex, si, soa, layout, OpenMP stub, git includes and interpolation). The WASI-hosted compilers have no
+`lzcc` driver, so they are named `ftlc-*`; pass them to a WASI runtime such as Wasmtime.
 
 ## Fork build
 

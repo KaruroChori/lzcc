@@ -37,16 +37,20 @@ See the [Fork guide](docs/fork.md) for flags, examples, and current limitations.
 | Platform | Status | Notes |
 |---|---|---|
 | **amd64 / x86-64 Linux** | **Primary** | Released binary; native objects, shared runtime, plugins, freestanding, and tested by CI-style suites. |
-| **arm64 / AArch64 Linux** | Experimental | Released upstream binary; fork-specific features are not yet validated end-to-end. |
-| **arm64 / Apple silicon macOS** | Experimental | Inherited from upstream; fork-specific features are not yet validated. |
+| **arm64 / AArch64 Linux** | Experimental | Precompiled release binary; fork-specific features are not yet validated end-to-end. |
+| **arm64 / Apple silicon macOS** | Experimental | Precompiled release binary; fork-specific features are not yet validated. |
 | **RISC-V 64 (RVA23 Linux)** | Experimental | On the [`feature/riscv-backend`](https://github.com/KaruroChori/lzcc/tree/feature/riscv-backend) branch; built from source. |
-| **WebAssembly (WASI wasm32/wasm64)** | Experimental | Cross/freestanding target; browser demos are on the website. |
-| **x86-64 Windows** | Experimental | Inherited from upstream; fork-specific features are not yet validated. |
+| **WebAssembly (WASI wasm32/wasm64)** | Experimental | Precompiled WASI-hosted compiler modules; cross/freestanding target, browser demos on the website. |
+| **x86-64 Windows** | Experimental | Precompiled release binary; fork-specific features are not yet validated. |
 
 Each target builds its own compiler binary (there is no `-target` flag); see [Targets](docs/targets.md) and
 [Building from source](docs/build.md).
 
 ## Build and install
+
+Precompiled binaries for all supported targets (normal and plugin-enabled) are attached to
+[GitHub Releases](https://github.com/KaruroChori/lzcc/releases); see [Install](docs/install.md) for asset names.
+Each release includes a `checksums.txt`.
 
 With [xmake](https://xmake.io/):
 

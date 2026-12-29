@@ -7,7 +7,7 @@
 | RISC-V 64 Linux (RVA23) | experimental; on `feature/riscv-backend`, built from `src/` | [riscv64-rva23-linux](https://github.com/KaruroChori/lzcc/blob/feature/riscv-backend/docs/targets/riscv64-rva23-linux.md) |
 | macOS (Apple silicon) | experimental; a released binary | [a64-macos](targets/a64-macos.md) |
 | Windows (x64) | experimental; a released binary | [x64-windows](targets/x64-windows.md) |
-| WebAssembly (WASI) | experimental; built from `src/` | [wasm](targets/wasm.md) |
+| WebAssembly (WASI) | experimental; released WASI-hosted compiler module, also built from `src/` | [wasm](targets/wasm.md) |
 
 Each target is its own compiler binary; there is no `-target` option. "Experimental" means it passes FTLC's tests
 but has had little real use: please [report bugs](https://rysana.com/ftlc/issues). WebAssembly:

@@ -1,10 +1,8 @@
-# Builds and publishes precompiled lzcc binaries for every supported target. The previous release's compiler builds
-# lzcc from src/ (g++ when there is none or it fails); lzcc must then build itself to the same bytes. Release
-# checksums are generated from the built assets.
+# Builds and publishes precompiled lzcc binaries for every supported target when triggered manually from the
+# Actions tab. The previous release's compiler builds lzcc from src/ (g++ when there is none or it fails); lzcc
+# must then build itself to the same bytes. Release checksums are generated from the built assets.
 name: release
 on:
-  push:
-    branches: [master]
   workflow_dispatch:
 permissions: {}
 concurrency: {group: release, queue: max}

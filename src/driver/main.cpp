@@ -243,6 +243,7 @@ String ftlc_profile_path(const String& spec) {
     Vec<String> dirs;
     if (const char* d = std::getenv("LZCC_PROFILE_DIR"); d && *d) dirs.push_back(String(d));
     dirs.push_back("profiles");
+    dirs.push_back("assets/profiles");
     char exe[4096];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (n > 0) {
@@ -252,8 +253,11 @@ String ftlc_profile_path(const String& spec) {
         if (slash != String::npos) {
             String dir = path.substr(0, slash);
             dirs.push_back(dir + "/profiles");
+            dirs.push_back(dir + "/assets/profiles");
             dirs.push_back(dir + "/../profiles");
+            dirs.push_back(dir + "/../assets/profiles");
             dirs.push_back(dir + "/../../profiles");
+            dirs.push_back(dir + "/../../assets/profiles");
         }
     }
     for (const String& d : dirs) {

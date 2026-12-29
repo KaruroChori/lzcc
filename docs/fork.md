@@ -78,12 +78,12 @@ The default `libc` profile forwards:
 - `dlopen`, `dlsym`, `dlclose`, `dlerror`;
 - `pthread_create`, `pthread_join`, `pthread_detach`, `pthread_exit`.
 
-The default profile is embedded in the driver, so a copied `lzcc` binary still has `libc` forwarding available without a `profiles/` directory. A `profiles/libc.forward` file in the working directory or next to the executable takes precedence.
+The default profile is embedded in the driver, so a copied `lzcc` binary still has `libc` forwarding available without any profile directory. A `profiles/libc.forward` or `assets/profiles/libc.forward` file in the working directory or near the executable takes precedence (the legacy `profiles/` lookup is kept for compatibility).
 
 Profile files use one `runtime_symbol[=host_symbol]` mapping per line; `#` starts a comment.
 
 ```text
-# profiles/libc.forward
+# assets/profiles/libc.forward
 dlopen=dlopen
 pthread_create=pthread_create
 ```
@@ -94,9 +94,9 @@ Relevant flags:
 lzcc main.c                                  # default libc profile (on by default)
 lzcc --forward-profile=none main.c           # disable forwarding
 lzcc --no-forward main.c                     # same, without loading a profile
-lzcc --forward-profile=profiles/custom.forward main.c
+lzcc --forward-profile=assets/profiles/custom.forward main.c
 lzcc --forward-symbol=dlopen=my_dlopen main.c
-ftlc --module-object --forward-profile=profiles/libc.forward -o mod.o mod.c
+ftlc --module-object --forward-profile=assets/profiles/libc.forward -o mod.o mod.c
 ```
 
 `--forward-symbol` wins over profile entries. Runtime-object builds (`--runtime-object` and `libftlc.so`) ignore forwarding and keep their own implementations ready. `LZCC_PROFILE_DIR` adds a directory to the profile search path.
@@ -280,12 +280,12 @@ is required. Install the compiler as described in [Build from source](build.md),
 directly in a project's `xmake.lua`:
 
 ```lua
-includes("/path/to/lzcc/xmake/toolchains/lzcc/xmake.lua")
+includes("/path/to/lzcc/tools/xmake/lzcc/xmake.lua")
 
 set_toolchains("lzcc")
 ```
 
-or copy/symlink `xmake/toolchains/lzcc` into `~/.xmake/toolchains/lzcc` and select it with
+or copy/symlink `tools/xmake/lzcc` into `~/.xmake/toolchains/lzcc` and select it with
 `set_toolchains("lzcc")` or `xmake f --toolchain=lzcc`. The toolchain finds `lzcc` on `PATH`, or uses the binary
 named by the `LZCC` environment variable:
 

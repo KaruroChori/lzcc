@@ -83,6 +83,20 @@ hosted_flags() {
     esac
 }
 
+prepare_x64_memo() {
+    local gen_dir=$1
+    [ ${#memo[@]} -gt 0 ] || return 0
+    [ -f "$gen_dir/rtmemo.inc" ] && return 0
+    for candidate in build/gen/rtmemo.inc build/xmake/gen/rtmemo.inc "$(dirname "$stage2")/gen/rtmemo.inc"; do
+        if [ -f "$candidate" ]; then
+            cp "$candidate" "$gen_dir/rtmemo.inc"
+            return 0
+        fi
+    done
+    echo "build-release: warning: MEMO is set but rtmemo.inc was not found; building without the runtime memo" >&2
+    memo=()
+}
+
 targets=(x64-linux a64-linux a64-macos x64-windows wasm32-wasi wasm64-wasi)
 assets=()
 ensure_plugin_manifest
@@ -108,6 +122,7 @@ for target in "${targets[@]}"; do
     if [ "$target" = x64-linux ]; then
         cp "$stage2" "$out/$normal"
         chmod +x "$out/$normal"
+        prepare_x64_memo "$gen"
         "$stage2" "${flags[@]}" "${memo[@]}" "${defines[@]}" -DFTLC_PLUGINS \
             -Iplugins -Isrc -I"$gen" src/unity.cpp -static -o "$out/$plugins"
     else

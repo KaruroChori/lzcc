@@ -75,8 +75,9 @@ and `-DFTL_ARCH_WASM32 -DFTL_OS_WASI` (`wasm32-wasi`).
 ## Release builds
 
 Releases are published by pushing a `v<version>` tag that matches `src/version.h` (for example `v0.5.3` when
-`ftlc_public_version` is `0.5.3`). The release workflow builds every target and plugin variant through
-`tools/build-release.sh`:
+`ftlc_public_version` is `0.5.3`). If the GitHub release was created first through the web UI, run the `release`
+workflow manually with that tag to upload the assets to it. The workflow builds every target and plugin variant
+through `tools/build-release.sh`:
 
 ```sh
 bash tools/build-release.sh --stage2 build/stage2 --mkembed build/mkembed --out dist

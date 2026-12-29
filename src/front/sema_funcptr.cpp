@@ -2202,9 +2202,16 @@ Func* Parser::fp_to_raw_helper(Type* fty, SrcLoc loc) {
     for (const auto& [f, id] : func_ids_) {
         Func* d = f;
         while (d->link) d = d->link;
-        if (!d->body || !d->ty || !d->ty->base) continue;
+        if ((!d->body && (d->runtime || !c_abi_fn(d))) || !d->ty || !d->ty->base) continue;
         Type* vt = visible_func_type(d);
-        if (!vt || sig_key(vt) != sk) continue;
+        if (!vt) continue;
+        if (sig_key(vt) != sk) {
+            if (d->body || vt->params.size() != fty->params.size() || vt->variadic != fty->variadic) continue;
+            bool same_params = true;
+            for (usize i = 0; i < vt->params.size(); ++i)
+                if (type_key(vt->params[i]) != type_key(fty->params[i])) same_params = false;
+            if (!same_params) continue;
+        }
         targets.push_back({id, d});
     }
     sort(targets, [](const Pair<i64, Func*>& a, const Pair<i64, Func*>& b) { return a.first < b.first; });

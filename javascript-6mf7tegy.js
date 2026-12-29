@@ -1,0 +1,4 @@
+import"./index-qyxxw81s.js";import{W,l}from"./index-xevhgg7k.js";var t=W,s={defaultToken:"invalid",tokenPostfix:".js",keywords:["break","case","catch","class","continue","const","constructor","debugger","default","delete","do","else","export","extends","false","finally","for","from","function","get","if","import","in","instanceof","let","new","null","return","set","static","super","switch","symbol","this","throw","true","try","typeof","undefined","var","void","while","with","yield","async","await","of"],typeKeywords:[],operators:l.operators,symbols:l.symbols,escapes:l.escapes,digits:l.digits,octaldigits:l.octaldigits,binarydigits:l.binarydigits,hexdigits:l.hexdigits,regexpctl:l.regexpctl,regexpesc:l.regexpesc,tokenizer:l.tokenizer};export{t as conf,s as language};
+
+//# debugId=63E421FE6C88C5AB64756E2164756E21
+//# sourceMappingURL=javascript-6mf7tegy.js.map

@@ -1,11 +1,11 @@
-# Builds and publishes precompiled lzcc binaries for every supported target. The previous release's compiler builds
-# lzcc from src/ (g++ when there is none or it fails); lzcc must then build itself to the same bytes. Release
-# checksums are generated from the built assets.
+# Builds and publishes precompiled lzcc binaries for every supported target when a v<version> tag matching
+# src/version.h is pushed. The previous release's compiler builds lzcc from src/ (g++ when there is none or it
+# fails); lzcc must then build itself to the same bytes. Release checksums are generated from the built assets.
 name: release
 on:
   push:
-    branches: [master]
-  workflow_dispatch:
+    tags:
+      - 'v*'
 permissions: {}
 concurrency: {group: release, queue: max}
 jobs:
@@ -18,6 +18,7 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
       released: ${{ steps.released.outputs.released }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,20 +26,27 @@ jobs:
           persist-credentials: false
       - name: Version
         id: version
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           version=$(sed -n 's/.*ftlc_public_version = "\([^"]*\)".*/\1/p' src/version.h)
           test -n "$version"
+          test "$TAG" = "$version" -o "$TAG" = "v$version" || {
+            echo "::error::tag '$TAG' does not match src/version.h ('$version')"
+            exit 1
+          }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - name: Released already?
         id: released
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          draft=$(gh release view "$VERSION" --json isDraft --jq .isDraft 2> /dev/null || true)
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || true)
           if [ "$draft" = false ]; then
-            echo "::notice::lzcc $VERSION is already released: nothing to do (bump src/version.h)"
+            echo "::notice::lzcc $TAG is already released: nothing to do"
             echo "released=true" >> "$GITHUB_OUTPUT"
           else
             echo "released=false" >> "$GITHUB_OUTPUT"
@@ -57,10 +65,17 @@ jobs:
         with:
           persist-credentials: false
       - name: Version
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           version=$(sed -n 's/.*ftlc_public_version = "\([^"]*\)".*/\1/p' src/version.h)
           test -n "$version"
+          test "$TAG" = "$version" -o "$TAG" = "v$version" || {
+            echo "::error::tag '$TAG' does not match src/version.h ('$version')"
+            exit 1
+          }
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
       - name: Seed (the previous release's compiler)
         id: seed
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -115,17 +130,17 @@ jobs:
       # A leftover draft of this version is deleted first; a published release is never touched. A version with a
       # "-" is marked pre-release once a stable release exists, so it never becomes the latest over a stable one.
       - name: Publish
-        if: github.ref_name == github.event.repository.default_branch
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          draft=$(gh release view "$VERSION" --json isDraft --jq .isDraft 2> /dev/null || true)
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || true)
           if [ "$draft" = false ]; then
-            echo "::notice::lzcc $VERSION is already released: not published again"
+            echo "::notice::lzcc $TAG is already released: not published again"
             exit 0
           fi
-          if [ "$draft" = true ]; then gh release delete "$VERSION" --yes; fi
+          if [ "$draft" = true ]; then gh release delete "$TAG" --yes; fi
           pre=
           if [[ $VERSION == *-* ]]; then
             stable=$(gh release list --limit 1000 --json isPrerelease,isDraft \
@@ -143,7 +158,7 @@ jobs:
           - checksums.txt contains the SHA-256 of every uploaded binary.
           EOF
           )
-          gh release create "$VERSION" dist/* LICENSE docs/apache-2.0.txt --target "$GITHUB_SHA" \
+          gh release create "$TAG" dist/* LICENSE docs/apache-2.0.txt \
             --title "lzcc $VERSION" $pre --notes "$notes"
       - name: Seed for the next release
         if: steps.seed.outputs.cache-hit != 'true'

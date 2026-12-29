@@ -2108,7 +2108,7 @@ TemplateDef* Parser::var_template_spec(TemplateDef* td) {
 }
 
 void Parser::define_var_template_spec(TemplateDef* primary, const TemplateDef* spec) {
-    if (in_runtime()) return;
+    if (in_runtime() || !spec->var_init) return;
     for (usize k = spec->pos; toks_[--k].kind != Tok::Gt;)
         if (toks_[k].kind == Tok::KwConstexpr) return;
     Override at(pos_, spec->args_pos);

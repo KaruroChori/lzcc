@@ -914,21 +914,8 @@ class Parser : TokenCursor, ParseState, SoftState {
         }
     }
     bool reflection_enabled() const { return cxx() && lex_options.cxx26 && lex_options.reflection; }
-    bool reflection_ext_warned_ = false;
     bool reflection_gate(SrcLoc loc, const char* what) {
-        if (!cxx()) return false;
-        if (!lex_options.reflection) {
-            fatal(loc, "{} is only available with '-freflection'", what);
-            return false;
-        }
-        if (lex_options.cxx26) return true;
-        if (diag_cxx_std() >= 2023) {
-            if (!reflection_ext_warned_) {
-                reflection_ext_warned_ = true;
-                warning(Warn::Cxx26Extension, loc, "{} is a C++26 feature; accepted as an extension in C++23", what);
-            }
-            return true;
-        }
+        if (reflection_enabled()) return true;
         fatal(loc, "{} is only available in C++26 with '-freflection'", what);
         return false;
     }

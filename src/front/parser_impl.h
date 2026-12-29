@@ -3605,6 +3605,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Func* exc_end_ = nullptr;
     Func* exc_free_ = nullptr;
     Vec<Type*> exc_types_;
+    Vec<int> exc_type_values_;
     UnorderedMap<String, int> exc_type_ids_;
     Vec<int> caught_types_;
     usize exc_boundary_ = 0;

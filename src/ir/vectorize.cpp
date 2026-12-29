@@ -415,7 +415,8 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
                     vec[i] = 1;
                     continue;
                 case Op::FFma:
-                    if (i->ty != (f32 ? Ty::F32 : Ty::F64) || !(vt_ == Ty::V512 || (vt_ == Ty::V256 && fma_) || target_has_neon))                        return false;
+                    if (!(vt_ == Ty::V512 || (vt_ == Ty::V256 && fma_) || target_has_neon))
+                        return false;
                     if (f32 && i->ty == Ty::F64) {
                         for (Inst* o : i->ops)
                             if (!vec_or_invariant(o)) return false;
@@ -480,11 +481,13 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
                     vec[i] = 1;
                     continue;
                 case Op::FAbs:
-                    if (arch_info.arch != Arch::A64 || f32 || i->ty != Ty::F64 || !vec[i->ops[0]]) return false;
+                    if (arch_info.arch != Arch::A64 || f32 || i->ty != Ty::F64 || !vec_or_invariant(i->ops[0])) return false;
                     vec[i] = 1;
                     continue;
                 case Op::FNeg:
-                    if (!(wide_ || zmm_ || target_has_neon) || i->ty != Ty::F64 || !vec[i->ops[0]]) return false;                    vec[i] = 1;
+                    if (!(wide_ || zmm_ || target_has_neon) || i->ty != Ty::F64 || !vec_or_invariant(i->ops[0]))
+                        return false;
+                    vec[i] = 1;
                     continue;
                 case Op::FAdd:
                 case Op::FSub:

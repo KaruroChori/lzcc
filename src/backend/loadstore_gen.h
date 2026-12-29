@@ -340,7 +340,7 @@ class LoadStoreGen : public FuncAlloc<Target> {
         Vec<Block*> work(1, f_.blocks[0]);
         while (!work.empty()) {
             Block* x = take_back(work);
-            for (Block* c : x->dom_children) node[c->id].depth = node[x->id].depth + 1, work.push_back(c);
+            for (Block* c : x->dom_children()) node[c->id].depth = node[x->id].depth + 1, work.push_back(c);
         }
         Vec<i32> at(usize(f_.next_id), 0);
         for (Block* b : f_.blocks)
@@ -391,7 +391,7 @@ class LoadStoreGen : public FuncAlloc<Target> {
             });
             for (Block* b : path) {
                 Node& n = node[b->id];
-                if (n.direct || b->freq < n.below * 0.99f) n.direct = true, n.below = b->freq;
+                if (f32 bf = freq_of(f_, b).freq; n.direct || bf < n.below * 0.99f) n.direct = true, n.below = bf;
                 if (b != top) node[b->idom->id].below += n.below;
             }
             for (usize k = path.size(); k-- > 0;) {

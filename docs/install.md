@@ -17,8 +17,8 @@ installers below install upstream `ftlc`, not the fork features described in the
 
 The upstream release has binaries for x86-64 (2013+) Linux and, experimental, arm64 Linux, macOS on
 Apple silicon and x86-64 Windows. The x86-64 `ftlc` needs a CPU with AVX2 and BMI2: Intel Haswell (2013)
-or AMD Excavator, or newer; the arm64 Linux one needs the LSE atomics (ARMv8.1: Cortex-A55 or A76,
-Neoverse N1, Graviton2, Raspberry Pi 5, or newer).
+or AMD Excavator, or newer; the arm64 Linux one runs on every ARMv8.0 CPU (Cortex-A53 and newer,
+Raspberry Pi 3 and newer).
 
 ```sh
 curl -fsSL https://ftlc.sh | bash   # install the newest upstream release in ~/.ftlc/bin
@@ -28,7 +28,7 @@ irm https://ftlc.sh/install.ps1 | iex   # Windows (PowerShell): in %LOCALAPPDATA
 Upstream upgrade commands:
 
 ```sh
-ftlc upgrade   # the newest upstream release (disabled in the fork)
+ftlc upgrade   # the newest upstream release (disabled in the fork; upstream 0.5.3)
 ```
 
 ```sh

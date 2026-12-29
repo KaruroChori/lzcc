@@ -285,7 +285,7 @@ static void find_collects(LexResult& out, Vec<Token>& raw, Vec<TokenBytes>& stor
 static void find_plugin_attributes(LexResult& out, Vec<Token>& raw, Vec<TokenBytes>& store) {
     Vec<Pair<u32, const Plugin::Plugin*>> names;
     for (const Plugin::Plugin* pl : Plugin::all()) {
-        if (!pl->derives[0] && !pl->attributes[0] && !pl->collects[0] && !pl->named_use) continue;
+        if (!pl->derives[0] && !pl->transforms[0] && !pl->attributes[0] && !pl->collects[0] && !pl->named_use) continue;
         if (out.scoped_plugins
             && !contains(*out.scoped_plugins, pl))
             continue;

@@ -187,6 +187,7 @@ void diag_fix_finish();
 void diag_span_to(SrcLoc from, SrcLoc last);
 [[nodiscard]] u32 diag_span_len(SrcLoc from, SrcLoc last);
 [[nodiscard]] String diag_source_text(SrcLoc from, SrcLoc last);
+String diag_source_range(SrcLoc from, SrcLoc last);
 
 enum class DiagKind : u8 {
     Generic,

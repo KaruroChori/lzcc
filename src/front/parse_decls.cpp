@@ -7935,6 +7935,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     else if (fresh && !in_runtime()) (weak_definition() || pragma_weak(name) ? g->weak_undef : g->undefined) = true;
     else if (g->undefined && weak_definition()) g->undefined = false, g->weak_undef = true;
     if (weak_definition() || pragma_weak(name)) made_weak(g), g->weak = true;
+    if (cxx() && ds.is_inline) g->weak = true;
     if (g->weak_undef) g->weak = true;
     if (weak_in_unit(g)) g->weak = true;
     if (g->weak) g->common = false;

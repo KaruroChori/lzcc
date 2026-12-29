@@ -27,8 +27,8 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
         for (usize i = 0; i < live.size(); ++i)
             if (live[i] && m.globals[i].tls && !m.globals[i].external) {
                 tls_symbols[i] = u32(symbols.size());
-                symbols.push_back({name("__ftl_tls." + std::to_string(i)), ELF64_ST_INFO(STB_GLOBAL, STT_TLS),
-                                   STV_HIDDEN, Tdata, 0, 0});
+                symbols.push_back({name("__ftl_tls." + std::to_string(i)), ELF64_ST_INFO(STB_LOCAL, STT_TLS),
+                                   STV_DEFAULT, Tdata, 0, 0});
             }
     }
     if (img.entry_name && *img.entry_name)
@@ -61,13 +61,12 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
                 sym = fn->link_name;
             else {
                 if (fn->in_class || fn->name.starts_with("__ftl_")
-                    || fn->name.find_first_of(".<> ") != String::npos)
+                    || fn->name.find_first_of(".<> :") != String::npos)
                     continue;
                 sym = fn->name;
             }
             if (!symbol_names.insert(sym).second) continue;
-            bool weak = !fn->link_name.empty()
-                && (fn->tmpl_inst || fn->in_class || fn->declared_inline || fn->weak_inline);
+            bool weak = fn->weak_def;
             symbols.push_back({name(sym), ELF64_ST_INFO(weak ? STB_WEAK : STB_GLOBAL, STT_FUNC), 0, Text,
                                u64(fn->text_pos), 0});
         }
@@ -327,8 +326,14 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
         section(FiniRel, ".rela.fini_array", SHT_RELA, 0, 8, rel[Fini].data(), rel[Fini].size() * sizeof(Elf64_Rela));
         sh[FiniRel].sh_link = Symbols; sh[FiniRel].sh_info = Fini; sh[FiniRel].sh_entsize = sizeof(Elf64_Rela);
     }
+    u32 first_global = u32(symbols.size());
+    for (u32 i = 1; i < symbols.size(); ++i)
+        if (ELF64_ST_BIND(symbols[i].st_info) != STB_LOCAL) {
+            first_global = i;
+            break;
+        }
     section(Symbols, ".symtab", SHT_SYMTAB, 0, 8, symbols.data(), symbols.size()*sizeof(Elf64_Sym));
-    sh[Symbols].sh_link = Names; sh[Symbols].sh_info = Bss + 1; sh[Symbols].sh_entsize = sizeof(Elf64_Sym);
+    sh[Symbols].sh_link = Names; sh[Symbols].sh_info = first_global; sh[Symbols].sh_entsize = sizeof(Elf64_Sym);
     section(Stack, ".note.GNU-stack", SHT_PROGBITS, 0, 1, nullptr, 0);
     section(Names, ".strtab", SHT_STRTAB, 0, 1, nullptr, 0);
     sh[Names].sh_size = names.size();

@@ -513,6 +513,7 @@ struct Function {
     bool calls_setjmp = false;
     bool never_entered = false;
     bool weak_inline : 1 = false;
+    bool weak_def = false;
     bool no_popcnt : 1 = false;
     bool exc_entry_clear = false;
     bool keeps_exc_flag = false;

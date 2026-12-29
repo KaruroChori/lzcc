@@ -870,7 +870,7 @@ static u64 facts_key(const Function& f) {
               | u64(f.ret_bool) << 29 | u64(u8(f.allocator)) << 30 | u64(f.c_variadic) << 31 | u64(f.align) << 40);
     h.add_u64(u64(f.dispatch_arg) << 32 | f.dispatch_targets).add_u64(u64(f.byval_plan));
     h.add_u64(u64(f.c_byval_plan) | u64(f.c_abi) << 32);
-    h.add_u64(u64(f.no_popcnt));
+    h.add_u64(u64(f.no_popcnt) | u64(f.weak_def) << 32);
     if (f.raises_isa) h.add_u64(f.target_isa | 1ull << 63);
     h.add_u64(f.ret_pieces.size() << 32 | f.arg_pieces.size());
     for (const auto& r : f.ret_pieces) h.add_u64(u64(r.offset) | u64(u8(r.mem)) << 8 | u64(r.sign) << 16);

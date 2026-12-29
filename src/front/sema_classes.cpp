@@ -3268,6 +3268,13 @@ Type* Parser::class_body(Type* st, u32 name) {
                 String full = String(interner().name(sd->name)) + "::" + String(interner().name(fname));
                 g->name = interner().intern(full);
                 g->global = true;
+                if (cxx() && !in_runtime()) {
+                    String q;
+                    type_key_to(st, q);
+                    q += "::";
+                    q += interner().name(fname);
+                    g->set_cxx_link_name(cxx_var_link_symbol(q));
+                }
                 g->tls = ds.is_tls;
                 if (is_constinit || ds.is_constinit) constinit_vars_.insert(g);
                 g->align = u16(ds.align);
@@ -3275,6 +3282,9 @@ Type* Parser::class_body(Type* st, u32 name) {
                 if (cxx() && !in_runtime() && ft->kind != TypeKind::Ref)
                     g->cv = dcv | (ds.is_constexpr || is_constexpr ? Var::obj_const : 0);
                 g->loc = dloc;
+                if (cxx() && !in_runtime()
+                    && (is_inline || ds.is_inline || is_constexpr || ds.is_constexpr || sd->tmpl || !in_tu_main(dloc)))
+                    g->weak = true;
                 g->undefined = cxx() && !in_runtime() && !is_inline && !ds.is_inline && !is_constexpr && !ds.is_constexpr
                     && !is(Tok::Assign) && !is(Tok::LBrace) && !at_load();
                 struct InitRedirect {
@@ -7919,13 +7929,18 @@ void Parser::out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params
             }
         }
     if (is(Tok::Assign) && peek(1).kind == Tok::KwDefault) {
+        SrcLoc dloc = peek().loc();
         pos_ += 2;
         expect(Tok::Semi);
         cls->sd->no_implicit_eq |= interner().name(target->method) == "operator<=>" && cls->sd->default_cmp < 2;
         defaulted_cmp(target->ty, target, cls->sd, interner().name(target->method));
         target->default_assign = !target->is_ctor && target->method == S_assign;
+        target->defaulted = true;
+        if (target->constexpr_kind == 1) target->constexpr_kind = 0;
+        target->def_loc = dloc;
         target->lazy = arena().make<LazyBody>(0, params);
         parse_lazy(target);
+        target->lazy = nullptr;
         return;
     }
     if (unit_end_made_.erase(target)) target->body = nullptr;
@@ -8058,7 +8073,7 @@ void Parser::build_dispatcher(Func* f, Func* d) {
         return call_adj(impl, adjust(impl, cls, off_f, off_i));
     };
     for (Type* c : poly_family(base)) {
-        if (!c->sd->has_objects && !view_on_) continue;
+        if (!c->sd->has_objects && !view_on_ && !(Ftl::native_object && Ftl::external_runtime)) continue;
         if (c->sd->poly_repeat) [[unlikely]] {
             Vec<Pair<i32, u32>> views;
             class_views(c, base, views);

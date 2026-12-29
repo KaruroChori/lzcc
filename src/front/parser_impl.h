@@ -2831,6 +2831,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     Expr* static_ref_temps(usize rb, usize tm, Func* f, SrcLoc loc);
     void wrap_main_for_statics();
     String cxx_link_symbol(const Func* f);
+    u32 cxx_var_link_symbol(StringView qualified);
+    u32 fnaddr_counter_ = 0;
     void assign_cxx_link_symbols();
     bool native_cxx_linkage(const Func* f) const {
         return Ftl::native_object && prog_.cxx && f && !f->runtime && !f->extern_c && !f->c_linkage

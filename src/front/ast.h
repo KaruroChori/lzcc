@@ -428,7 +428,6 @@ void gxx_anon(String& s, const char* as = "{anonymous}");
 
 struct Var {
     u32 name;
-    String link_name;
     i32 id = -1;
     u32 dflt_pos = 0;
     u32 ce_slot = ~0u;
@@ -497,6 +496,7 @@ struct Var {
         Vec<Reloc> relocs;
         u32 reloc_count = 0;
         u8 reloc_order = 0;
+        u32 cxx_link_name = 0;
     };
     RareBox<Rare> rare;
 
@@ -505,6 +505,8 @@ struct Var {
     const struct Field* bf() const { return rare.get().bf; }
     Type* sb_decl_ty() const { return rare.get().sb_decl_ty; }
     Var* dtor_flag() const { return rare.get().dtor_flag; }
+    u32 cxx_link_name() const { return rare.get().cxx_link_name; }
+    void set_cxx_link_name(u32 name) { rare.own().cxx_link_name = name; }
     const Vec<u8>& cdata() const { return rare.get().data; }
     const Vec<Reloc>& crelocs() const { return rare.get().relocs; }
     const Vec<u8>& data() const { return cdata(); }
@@ -669,7 +671,7 @@ struct LazyBody;
 using ParamCv = SmallVec<u8, 8>;
 struct Func {
     u32 name;
-    String link_name;
+    u32 link_name = 0;
     u32 ns = 0;
     u32 method = 0;
     i32 id = -1;
@@ -745,10 +747,16 @@ struct Func {
         ThinVec<u32> pack_syms;
         ThinVec<u32> label_addrs;
         ThinVec<PlainPair<i64, Func*>> fp_table;
+        bool cxx_weak = false;
+        Var* cxx_addr = nullptr;
     };
     RareBox<Rare> rare;
 
     u32 c_ext_unit() const { return rare.get().c_ext_unit; }
+    bool cxx_weak_link() const { return rare.get().cxx_weak; }
+    void set_cxx_weak_link(bool weak) { rare.own().cxx_weak = weak; }
+    Var* cxx_address_var() const { return rare.get().cxx_addr; }
+    void set_cxx_address_var(Var* v) { rare.own().cxx_addr = v; }
     Type* friend_of() const { return is_friend ? rare.get().friend_of : nullptr; }
     void set_friend_of(Type* t) { rare.own().friend_of = t, is_friend = true; }
     Func* dispatch_of() const { return rare.get().dispatch_of; }

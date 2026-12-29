@@ -337,6 +337,10 @@ static String cxx_symbol_hex(StringView s) {
     return r;
 }
 
+u32 Parser::cxx_var_link_symbol(StringView qualified) {
+    return interner().intern(String("__ftlc_cppg_") + cxx_symbol_escape(qualified));
+}
+
 String Parser::cxx_link_symbol(const Func* f) {
     String key;
     if (f->const_method) key += 'K';
@@ -367,14 +371,25 @@ void Parser::assign_cxx_link_symbols() {
             || n.find("(anonymous") != StringView::npos || n.find("(tu") != StringView::npos)
             continue;
         if (f->fp_thunk || f->dispatcher) continue;
+        if (n.starts_with("__thunk<") || n.find("::__dcoff_") != StringView::npos
+            || n.find("::__ctor_array") != StringView::npos || n.find("::__dtor_array") != StringView::npos)
+            continue;
         if (f == prog_.main || prog_.host_names.contains(f)) continue;
         if (f->cls && f->cls->is_struct() && f->cls->sd) {
             const StructDef* sd = f->cls->sd;
             StringView sn = interner().name(sd->name);
             if (sd->is_closure || sd->local_id || sd->local_fn || sn.starts_with("__lambda")) continue;
         }
-        if (f->friend_of && f->friend_of->is_struct() && f->friend_of->sd && f->friend_of->sd->is_closure) continue;
-        f->link_name = cxx_link_symbol(f);
+        if (Type* fo = f->friend_of(); fo && fo->is_struct() && fo->sd && fo->sd->is_closure) continue;
+        f->link_name = interner().intern(cxx_link_symbol(f));
+        bool weak = f->tmpl_inst || f->in_class || f->declared_inline || f->inline_out_of_class || f->implicit
+            || f->defaulted || f->constexpr_kind >= 2 || f->inst_of;
+        if (f->cls && f->cls->is_struct() && f->cls->sd && (f->cls->sd->tmpl || f->cls->sd->spec_of)) weak = true;
+        if (tu_main_lines_ && !in_runtime()) {
+            SrcLoc def = f->def_loc.line ? f->def_loc : f->loc;
+            if (!def.line || !in_tu_main(def)) weak = true;
+        }
+        if (weak) f->set_cxx_weak_link(true);
     }
     UnorderedMap<Var*, u32> var_ns;
     for (const auto& st : table_)
@@ -390,7 +405,7 @@ void Parser::assign_cxx_link_symbols() {
         String q;
         ns_prefix_to(ns, q);
         q += n;
-        v->link_name = String("__ftlc_cppg_") + cxx_symbol_escape(q);
+        v->set_cxx_link_name(cxx_var_link_symbol(q));
     }
 }
 

@@ -259,7 +259,7 @@ LzccOpts lzcc_parse(int argc, char** argv) {
         if (a.starts_with("-Wl,")) { o.lflags.push_back(a); continue; }
         if (a == "-Xlinker") { o.lflags.push_back(a); o.lflags.push_back(need(i, a)); continue; }
         if (a == "-rdynamic" || a == "-static" || a == "-shared-libgcc" || a == "-no-pie" || a == "-pie" ||
-            a == "-nostdlib" || a == "-nodefaultlibs" || a == "-nostartfiles") {
+            a == "-nostdlib" || a == "-nodefaultlibs" || a == "-nostartfiles" || a == "-s") {
             o.lflags.push_back(a);
             continue;
         }

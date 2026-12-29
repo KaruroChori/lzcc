@@ -835,6 +835,14 @@ void Parser::write_const(Var* g, Type* ty, Expr* e, u32 off) {
 
 bool Parser::write_scalar(Var* g, Type* ty, Expr* e, u32 off) {
     u8* at = g->data().data() + off;
+    Expr* raw = e;
+    while (raw->kind == ExprKind::Cast && raw->a) raw = raw->a;
+    if (raw->kind == ExprKind::Int && raw->bit_offset == 0x80 && raw->fn && Ftl::external_runtime && raw->fn->cxx_address_var()) {
+        Var::Reloc r{off, -1};
+        r.func_target = raw->fn;
+        g->relocs().push_back(r);
+        return true;
+    }
     if (e->kind == ExprKind::Int && !ty->is_float()) return std::memcpy(at, &e->ival, ty->size), true;
     if (e->kind == ExprKind::Float) return write_float_const(at, ty->is_float() ? ty : e->ty, e->fval), true;
     ConstVal c = const_value(e);

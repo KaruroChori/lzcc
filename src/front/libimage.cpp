@@ -1562,7 +1562,15 @@ String build_library_image() {
                         StringView w = names.substr(at + 1, (e == StringView::npos ? names.size() : e) - at - 1);
                         g.drop.gate_words.push_back(interner().intern(w));
                     }
-                    find_cxx_records(g.lr, g.drop, !g.drop.gate_words.empty());
+                    bool always_present = false;
+                    for (usize at = 0; at < names.size();) {
+                        while (at < names.size() && names[at] == ' ') ++at;
+                        usize e = at;
+                        while (e < names.size() && names[e] != ' ') ++e;
+                        if (names.substr(at, e - at) == "meta") always_present = true;
+                        at = e;
+                    }
+                    if (!always_present) find_cxx_records(g.lr, g.drop, !g.drop.gate_words.empty());
                 }
                 g.kept.resize(g.lr.lazy.size());
             }

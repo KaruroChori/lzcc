@@ -347,6 +347,16 @@ static void lower_native_names(const Program& prog, JitNames& names, const Vec<P
         names.import(f, irf, s);
     }
     Function* none = names.irf_of(prog.native_no_fn);
+    if (!prog.fn_by_id.empty() && (!none || none->blocks.empty())) {
+        Function* stub = arena().make<Function>();
+        stub->name = "__ftl_native_no_fn";
+        stub->is_runtime = true;
+        stub->attrs |= FnAttr::Internal;
+        IRBuilder b(*stub, stub->new_block());
+        b.make(Op::Unreachable, Ty::None);
+        names.mod.funcs.push_back(stub);
+        none = stub;
+    }
     for (const Func* f : prog.fn_by_id) {
         while (f->link) f = f->link;
         bool callable = (!f->cls || f->is_static) && (!f->runtime || f->c_runtime) && !f->dispatcher;

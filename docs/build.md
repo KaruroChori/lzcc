@@ -58,7 +58,21 @@ compiled in and installs:
 - for the native-object Linux target (`x86_64-linux-gnu`), `lib/x86_64-linux-gnu/` contains `libftlc.so`, `libftlc.a`, `libftlc.o`, and `libftlc-pic.o`, plus `liblzcc.so`, `liblzcc.a`, and `lzcc-lib.o`;
 - on Unix hosts, `share/lzcc/lzccd.{service,plist}` and `bin/lzcc-daemon-setup`.
 
-Every build includes the default plugin set (data: JSON/CSV/TOML, regex, omp, git, interp, layout). `xmake -r` forces a full rebuild and `xmake clean` removes `build/xmake`. Existing builds are skipped when the sources, host compiler, and target are unchanged.
+Every build includes the default plugin set (data: JSON/CSV/TOML, regex, omp, git, interp, layout). `xmake -r` forces a full rebuild and `xmake clean` removes `build/xmake`. Existing builds are skipped when the sources, host compiler, target, and embedded compression setting are unchanged.
+
+### Embedded compression
+
+By default the generated runtime source, prelude source, and pre-lexed library image are stored uncompressed in the
+compiler binary. To build a smaller compiler, enable embedded LZ4 compression:
+
+```sh
+xmake f --embed-compression=y
+xmake
+```
+
+For a manual build, pass `--compress-embedded` to both `mkembed` and `mkimage`; for release builds pass
+`--compress-embedded` to `tools/build-release.sh`. It reduces the x64 compiler by roughly 30%, but decompresses
+about 17 MB at startup, adding roughly 10% to small compile times and ~35 MB to peak RSS.
 
 ### Cross targets with xmake
 
@@ -134,3 +148,20 @@ commands, also to the one that builds `mkembed`; on macOS leave out `-static`.
 (`-DFTL_ARCH_A64 -DFTL_OS_MACOS`, no `-fsigned-char`) the hosted compiler runs on Apple silicon. The other cross
 compilers take `-DFTL_ARCH_X64 -DFTL_OS_WINDOWS` (`x64-windows`), `-DFTL_ARCH_WASM64 -DFTL_OS_WASI` (`wasm64-wasi`)
 and `-DFTL_ARCH_WASM32 -DFTL_OS_WASI` (`wasm32-wasi`).
+
+## Release builds
+
+Releases are published by pushing a `v<version>` tag that matches `src/version.h` (for example `v0.5.3` when
+`ftlc_public_version` is `0.5.3`). If the GitHub release was created first through the web UI, run the `release`
+workflow manually with that tag to upload the assets to it. The workflow builds every target through
+`tools/build-release.sh`:
+
+```sh
+bash tools/build-release.sh --stage2 build/stage2 --mkembed build/mkembed --out dist
+```
+
+It produces `lzcc-<target>` desktop binaries (with the default plugins), `lzcc-x64-windows.exe` for Windows,
+`ftl-lzcc-x64-linux-cuda` for CUDA, and `ftl-lzcc-wasm32-wasi.wasm` / `ftl-lzcc-wasm64-wasi.wasm` for WASI, plus
+`latest.txt` and a generated `checksums.txt`. The WASI-hosted binaries are named `ftl-lzcc-*` because the `lzcc`
+driver is not available in WebAssembly-hosted builds. Pass `--compress-embedded` to `tools/build-release.sh` (and to
+the initial `mkembed`/`mkimage` stage2 build) to produce compressed release binaries.

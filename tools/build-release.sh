@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build release binaries for every supported target, with the default plugins included.
-# Usage: tools/build-release.sh [--stage2 PATH] [--mkembed PATH] [--out DIR] [--gen-root DIR]
+# Usage: tools/build-release.sh [--stage2 PATH] [--mkembed PATH] [--out DIR] [--gen-root DIR] [--compress-embedded]
 # Run from any directory in the repository. The stage2 compiler must target x64-linux.
 set -euo pipefail
 
@@ -8,6 +8,7 @@ stage2="build/stage2"
 mkembed="build/mkembed"
 out="dist"
 gen_root="build/release-gen"
+embed_flags=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -15,6 +16,7 @@ while [ $# -gt 0 ]; do
         --mkembed) mkembed=${2:?}; shift 2 ;;
         --out) out=${2:?}; shift 2 ;;
         --gen-root) gen_root=${2:?}; shift 2 ;;
+        --compress-embedded) embed_flags=(--compress-embedded); shift ;;
         -h|--help) sed -n '2,4p' "$0"; exit 0 ;;
         *) echo "build-release: unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -105,10 +107,10 @@ build_cuda_release() {
     local mkembed_cuda="$tdir/mkembed-cuda"
     local mkimage_cuda="$tdir/mkimage-cuda"
     "$stage2" --driver=ftlc -std=c++23 -O3 "${cuda_flags[@]}" src/tools/mkembed.cpp -o "$mkembed_cuda"
-    "$mkembed_cuda" src "$gen"
+    "$mkembed_cuda" "${embed_flags[@]}" src "$gen"
     "$stage2" --driver=ftlc -std=c++23 -O3 "${cuda_flags[@]}" "${defines[@]}" \
         -Isrc -I"$gen" src/tools/mkimage.cpp -o "$mkimage_cuda"
-    "$mkimage_cuda" "$gen/libimage.bin" "$gen/libimage_embed.cpp"
+    "$mkimage_cuda" "${embed_flags[@]}" "$gen/libimage.bin" "$gen/libimage_embed.cpp"
     local stage1="$tdir/cuda-stage1"
     "$stage2" --driver=ftlc "${flags[@]}" "${defines[@]}" "${cuda_flags[@]}" \
         -Isrc -I"$gen" src/unity.cpp -static -o "$stage1"
@@ -172,10 +174,10 @@ for target in "${targets[@]}"; do
     gen="$gen_root/$target"
     mkdir -p "$gen"
 
-    "$mkembed" src "$gen" "$target"
+    "$mkembed" "${embed_flags[@]}" src "$gen" "$target"
     mkimage="build/release/mkimage-$target"
     "$stage2" "${flags[@]}" "${defines[@]}" -Isrc -I"$gen" src/tools/mkimage.cpp -o "$mkimage"
-    "$mkimage" "$gen/libimage.bin" "$gen/libimage_embed.cpp"
+    "$mkimage" "${embed_flags[@]}" "$gen/libimage.bin" "$gen/libimage_embed.cpp"
 
     if [ "$target" = x64-linux ]; then
         prepare_x64_memo "$gen"

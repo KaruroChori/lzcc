@@ -1615,7 +1615,7 @@ Expr* Parser::reflect_type_expr(SrcLoc loc) {
 }
 
 Expr* Parser::splice_expr(SrcLoc loc) {
-    if (!reflection_enabled()) fatal(loc, "reflection splices are only available in C++26 with '-freflection'");
+    if (!reflection_gate(loc, "reflection splices")) return nullptr;
     expect(Tok::LBrack);
     expect(Tok::Colon);
     Func* save_fn = fn_;
@@ -1719,7 +1719,7 @@ Expr* Parser::unary_full() {
     switch (peek().kind) {
         case Tok::Caret:
             if (peek(1).kind == Tok::Caret) {
-                if (!reflection_enabled()) fatal(loc, "reflection is only available in C++26 with '-freflection'");
+                if (!reflection_gate(loc, "reflection")) return nullptr;
                 return reflect_type_expr(loc);
             }
             break;
@@ -1753,7 +1753,7 @@ Expr* Parser::unary_full() {
         case Tok::Amp: {
             next();
             if (cxx() && is(Tok::LBrack) && peek(1).kind == Tok::Colon) {
-                if (!reflection_enabled()) fatal(loc, "reflection is only available in C++26 with '-freflection'");
+                if (!reflection_gate(loc, "reflection splices")) return nullptr;
                 Expr* raw = splice_expr(loc);
                 i64 v = 0;
                 if (raw->kind == ExprKind::Int) v = raw->ival;
@@ -4255,7 +4255,7 @@ Expr* Parser::primary_full() {
         case Tok::KwNullptr: next(); return int_lit(0, nullptr_type, loc);
         case Tok::LBrack:
             if (cxx() && peek(1).kind == Tok::Colon) {
-                if (!reflection_enabled()) fatal(loc, "reflection splices are only available in C++26 with '-freflection'");
+                if (!reflection_gate(loc, "reflection splices")) return nullptr;
                 Expr* raw = splice_expr(loc);
                 return resolve_expression_splice(loc, raw);
             }

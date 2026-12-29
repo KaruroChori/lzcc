@@ -782,7 +782,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         }
     };
     struct MetaInfo {
-        enum Kind : u8 { Type, Member, Annotation, Function, Param, Enumerator, Namespace, Template, Value } kind = Type;
+        enum Kind : u8 { Type, Member, Annotation, Function, Param, Enumerator, Namespace, Template, Value, MemberSpec } kind = Type;
         Ftl::Type* type = nullptr;
         Ftl::Type* owner = nullptr;
         u32 field = 0;
@@ -792,6 +792,11 @@ class Parser : TokenCursor, ParseState, SoftState {
         u32 ns = 0;
         u32 sym = 0;
         i64 value = 0;
+        String text;
+        Vec<u8> bytes;
+        int align = 0;
+        int bits = 0;
+        bool no_unique = false;
     };
     Vec<MetaInfo> meta_infos_;
     UnorderedMap<Type*, u64> meta_type_ids_;
@@ -819,19 +824,60 @@ class Parser : TokenCursor, ParseState, SoftState {
             if (meta_infos_[i].kind == MetaInfo::Member && meta_infos_[i].owner == owner && meta_infos_[i].field == field)
                 return i + 1;
         u64 id = meta_infos_.size() + 1;
-        meta_infos_.push_back(MetaInfo{MetaInfo::Member, nullptr, owner, field});
+        MetaInfo mi{MetaInfo::Member, nullptr, owner, field};
+        if (owner && owner->is_struct() && owner->sd && field < owner->sd->fields.size()) {
+            const Field& f = owner->sd->fields[field];
+            if (f.top_anon && f.top_anon != f.ty) mi.type = f.top_anon;
+        }
+        meta_infos_.push_back(std::move(mi));
         return id;
     }
+    Vec<u64> meta_field_list(Type* t);
     u64 meta_value_info(Type* type, i64 value) {
         for (usize i = 0; i < meta_infos_.size(); ++i)
-            if (meta_infos_[i].kind == MetaInfo::Value && meta_infos_[i].type == type && meta_infos_[i].value == value)
+            if (meta_infos_[i].kind == MetaInfo::Value && meta_infos_[i].type == type && meta_infos_[i].value == value
+                && meta_infos_[i].bytes.empty())
                 return i + 1;
         u64 id = meta_infos_.size() + 1;
         MetaInfo mi;
         mi.kind = MetaInfo::Value;
         mi.type = type;
         mi.value = value;
-        meta_infos_.push_back(mi);
+        meta_infos_.push_back(std::move(mi));
+        return id;
+    }
+    u64 meta_value_info(Type* type, i64 value, const Vec<u8>& bytes, const String& text = {}) {
+        for (usize i = 0; i < meta_infos_.size(); ++i) {
+            const MetaInfo& m = meta_infos_[i];
+            if (m.kind == MetaInfo::Value && m.type == type && m.value == value && m.bytes == bytes && m.text == text)
+                return i + 1;
+        }
+        u64 id = meta_infos_.size() + 1;
+        MetaInfo mi;
+        mi.kind = MetaInfo::Value;
+        mi.type = type;
+        mi.value = value;
+        mi.bytes = bytes;
+        mi.text = text;
+        meta_infos_.push_back(std::move(mi));
+        return id;
+    }
+    u64 meta_member_spec_info(Type* type, const String& name, int align, int bits, bool no_unique) {
+        for (usize i = 0; i < meta_infos_.size(); ++i) {
+            const MetaInfo& m = meta_infos_[i];
+            if (m.kind == MetaInfo::MemberSpec && m.type == type && m.text == name && m.align == align
+                && m.bits == bits && m.no_unique == no_unique)
+                return i + 1;
+        }
+        u64 id = meta_infos_.size() + 1;
+        MetaInfo mi;
+        mi.kind = MetaInfo::MemberSpec;
+        mi.type = type;
+        mi.text = name;
+        mi.align = align;
+        mi.bits = bits;
+        mi.no_unique = no_unique;
+        meta_infos_.push_back(std::move(mi));
         return id;
     }
     u64 meta_annotation_info(Expr* expr) {
@@ -859,6 +905,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         switch (m->kind) {
             case MetaInfo::Type: return m->type;
             case MetaInfo::Member:
+                if (m->type) return m->type;
                 if (!m->owner || !m->owner->is_struct() || !m->owner->sd || m->field >= m->owner->sd->fields.size())
                     return nullptr;
                 return m->owner->sd->fields[m->field].ty;
@@ -867,6 +914,31 @@ class Parser : TokenCursor, ParseState, SoftState {
         }
     }
     bool reflection_enabled() const { return cxx() && lex_options.cxx26 && lex_options.reflection; }
+    bool reflection_ext_warned_ = false;
+    bool reflection_gate(SrcLoc loc, const char* what) {
+        if (!cxx()) return false;
+        if (!lex_options.reflection) {
+            fatal(loc, "{} is only available with '-freflection'", what);
+            return false;
+        }
+        if (lex_options.cxx26) return true;
+        if (diag_cxx_std() >= 2023) {
+            if (!reflection_ext_warned_) {
+                reflection_ext_warned_ = true;
+                warning(Warn::Cxx26Extension, loc, "{} is a C++26 feature; accepted as an extension in C++23", what);
+            }
+            return true;
+        }
+        fatal(loc, "{} is only available in C++26 with '-freflection'", what);
+        return false;
+    }
+    Stmt* consteval_block(Type* st, SrcLoc loc);
+    void eval_consteval_block(Func* f, SrcLoc loc);
+    void define_generated_aggregate(Type* cls, const Vec<u64>& specs, SrcLoc loc);
+    bool meta_static_range(Expr* e, Type*& elem, Vec<u64>& out);
+    bool meta_vector_range(Expr* e, Type* t, Type*& elem, Vec<u64>& out);
+    Expr* make_static_array(Type* elem, const Vec<u64>& elems, SrcLoc loc);
+    bool meta_static_array(Expr* e, Vec<u64>& out) { Type* elem = nullptr; return meta_static_range(e, elem, out); }
     Expr* reflect_type_expr(SrcLoc loc);
     Expr* splice_expr(SrcLoc loc);
     Expr* resolve_expression_splice(SrcLoc loc, Expr* raw);
@@ -886,7 +958,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     }
     UnorderedMap<u64, Vec<u64>> meta_ranges_;
     u64 meta_range_seq_ = 1;
-    bool meta_range_from(Expr* e, Vec<u64>& out);
+    bool meta_range_from(Expr* e, Vec<u64>& out, Type** elem = nullptr);
     Expr* meta_find_call(Expr* e, StringView needle) {
         while (e) {
             if (e->kind == ExprKind::Call && e->fn) {

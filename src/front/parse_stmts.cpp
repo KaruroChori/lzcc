@@ -2369,6 +2369,13 @@ Stmt* Parser::local_decl() {
                 if (!empty_closure) write_const(g, ty, checked, 0);
                 g->has_init = true;
                 g->ro_image = !empty_closure && const_object(ty, ds);
+                if (cxx() && ds.is_constexpr && checked && ty->is_aggregate()) {
+                    Vec<u8> img;
+                    if (const_eval_data(checked, ty, img)) {
+                        g->data() = std::move(img);
+                        g->const_agg = true;
+                    }
+                }
                 i64 cv;
                 if (cxx() && (ds.is_const || ds.is_constexpr) && !(ds.cv & Type::cv_volatile) && ty->is_integer()
                     && constant_int(checked, &cv)) {
@@ -3939,24 +3946,29 @@ Stmt* Parser::cond_decl_loop(Stmt* s, Stmt* init, Expr* c, u32 d0, SrcLoc loc) {
     return b;
 }
 
-bool Parser::meta_range_from(Expr* e, Vec<u64>& out) {
+bool Parser::meta_range_from(Expr* e, Vec<u64>& out, Type** elem) {
     while (e) {
         if (e->kind == ExprKind::Int) {
             if (auto it = meta_ranges_.find(u64(e->ival)); it != meta_ranges_.end()) {
                 out = it->second;
+                if (elem) *elem = ulong_type;
                 return true;
             }
             return false;
         }
         if (e->kind == ExprKind::Var && e->var) {
-            if (e->var->const_init) return meta_range_from(folded_const(e->var, e->loc), out);
+            if (e->var->const_init) return meta_range_from(folded_const(e->var, e->loc), out, elem);
+            Type* et = nullptr;
+            if (meta_static_range(e, et, out)) { if (elem) *elem = et; return true; }
             return false;
         }
         if (e->kind == ExprKind::Comma || e->kind == ExprKind::Cast) {
-            if (meta_range_from(e->b, out)) return true;
+            if (meta_range_from(e->b, out, elem)) return true;
             e = e->a;
             continue;
         }
+        Type* et = nullptr;
+        if (meta_static_range(e, et, out)) { if (elem) *elem = et; return true; }
         return false;
     }
     return false;
@@ -3964,7 +3976,7 @@ bool Parser::meta_range_from(Expr* e, Vec<u64>& out) {
 
 
 Stmt* Parser::template_for_stmt(SrcLoc loc) {
-    if (!reflection_enabled()) fatal(loc, "template for is only available in C++26 with '-freflection'");
+    if (!reflection_gate(loc, "template for")) return nullptr;
     next();
     next();
     expect(Tok::LParen);
@@ -3979,7 +3991,9 @@ Stmt* Parser::template_for_stmt(SrcLoc loc) {
     Expr* range = expression();
     expect(Tok::RParen);
     Vec<u64> elems;
-    if (!meta_range_from(range, elems)) fatal(loc, "template for range is not a reflected member array");
+    Type* elem_ty = ulong_type;
+    if (!meta_range_from(range, elems, &elem_ty)) fatal(loc, "template for range is not a constexpr range");
+    if (!elem_ty) elem_ty = ulong_type;
     if (elems.empty()) {
         skip_statement();
         return mk_stmt(StmtKind::Empty, loc);
@@ -3988,7 +4002,7 @@ Stmt* Parser::template_for_stmt(SrcLoc loc) {
     usize body_pos = pos_, body_end = pos_;
     for (usize k = 0; k < elems.size(); ++k) {
         push_scope();
-        Var* v = add_local(name, ulong_type, loc);
+        Var* v = add_local(name, elem_ty, loc);
         v->const_init = true;
         v->const_value = i64(elems[k]);
         v->is_const = true;

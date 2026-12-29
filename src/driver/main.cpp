@@ -3811,7 +3811,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     }
     if (opt.module_object || (opt.external_runtime && !opt.runtime_object)) {
         for (Func* f : prog.funcs)
-            if (f->body && !f->runtime && !f->dispatcher && (!f->implicit || f->link_name)
+            if (f->body && !f->runtime && !f->dispatcher && !f->on_placeholders && (!f->implicit || f->link_name)
                 && !contains(prog.roots, f))
                 prog.roots.push_back(f);
     }

@@ -5,7 +5,7 @@
 #include "support/common.h"
 
 namespace Ftl {
-extern const char* const prelude_source;
+extern const char* prelude_source;
 }
 
 namespace {

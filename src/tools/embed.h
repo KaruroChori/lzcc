@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 #include "../support/containers.h"
+#include "lz4_pack.h"
 
 namespace Embed {
 
@@ -304,23 +305,38 @@ inline String strip_comments(StringView s) {
 
 inline String runtime_embed(const fs::path& rt, StringView target) {
     StringView arch = target.substr(0, target.rfind('-')), os = target.substr(target.rfind('-') + 1);
-    String text = "namespace Ftl {\n";
+    String text = "#include \"support/embed_unpack.h\"\n#include <cstdlib>\n\nnamespace Ftl {\n";
     u64 hash = 1469598103934665603ull;
     constexpr u64 prime = 1099511628211ull;
+    Vec<Pair<String, usize>> sizes;
     for (StringView name : {"runtime_source", "prelude_source"}) {
         bool runtime = name == "runtime_source";
         fs::path path = library_source(rt, runtime ? "runtime" : "prelude", runtime ? ".c" : ".hpp");
         String source = strip_comments(expand_marked_macros(runtime ? runtime_text(path, arch, os) : library_text(path, os)));
-        if (source.find(")FTLRT\"") != String::npos) throw std::runtime_error(path.string() + " contains the raw-string terminator");
         if (!runtime) hash *= prime;
         for (char c : source) hash = (hash ^ static_cast<u8>(c)) * prime;
+        String compressed = Pack::lz4(source);
         String n(name);
+        sizes.push_back({n, source.size()});
+        text += "extern const char* " + n + ";\nconst char* " + n + " = nullptr;\n";
         text += "extern const unsigned long long " + n + "_size;\nconst unsigned long long " + n + "_size = "
                 + std::to_string(source.size()) + "ULL;\n";
-        text += "extern const char* const " + n + ";\nconst char* const " + n + " = R\"FTLRT(";
-        text += source;
-        text += ")FTLRT\";\n";
+        text += "const unsigned long long " + n + "_compressed_size = "
+                + std::to_string(compressed.size()) + "ULL;\n";
+        text += "const char " + n + "_compressed[] = ";
+        Pack::write_c_literal(text, compressed);
+        text += ";\n";
+        text += "char " + n + "_storage[" + std::to_string(source.size() + 1) + "];\n";
     }
+    text += "void init_embedded_sources() {\n";
+    text += "    if (runtime_source) return;\n";
+    for (const auto& [name, size] : sizes) {
+        text += "    if (!unpack_embedded(" + name + "_compressed, " + name + "_compressed_size, "
+                + name + "_storage, " + name + "_size)) std::abort();\n";
+        text += "    " + name + "_storage[" + name + "_size] = 0;\n";
+        text += "    " + name + " = " + name + "_storage;\n";
+    }
+    text += "}\n";
     text += "extern const unsigned long long lib_source_hash;\nconst unsigned long long lib_source_hash = "
             + std::to_string(hash) + "ULL;\n}\n";
     return text;

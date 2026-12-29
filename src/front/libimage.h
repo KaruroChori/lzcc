@@ -7,6 +7,8 @@
 
 namespace Ftl {
 
+void init_embedded_sources();
+void init_embedded_image();
 String build_library_image();
 struct LibraryLoad {
     struct Seg {

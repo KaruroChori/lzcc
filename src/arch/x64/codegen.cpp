@@ -4311,16 +4311,16 @@ class FuncGen : public FuncAlloc<FuncGen> {
         for (auto& [arg, src] : to_spill) finish(arg, src);
         RegMask held = 0, xheld = 0, xlate = 0;
         for (int k = 0; k < gi; ++k) held |= RegMask{1} << sysv.int_args[k];
-        for (Inst* x : args)
-            if (loc_[x->id] >= 0) {
-                held |= RegMask{1} << loc_[x->id];
-                if (is_xmm(static_cast<Reg>(loc_[x->id]))) {
-                    xheld |= RegMask{1} << loc_[x->id];
-                    bool on_stack = false;
-                    for (auto& [a, off] : from_stack) on_stack |= a == x;
-                    if (!on_stack) xlate |= RegMask{1} << loc_[x->id];
-                }
+        for (Inst* x : args) {
+            bool on_stack = false;
+            for (auto& [a, off] : from_stack) on_stack |= a == x;
+            if (on_stack || loc_[x->id] < 0) continue;
+            held |= RegMask{1} << loc_[x->id];
+            if (is_xmm(static_cast<Reg>(loc_[x->id]))) {
+                xheld |= RegMask{1} << loc_[x->id];
+                xlate |= RegMask{1} << loc_[x->id];
             }
+        }
         Reg es = NoReg;
         for (Reg r : {R11, R10, RAX, RCX, RDX, RSI, RDI, R8, R9})
             if (!(held >> r & 1)) {

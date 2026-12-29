@@ -1566,8 +1566,12 @@ Expr* Parser::reflect_type_expr(SrcLoc loc) {
                     break;
                 case EntryKind::Type: {
                     Type* t = static_cast<Type*>(e->p);
-                    if (last) info = meta_type_info(t);
-                    else cur = t;
+                    if (last) {
+                        TemplateDef* tmpl = t->tmpl ? t->tmpl : (t->sd ? t->sd->tmpl : nullptr);
+
+                        if (tmpl && !angle && ((t->sd && !t->sd->complete && !t->sd->spec_of) || (!t->sd && t->tmpl))) info = meta_template_info(tmpl);
+                        else info = meta_type_info(t);
+                    } else cur = t;
                     break;
                 }
                 case EntryKind::Template:
@@ -1604,6 +1608,9 @@ Expr* Parser::reflect_type_expr(SrcLoc loc) {
     }
     pos_ = start;
     Type* t = type_name();
+    TemplateDef* tmpl = t ? (t->tmpl ? t->tmpl : (t->sd ? t->sd->tmpl : nullptr)) : nullptr;
+    if (tmpl && !angle && ((t->sd && !t->sd->complete && !t->sd->spec_of) || (!t->sd && t->tmpl)))
+        return int_lit(i64(meta_template_info(tmpl)), ulong_type, loc);
     return int_lit(i64(meta_type_info(t)), ulong_type, loc);
 }
 

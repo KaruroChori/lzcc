@@ -782,7 +782,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         }
     };
     struct MetaInfo {
-        enum Kind : u8 { Type, Member, Annotation, Function, Param, Enumerator, Namespace, Template } kind = Type;
+        enum Kind : u8 { Type, Member, Annotation, Function, Param, Enumerator, Namespace, Template, Value } kind = Type;
         Ftl::Type* type = nullptr;
         Ftl::Type* owner = nullptr;
         u32 field = 0;
@@ -791,6 +791,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         TemplateDef* tmpl = nullptr;
         u32 ns = 0;
         u32 sym = 0;
+        i64 value = 0;
     };
     Vec<MetaInfo> meta_infos_;
     UnorderedMap<Type*, u64> meta_type_ids_;
@@ -800,7 +801,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedMap<Pair<Type*, u32>, u64, PtrPairHash> meta_enum_ids_;
     UnorderedMap<TemplateDef*, u64> meta_template_ids_;
     UnorderedMap<u32, u64> meta_ns_ids_;
-    UnorderedMap<u64, Vec<u64>> meta_member_lists_, meta_param_lists_, meta_enum_lists_, meta_annot_lists_;
+    UnorderedMap<u64, Vec<u64>> meta_member_lists_, meta_param_lists_, meta_enum_lists_, meta_annot_lists_, meta_template_arg_lists_;
     UnorderedMap<u32, i64> meta_ident_strs_;
     u64 meta_type_info(Type* t) {
         if (!t) return 0;
@@ -821,6 +822,18 @@ class Parser : TokenCursor, ParseState, SoftState {
         meta_infos_.push_back(MetaInfo{MetaInfo::Member, nullptr, owner, field});
         return id;
     }
+    u64 meta_value_info(Type* type, i64 value) {
+        for (usize i = 0; i < meta_infos_.size(); ++i)
+            if (meta_infos_[i].kind == MetaInfo::Value && meta_infos_[i].type == type && meta_infos_[i].value == value)
+                return i + 1;
+        u64 id = meta_infos_.size() + 1;
+        MetaInfo mi;
+        mi.kind = MetaInfo::Value;
+        mi.type = type;
+        mi.value = value;
+        meta_infos_.push_back(mi);
+        return id;
+    }
     u64 meta_annotation_info(Expr* expr) {
         if (!expr) return 0;
         if (auto it = meta_annotation_ids_.find(expr); it != meta_annotation_ids_.end()) return it->second;
@@ -839,6 +852,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     const Vec<u64>& meta_param_list(u64 id);
     const Vec<u64>& meta_enum_list(u64 id);
     const Vec<u64>& meta_annot_list(u64 id);
+    const Vec<u64>& meta_template_arg_list(u64 id);
     Type* meta_reflected_type(u64 id) const {
         const MetaInfo* m = meta_info(id);
         if (!m) return nullptr;

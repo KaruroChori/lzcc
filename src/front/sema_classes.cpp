@@ -7964,6 +7964,10 @@ Expr* Parser::vector_into(Expr* target, Vec<Expr*>& args, SrcLoc loc) {
 Expr* Parser::virtual_call(Func* f, Vec<Expr*>& args, SrcLoc loc) { return call_func(dispatcher_of(f), args, loc); }
 
 Func* Parser::dispatcher_of(Func* f) {
+    if (Ftl::external_runtime && cxx() && !in_runtime() && !Ftl::allow_cross_tu_virtual
+        && f->cls && f->cls->sd && f->cls->sd->polymorphic && f->cls->sd->user_class && !f->cls->sd->local_class)
+        fatal(f->loc, "virtual dispatch on non-local class '{}' is disabled in C++ object mode (pass --allow-cross-tu-virtual to override)",
+              Types::display(f->cls));
     Func*& d = dispatchers_[f];
     if (!d) {
         d = arena().make<Func>();
@@ -8036,15 +8040,6 @@ Expr* Parser::rebase(Type* c, Type* from, Var* p, u32 at, u32 io, SrcLoc loc) {
 
 void Parser::build_dispatcher(Func* f, Func* d) {
     SrcLoc loc = f->loc;
-    if (Ftl::external_runtime && cxx() && !in_runtime() && f->cls && f->cls->sd
-        && f->cls->sd->user_class && !f->cls->sd->local_class && f->is_pure) {
-        bool local_impl = false;
-        for (Type* c : poly_family(f->cls))
-            if (!final_overrider(c, f)->is_pure) { local_impl = true; break; }
-        if (!local_impl)
-            fatal(loc, "virtual pure method '{}' has no implementation visible in this translation unit in C++ object mode",
-                  signature(f));
-    }
     Override in_d(fn_, d);
     d->locals.resize(d->params.size());
     Var* self = d->params[f->hidden - 1];
@@ -8198,6 +8193,10 @@ Expr* Parser::dynamic_cast_to(Expr* v, Type* to, SrcLoc loc) {
     }
     if (!lex_options.rtti && !to_void && !in_runtime()) fatal(loc, "'dynamic_cast' not permitted with '-fno-rtti'");
     if (!from->sd->polymorphic) fatal(loc, "dynamic_cast from a non-polymorphic class");
+    if (Ftl::external_runtime && cxx() && !in_runtime() && !Ftl::allow_cross_tu_virtual
+        && from->sd->user_class && !from->sd->local_class)
+        fatal(loc, "'dynamic_cast' on non-local class '{}' is disabled in C++ object mode (pass --allow-cross-tu-virtual to override)",
+              Types::display(from));
     if (is_ref) ++not_noexcept_;
     if (to_void) {
         Var* pv = new_temp(p->ty, loc);
@@ -8261,6 +8260,13 @@ Expr* Parser::typeid_object(Type* t, SrcLoc loc) {
 }
 
 Expr* Parser::typeid_dynamic(Expr* v, SrcLoc loc) {
+    if (Ftl::external_runtime && cxx() && !in_runtime() && !Ftl::allow_cross_tu_virtual) {
+        Type* ft = v->ty;
+        while (ft->kind == TypeKind::Ref) ft = ft->base;
+        if (ft->is_struct() && ft->sd && ft->sd->polymorphic && ft->sd->user_class && !ft->sd->local_class)
+            fatal(loc, "'typeid' on non-local polymorphic class '{}' is disabled in C++ object mode (pass --allow-cross-tu-virtual to override)",
+                  Types::display(ft));
+    }
     if (v->kind == ExprKind::Comma && v->b->kind == ExprKind::Deref) {
         Expr* t = typeid_dynamic(v->b, loc);
         return un(ExprKind::Deref, t->ty, comma(v->a, t->a));

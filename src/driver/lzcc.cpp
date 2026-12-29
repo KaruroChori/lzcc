@@ -111,6 +111,7 @@ void lzcc_help() {
         "  --external-runtime    native object expects a separate --runtime-object\n"
         "  --runtime-object      emit the FTLC runtime as a native object\n"
         "  --module-object       main-less PIC module object (implies --external-runtime)\n"
+        "  --allow-cross-tu-virtual  permit cross-TU virtual dispatch in C++ object mode\n"
         "  --forward-symbol=<runtime>[=<host>]  forward a runtime symbol to a host symbol\n\n"
         "Use --driver=ftlc for the standalone static FTLC default, or --driver=cc for this driver.\n"
         "Linking uses `cc` (override with LZCC_LINKER). -shared links against a cached\n"
@@ -195,6 +196,7 @@ LzccOpts lzcc_parse(int argc, char** argv) {
         if (a == "--driver=ftlc") { o.delegate_ftlc = true; continue; }
         if (a == "--driver=cc") continue;
         if (a == "--plugins" || a.starts_with("--emit-vscode=")) { o.delegate_ftlc = true; continue; }
+        if (a == "--allow-cross-tu-virtual") { o.cflags.push_back(a); continue; }
         if (a == "--plugin-trace" || a.starts_with("--plugin-out=")) { o.cflags.push_back(a); continue; }
         if (a == "--help" || a == "-h" || a == "help") { o.help = true; continue; }
         if (a == "--version" || a == "-V") { o.version = true; continue; }

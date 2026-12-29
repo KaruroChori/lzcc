@@ -365,6 +365,7 @@ struct Options {
     bool runtime_object = false;
     bool external_runtime = false;
     bool module_object = false;
+    bool allow_cross_tu_virtual = false;
     Vec<Pair<String, String>> forward_symbols;
     bool freestanding = false;
     String entry = "_start";
@@ -542,6 +543,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "--external-runtime\tnative object references a separate --runtime-object\n"
      "--runtime-object\temit the FTLC runtime as a native object (no inputs)\n"
      "--module-object\tmain-less PIC native module (implies --external-runtime)\n"
+     "--allow-cross-tu-virtual\tpermit cross-TU virtual dispatch in C++ object mode\n"
      "-fPIC\temit position-independent code for native/module objects\n"
      "--forward-symbol=<from>[=<to>]\tforward a runtime symbol to a host symbol\n"
 #endif
@@ -1082,6 +1084,7 @@ Options parse_args(int argc, char** argv) {
             o.native_object = true;
             o.external_runtime = true;
         }
+        else if (a == "--allow-cross-tu-virtual") o.allow_cross_tu_virtual = true;
         else if (a == "--module-object" || a == "--shared-object") {
             if (!(Ftl::target_is_x64 && Ftl::target_os_linux))
                 option_error("'%s': module object output is supported only for x86-64 Linux", a.c_str());
@@ -2301,6 +2304,7 @@ void code_flags(const Options& opt) {
     Ftl::runtime_object = opt.runtime_object;
     Ftl::external_runtime = opt.external_runtime;
     Ftl::module_object = opt.module_object;
+    Ftl::allow_cross_tu_virtual = opt.allow_cross_tu_virtual;
     Ftl::c_abi = Ftl::target_is_x64 && Ftl::target_os_linux && (opt.native_object || opt.freestanding);
     Ftl::runtime_forward_symbols.clear();
     for (const auto& [from, to] : opt.forward_symbols) Ftl::runtime_forward_symbols[from] = to;

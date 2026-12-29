@@ -224,7 +224,8 @@ Save it as `plugins/upper.cpp`, add `#include "upper.cpp"` to `plugins/ftlc_plug
 
 A literal's function gets the text between the backticks and writes C++: `out.code(text, at)` adds code,
 `out.string(value, at)` a string literal, `out.error(at, "message")` an error. `at` is a byte offset in the
-input, so the error shows at that place in the user's file. Instead of `.literals`, `.providers = {".sql"}`
+input, so the error shows at that place in the user's file. A tagged literal may carry optional template arguments
+(`tag<Args...>`...``); their raw source text is available as `LiteralIn::args`. Instead of `.literals`, `.providers = {".sql"}`
 with `.provide` (a `FileIn` with the file's `bytes`, the same `Out`) declares things for `__import`, and
 `.loaders = {".json"}` with `.load` (from `plugin/load.h`) reads a format for `__load`, filling a `Doc`: a
 tree of values that the compiler fits to the variable's type.
@@ -238,6 +239,38 @@ with `out.error(pos, "message")` and `out.note(pos, ...)`, and `.emit` gets the 
 `files.write("layout.svg", bytes)`. `.support` is C++ added once to each file that uses the plugin (`si::Q`,
 `soa::Vector`); `.named_use = true` counts `si::...` as a use. `.explain` rewrites the compiler's errors about the
 plugin's types in its own words. A function must not throw and may run on several threads at once.
+
+### Source transforms and companion generation
+
+A plugin can claim attributes with `.transforms = {"name"}` and `.transform`. The hook receives the declaration
+view plus its original source spelling and, for functions, the balanced body text:
+
+```cpp
+struct TransformIn {
+    const Decl& decl;
+    const Attr& attr;
+    StringView source;  // complete declaration source, including the body
+    StringView body;    // function body including braces, when present
+};
+```
+
+The `Out` pieces are inserted immediately after the marked declaration, like a derive. This is a general
+source-aware code-generation hook: a plugin can parse or copy the declaration spelling and emit a companion
+function, specialization, trait, or wrapper without changing the compiler's AST representation. Because
+emitted pieces are parsed as ordinary C++ at the declaration's location, they participate in normal lookup,
+overload resolution, diagnostics, and ODR checking.
+
+```cpp
+void transform(const Ftl::Plugin::TransformIn& in, Ftl::Plugin::Out& out) {
+    if (!in.decl.has_body) return;
+    out.code(generate_companion(in.decl, in.source, in.body), 0);
+}
+FTLC_PLUGIN({.name = "my", .transforms = {"transform"}, .transform = transform});
+```
+
+Use `[[my::transform]]` on a function or declaration. The declaration itself remains unchanged; the generated
+companion is placed after it. Transform attributes currently require a non-template declaration, matching the
+restriction on derive attributes.
 
 Full examples: `plugins/regex/re.cpp` (a literal), `plugins/sql/sql.cpp` (an import), `plugins/data/json.cpp` (a
 loader), `plugins/si/si.cpp` (a literal with support code and an explainer), `plugins/soa/soa.cpp` (a derive)

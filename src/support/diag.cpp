@@ -532,6 +532,21 @@ String diag_source_text(SrcLoc from, SrcLoc last) {
     usize b = from.col - 1, e = last.col - 1 + token_len(ln, last.col - 1);
     return e <= ln.size() ? String(ln.substr(b, e - b)) : String();
 }
+String diag_source_range(SrcLoc from, SrcLoc last) {
+    if (!from.line || !last.line || last.line < from.line) return {};
+    String out;
+    for (u32 line = from.line; line <= last.line; ++line) {
+        StringView ln;
+        if (!source_line(line, &ln)) continue;
+        usize b = line == from.line ? min<usize>(from.col ? from.col - 1 : 0, ln.size()) : 0;
+        usize e = line == last.line
+            ? min<usize>(last.col ? last.col - 1 + token_len(ln, last.col - 1) : ln.size(), ln.size())
+            : ln.size();
+        if (e > b) out.append(ln.substr(b, e - b));
+        if (line != last.line) out += '\n';
+    }
+    return out;
+}
 void diag_insert_after(SrcLoc token_loc) {
     Diagnostic& p = diag_state().pend.d;
     p.has_span = true;

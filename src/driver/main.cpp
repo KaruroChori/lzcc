@@ -1723,8 +1723,8 @@ TextScan scan_text(StringView src, bool plugins = true) {
     static const Names names = [] {
         Names r;
         for (const Ftl::Plugin::Plugin* p : Ftl::Plugin::all())
-            if (p->support_headers[0] || p->collects[0] || p->uses[0] || p->derives[0] || p->attributes[0]
-                || p->pragmas[0] || p->named_use) {
+            if (p->support_headers[0] || p->collects[0] || p->uses[0] || p->derives[0] || p->transforms[0]
+                || p->attributes[0] || p->pragmas[0] || p->named_use) {
                 usize n = std::strlen(p->name);
                 auto c = u8(p->name[n - 1]);
                 r.cands.push_back(p);
@@ -3072,7 +3072,7 @@ struct ProviderPass {
                 if (sub[j].kind == Ftl::Tok::Ident && sub[j + 1].kind == Ftl::Tok::ColonColon
                     && (sub[j - 1].kind == Ftl::Tok::LBrack || sub[j - 1].kind == Ftl::Tok::Comma))
                     if (const Ftl::Plugin::Plugin* ap = Ftl::Plugin::find(Ftl::interner().name(sub[j].sym));
-                        ap && (ap->derives[0] || ap->attributes[0])
+                        ap && (ap->derives[0] || ap->transforms[0] || ap->attributes[0])
                         && !contains(unit_plugins, ap))
                         unit_plugins.push_back(ap);
         }

@@ -309,6 +309,7 @@ struct LexResult {
         SrcLoc at, target_at;
         Vec<Token> args;
         Vec<u32> outer;
+        SrcLoc src_begin{}, src_end{};
     };
     Vec<PluginAttr> plugin_attrs;
     bool plugin_attr_lists = false;

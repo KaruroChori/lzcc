@@ -69,6 +69,7 @@ struct LiteralIn {
         u32 begin, end;
     };
     StringView tag;
+    StringView args;
     StringView text;
     StringView raw;
     [[maybe_unused]] u32 fence = 1;
@@ -290,6 +291,13 @@ struct DeriveIn {
     const Attr& attr;
 };
 
+struct TransformIn {
+    const Decl& decl;
+    const Attr& attr;
+    StringView source;
+    StringView body;
+};
+
 inline String collect_table(StringView plugin, StringView attr) {
     return "__ftl_collect_" + String(plugin) + "_" + String(attr);
 }
@@ -333,6 +341,8 @@ struct Plugin {
     void (*include)(const IncludeIn&, IncludeOut&) = nullptr;
     const char* derives[8] = {};
     void (*derive)(const DeriveIn&, Out&) = nullptr;
+    const char* transforms[8] = {};
+    void (*transform)(const TransformIn&, Out&) = nullptr;
     void (*collect)(const Program&, StringView attr, Out&) = nullptr;
     void (*check)(const Program&, Diags&) = nullptr;
     void (*emit)(const Program&, Files&) = nullptr;

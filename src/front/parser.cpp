@@ -1346,8 +1346,14 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 ++j;
             }
             if (j + 1 < t.size() && i + 2 < j && t[i + 2].kind == Tok::Assign) {
-                if (!(cxx && Ftl::lex_options.cxx26 && Ftl::lex_options.reflection))
-                    fatal(t[i].loc(), "annotations are only available in C++26 with '-freflection'");
+                if (!cxx || !Ftl::lex_options.reflection)
+                    fatal(t[i].loc(), "annotations are only available with '-freflection'");
+                if (!Ftl::lex_options.cxx26) {
+                    if (Ftl::diag_cxx_std() >= 2023) {
+                        static bool warned = false;
+                        if (!warned) warned = true, Ftl::warning(Ftl::Warn::Cxx26Extension, t[i].loc(), "annotations are a C++26 feature; accepted as an extension in C++23");
+                    } else fatal(t[i].loc(), "annotations are only available in C++26 with '-freflection'");
+                }
                 LexResult::AnnotationRec rec;
                 rec.at = u32(w);
                 rec.loc = t[i].loc();

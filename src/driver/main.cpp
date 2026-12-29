@@ -1670,8 +1670,9 @@ Options parse_args(int argc, char** argv) {
     }
     Ftl::lex_options.no_char8 = char8 == 0;
     if (o.contracts_on == Options::Tri::Off || (o.contracts_on == Options::Tri::Default && !o.cxx26)) o.contracts = 0;
-    if (o.reflection && !o.cxx26) option_error("'-freflection' only supported with '-std=c++26' or '-std=gnu++26'");
-    if (o.reflection && o.cxx26) o.predefs.insert(0, "#define __cpp_impl_reflection 202603L\n");
+    int reflection_year = cxx_year ? int(cxx_year) : 2023;
+    if (o.reflection && reflection_year < 2023) option_error("'-freflection' only supported with C++23 or later");
+    if (o.reflection && reflection_year >= 2023) o.predefs.insert(0, "#define __cpp_impl_reflection 202603L\n");
     for (usize k = 0; k < o.inputs.size(); ++k)
         if (const char* in = o.inputs[k]; in[0] == '-' && !in[1] && o.input_langs[k] == Options::Lang::ByExtension) {
             if (!o.preprocess) usage("-x c or -x c++ is required when the input is standard input ('-')", nullptr);
@@ -2082,7 +2083,7 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
         if (b == StringView::npos) break;
         StringView h = src.substr(a + 1, b - a - 1);
         if (h == "bits/stdc++.h") sel.all = true;
-        if (h == "meta" && !(Ftl::lex_options.cxx26 && Ftl::lex_options.reflection)) continue;
+        if (h == "meta" && !(Ftl::lex_options.reflection && (Ftl::lex_options.cxx26 || Ftl::diag_cxx_std() >= 2023))) continue;
         if (seen.insert(h).second) sel.headers.push_back(h);
         bool tg = h == "tgmath.h" || h == "ctgmath";
         if ((tg || h == "complex.h" || h == "ccomplex") && seen.insert("complex").second) sel.headers.push_back("complex");
@@ -2216,7 +2217,7 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
 void lex_prelude(const PreludeSelection& sel, bool cxx, Ftl::LexResult& lx) {
     for (auto [names, text] : Ftl::prelude_sections()) {
         if (names.find("meta") != StringView::npos) {
-            if (!(Ftl::lex_options.cxx26 && Ftl::lex_options.reflection)) continue;
+            if (!(Ftl::lex_options.reflection && (Ftl::lex_options.cxx26 || Ftl::diag_cxx_std() >= 2023))) continue;
             if (sel.all && sel.headers.empty()) continue;
         }
         if ((cxx || names.starts_with("-c")) && Ftl::prelude_section_wanted(names, sel.headers, cxx && sel.all))
@@ -2511,7 +2512,7 @@ String absolute_spelling(const String& p) {
     u.x87_long_double = i8(opt.x87_long_double), u.zmm = opt.zmm, u.macro_prefix_map = opt.macro_prefix_map;
     u.strict_std = opt.strict_std;
     u.cxx26 = opt.cxx26, u.reflection = opt.reflection, u.contracts = u.cxx ? opt.contracts : 0;
-    if (u.cxx && u.cxx26 && u.reflection) u.predefs.insert(0, meta_compat_predefs());
+    if (u.cxx && u.reflection) u.predefs.insert(0, meta_compat_predefs());
     u.exceptions = opt.exceptions, u.rtti = opt.rtti;
     u.opt_level = opt.opt_level;
     u.isa = opt.isa;
@@ -3487,7 +3488,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         cxx = true;
     } else {
         cxx = input_lang(opt, opt.input) == Options::Lang::Cxx;
-        if (!units && cxx && opt.cxx26 && opt.reflection) opt.predefs.insert(0, meta_compat_predefs());
+        if (!units && cxx && opt.reflection) opt.predefs.insert(0, meta_compat_predefs());
         Ftl::lex_options.reflection = opt.reflection;
         if (opt.strict_ansi & (cxx ? 2 : 1)) opt.predefs.insert(0, "#define __STRICT_ANSI__ 1\n");
         String head = opt.predefs, isa_lines;

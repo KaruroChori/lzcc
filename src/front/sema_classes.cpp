@@ -2047,6 +2047,116 @@ void Parser::attach_annotations(StructDef* sd, usize from, usize to) {
     if (sd && !sd->tmpl) attach_annotations_to(sd->annotations, from, to);
 }
 
+Stmt* Parser::consteval_block(Type* st, SrcLoc loc) {
+    if (!reflection_gate(loc, "immediate blocks")) return nullptr;
+    next();
+    Func* cf = arena().make<Func>();
+    cf->name = interner().intern("__ftl_consteval_block");
+    cf->ty = func(void_type, {}, false);
+    cf->constexpr_kind = 3;
+    cf->cls = st;
+    cf->is_static = true;
+    cf->loc = loc;
+    Override saved_fn(fn_, cf);
+    Override saved_label(label_fn_, cf);
+    Override saved_class(cur_class_, st);
+    Override saved_this(this_var_, nullptr);
+    u32 saved_ns = cur_ns_;
+    push_scope();
+    enter_class_scope(st);
+    cf->body = block();
+    eval_consteval_block(cf, loc);
+    pop_scope();
+    cur_ns_ = saved_ns;
+    return nullptr;
+}
+
+void Parser::define_generated_aggregate(Type* cls, const Vec<u64>& specs, SrcLoc loc) {
+    if (!cls || !cls->is_struct() || !cls->sd) fatal(loc, "define_aggregate requires a class type");
+    StructDef* sd = cls->sd;
+    if (sd->complete) fatal(loc, "define_aggregate requires an incomplete class type");
+    if (!sd->bases.empty()) fatal(loc, "define_aggregate cannot add members to a class with base classes");
+    if (sd->is_union) fatal(loc, "define_aggregate cannot define a union");
+    Vec<Field> fields;
+    UnorderedSet<u32> seen_names;
+    u32 off = 0, align = 1;
+    u32 bit_base = 0, bit_used = 0, bit_span = 0, bit_group = 0;
+    bool in_bits = false;
+    auto round = [&](u64 v, u32 a) -> u32 {
+        if (a <= 1) return u32(v);
+        return u32((v + a - 1) & ~u64(a - 1));
+    };
+    auto end_bits = [&] {
+        if (!in_bits) return;
+        off = bit_base + bit_span;
+        in_bits = false;
+    };
+    for (u64 id : specs) {
+        const MetaInfo* mi = meta_info(id);
+        if (!mi || mi->kind != MetaInfo::MemberSpec || !mi->type) fatal(loc, "define_aggregate expects data member specifications");
+        Type* ft = mi->type;
+        if (ft->is_struct() && ft->sd && ft->sd->lazy) complete_lazy(ft);
+        if (ft->is_struct() && ft->sd && !ft->sd->complete) fatal(loc, "data member '{}' has incomplete type", mi->text);
+        u32 sym = mi->text.empty() ? 0 : interner().intern(mi->text);
+        if (sym && !seen_names.insert(sym).second) fatal(loc, "duplicate data member name '{}'", mi->text);
+        if (mi->align < 0) fatal(loc, "data member alignment cannot be negative");
+        u32 fa = mi->align > 0 ? u32(mi->align) : ft->align ? ft->align : 1;
+        if (mi->bits > 0) {
+            if (mi->bits > 255) fatal(loc, "data member bit width exceeds 255");
+            if (!(ft->is_integer() || ft->is_enum) || mi->bits > int(ft->size * 8))
+                fatal(loc, "invalid bit width {} for data member type '{}'", mi->bits, Types::display(ft));
+            if (ft->size == 0 || ft->size > 1 && !ft->is_integer()) fatal(loc, "invalid bit-field type '{}'", Types::display(ft));
+            u32 unit_bits = ft->size * 8;
+            if (!in_bits || bit_used + u32(mi->bits) > unit_bits) {
+                end_bits();
+                off = round(off, fa);
+                bit_base = off;
+                bit_span = ft->size;
+                bit_used = 0;
+                in_bits = true;
+                ++bit_group;
+                off += ft->size;
+                align = max(align, fa);
+            }
+            Field f;
+            f.name = sym; f.ty = ft; f.offset = bit_base;
+            f.align = u8(min<u32>(fa, 255));
+            f.bit_width = u8(mi->bits);
+            f.bit_offset = u8(bit_used);
+            f.bit_group = u8(bit_group);
+            f.no_unique = mi->no_unique;
+            fields.push_back(f);
+            bit_used += u32(mi->bits);
+        } else {
+            end_bits();
+            off = round(off, fa);
+            Field f;
+            f.name = sym; f.ty = ft; f.offset = off;
+            f.align = u8(min<u32>(fa, 255));
+            f.no_unique = mi->no_unique;
+            fields.push_back(f);
+            if (!(mi->no_unique && ft->is_struct() && empty_class(ft))) off += ft->size;
+            align = max(align, fa);
+        }
+        if (sym) mark_member_name(sym);
+    }
+    end_bits();
+    u32 size = round(off, align);
+    if (size == 0) size = 1;
+    sd->fields = std::move(fields);
+    sd->is_union = false;
+    sd->complete = true;
+    sd->lazy = false;
+    sd->user_class = true;
+    sd->pod_layout = true;
+    sd->nonpub.clear();
+    cls->size = size;
+    cls->align = align;
+    sd->dsize = size;
+    if (cls->quals) Types::sync_quals(cls);
+    finish_class(cls);
+}
+
 Type* Parser::class_body(Type* st, u32 name) {
     StructDef* sd = st->sd;
     NameSlots fields;
@@ -2358,6 +2468,7 @@ Type* Parser::class_body(Type* st, u32 name) {
     };
     bool nx_deferrable = cxx() && !sd->polymorphic && implicit_instance(sd) && !in_pattern_;
     usize nx_first = nx_defer_.size();
+    Vec<Pair<SrcLoc, usize>> immediate_blocks;
     while (!accept(Tok::RBrace)) {
         decl_types_lazy_ = false;
         if (peek().kind == Tok::Ident && peek(1).kind == Tok::Colon) {
@@ -2394,6 +2505,12 @@ Type* Parser::class_body(Type* st, u32 name) {
         }
         if (is_ident(S_static_assert) || is_ident(S__Static_assert)) {
             static_assertion();
+            continue;
+        }
+        if (cxx() && is_ident(S_consteval) && peek(1).kind == Tok::LBrace) {
+            usize start = pos_, close = closer(start + 1);
+            immediate_blocks.push_back({peek().loc(), start});
+            pos_ = close + 1;
             continue;
         }
         if (is(Tok::Ident) && guide_decl(nullptr)) continue;
@@ -3695,6 +3812,14 @@ Type* Parser::class_body(Type* st, u32 name) {
             if (ds.align) sd->fields.back().align = ds.align;
         } while (accept(Tok::Comma));
         if (!method) expect(Tok::Semi);
+    }
+    if (!immediate_blocks.empty()) {
+        usize after = pos_;
+        for (auto& [loc, start] : immediate_blocks) {
+            pos_ = start;
+            consteval_block(st, loc);
+        }
+        pos_ = after;
     }
     flush_access();
     sd->body_begin = u32(body_begin), sd->body_end = u32(pos_);
@@ -8923,6 +9048,16 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
         }
     }
     flex_storage(g, ty, init);
+    if (cxx() && ty->is_aggregate() && init) {
+        Expr* x = init;
+        while (x && (x->kind == ExprKind::Cast || x->kind == ExprKind::Comma)) x = x->kind == ExprKind::Comma ? x->b : x->a;
+        if (x && x->kind == ExprKind::Var && x->var && x->var->const_agg && x->var->data().size() >= ty->size) {
+            g->data() = x->var->data();
+            g->const_agg = g->has_init = true;
+            if (is_const) g->is_const = true;
+            return image();
+        }
+    }
     Expr* c;
     if (ty->kind == TypeKind::Ref) {
         if (paren && args.size() == 1) init = args[0];

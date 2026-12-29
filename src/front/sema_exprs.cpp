@@ -353,7 +353,8 @@ void Parser::escalate() {
 }
 
 Expr* Parser::immediate_call(Expr* e) {
-    if (in_pattern_ || soft_depth > 0 || consteval_depth_ || unevaluated() || (fn_ && fn_->constexpr_kind == 3)) return e;
+    if (in_pattern_ || soft_depth > 0 || consteval_depth_ || unevaluated() || (fn_ && fn_->constexpr_kind == 3)
+        || (fn_ && fn_->cls && fn_->cls->sd && fn_->cls->sd->is_closure)) return e;
     Type* t = e->ty;
     bool strict = !fn_ || fn_->constexpr_kind == 1 || (fn_->constexpr_kind == 0 && !fn_->cls && !fn_->tmpl_inst);
     if (!escalated_.empty() && escalated_.contains(e->fn)) {

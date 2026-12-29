@@ -94,6 +94,7 @@ enum WarnGroups : u16 {
     X(UseContains, "use-contains", WAllCxx) \
     X(UnusedField, "unused-field", WAll) \
     X(Cpp, "cpp", WDefault | WAll) \
+    X(Cxx26Extension, "c++26-extensions", WDefault | WAll) \
     X(TemplateString, "template-string", WDefault | WAll) \
     X(DeprecatedEnumEnum, "deprecated-enum-enum-conversion", WDefault | WAll) \
     X(DeprecatedEnumFloat, "deprecated-enum-float-conversion", WDefault | WAll) \

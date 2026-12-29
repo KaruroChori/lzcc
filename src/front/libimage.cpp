@@ -13,8 +13,8 @@
 
 namespace Ftl {
 
-extern const char* const runtime_source;
-extern const char* const prelude_source;
+extern const char* runtime_source;
+extern const char* prelude_source;
 extern const unsigned long long lib_source_hash;
 extern const unsigned long long runtime_source_size;
 extern const unsigned long long prelude_source_size;

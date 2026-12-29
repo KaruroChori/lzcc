@@ -31,9 +31,9 @@
 extern char** environ;
 
 namespace Ftl {
-extern const char* const runtime_source;
-extern const char* const prelude_source;
-extern const char lib_image[];
+extern const char* runtime_source;
+extern const char* prelude_source;
+extern const char* lib_image;
 extern const unsigned long lib_image_size;
 }
 
@@ -5102,6 +5102,8 @@ int lzcc_driver(int, char**) {
 
 int main_on_large_stack(int argc, char** argv) {
     using namespace Ftl;
+    init_embedded_sources();
+    init_embedded_image();
     auto [rsp_argc, rsp_argv] = expand_response_files(argc, argv);
     int original_argc = rsp_argc;
     char** original_argv = rsp_argv;

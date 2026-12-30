@@ -1702,7 +1702,7 @@ Expr* Parser::temp_root(Expr* x, usize tmark) {
 
 Stmt* Parser::destroy_var(Var* v) {
     SrcLoc loc = v->loc;
-    if (v->ty->is_vector() || v->ty->is_string()) return expr_stmt(destroy_any(var_ref(v, loc)), loc);
+    if (v->ty->is_owning()) return expr_stmt(destroy_any(var_ref(v, loc)), loc);
     if (v->ty->is_struct()) {
         Stmt* s = expr_stmt(destroy(var_ref(v, loc), false), loc);
         s->var = v;
@@ -1748,7 +1748,7 @@ Stmt* Parser::destroy_live(const LiveObj& o) {
 void Parser::emit_destroys(u32 above, bool pop, Vec<Stmt*>& out) {
     usize i = live_.size();
     usize end = i;
-    while (i > 0 && live_[i - 1].depth > above) --i;
+    while (i > live_floor_ && live_[i - 1].depth > above) --i;
     if (i == end) return;
     Vec<LiveObj> dying(live_.begin() + i, live_.end());
     for (usize k = dying.size(); k-- > 0;) {
@@ -2123,10 +2123,11 @@ Stmt* Parser::local_decl() {
     bool cond = exchange(ref_cond_decl_, false);
     usize spec_from = pos_;
     decl_types_lazy_ = cxx() && is(Tok::KwTypedef) && !in_runtime();
+    decl_ptr_lazy_ = cxx() && !in_runtime();
     DeclSpec ds = decl_spec();
-    decl_types_lazy_ = false;
+    decl_types_lazy_ = decl_ptr_lazy_ = false;
     if (ds.is_constinit && !ds.const_kw) ds.is_constexpr = false;
-    ConstexprInit cx_init(c_constexpr_init_, !cxx() && ds.is_constexpr);
+    Override cx_init(c_constexpr_init_, !cxx() && ds.is_constexpr);
     note_spelled_alias(spec_from, ds.ty);
     if (cxx() && is(Tok::LParen) && peek(1).kind == Tok::Ident && peek(2).kind == Tok::RParen
         && peek(3).kind == Tok::Semi && !in_runtime()) [[unlikely]]
@@ -3158,7 +3159,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
                     v->const_agg = true;
                     auto numbers = [](auto& self, const Type* t) -> bool {
                         if (t->kind == TypeKind::Array) return self(self, t->base);
-                        if (t->is_struct() && t->sd && !t->is_owning() && !t->sd->polymorphic) {
+                        if (t->is_class() && t->sd && !t->sd->polymorphic) {
                             for (const Field& f : t->sd->fields)
                                 if (!self(self, f.ty)) return false;
                             return t->sd->bases.empty();
@@ -3171,7 +3172,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
                 }
             }
             d->var = v;
-            Var* pt = cxx() && checked && (ty->is_string() || ty->is_vector()) && checked->kind == ExprKind::Comma
+            Var* pt = cxx() && checked && ty->is_owning() && checked->kind == ExprKind::Comma
                     && checked->b->kind == ExprKind::Var && !v->global
                 ? checked->b->var
                 : nullptr;
@@ -3191,7 +3192,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
             if (ds.is_constexpr && cxx() && ty->kind == TypeKind::Ptr && !ty->mem_of && d->expr)
                 const_eval_into(v, d->expr, v->data()) ? void(v->const_agg = true) : constexpr_failed(name, dloc);
             group->list().push_back(d);
-            if (ty->is_vector() || ty->is_string() || ty->kind == TypeKind::Array) register_live(v);
+            if (ty->is_owning() || ty->kind == TypeKind::Array) register_live(v);
         }
     }
 }
@@ -3328,7 +3329,7 @@ bool Parser::starts_decl() {
         if (is_assign_or_incdec(k1)) return false;
         if (cxx() && (k1 == Tok::Dot || k1 == Tok::Arrow) && peek().sym >= S_known_end) return false;
     }
-    if (!is_type_start(0)) return false;
+    if (!is_type_start(0) && !(cxx() && first == Tok::Ident && range_type_renamed() && is_type_start(0))) return false;
     bool spec = first == Tok::Ident && (name_class(peek().sym) & NameSpec);
     if (spec && (is_ident(S___ftl_cleanup) || is_ident(S___ftl_vector_size) || is_ident(S___ftl_gvec_size)
          || is_ident(S___ftl_mode))
@@ -3603,7 +3604,7 @@ Stmt* Parser::statement_scoped() {
 Stmt* Parser::stmt_expr_tail(Stmt* s, usize mark, Var** keep) {
     Expr* e = s->expr;
     SrcLoc loc = s->loc;
-    if (cxx() && (e->ty->is_class() || e->ty->is_owning())) {
+    if (cxx() && e->ty->is_struct()) {
         Expr* last = comma_last(e);
         Var* t = nullptr;
         Expr* init = e;
@@ -3856,8 +3857,8 @@ Stmt* Parser::finish_return(Expr* e, const ReturnSyntax& syntax) {
                     e = check_init(string_type, e);
                 Expr* val;
                 MoveSource::Kind mk = move_source(e).kind;
-                if (cxx() && e->ty->is_struct() && !e->ty->is_owning() && mk != MoveSource::None) e->xvalue = true;
-                if (cxx() && vec_needs_dtor(e->ty) && same_type(e->ty, rt)
+                if (cxx() && e->ty->is_class() && mk != MoveSource::None) e->xvalue = true;
+                if (cxx() && e->ty->is_owning() && same_type(e->ty, rt)
                     && mk != MoveSource::None && (mk != MoveSource::RRef || !obj_const(e))
                     && !(post_exit_ && post_exit_->fn == fn_ && obj_const(e))) {
                     val = bin(ExprKind::Assign, rt, slot, e);
@@ -5228,18 +5229,13 @@ Stmt* Parser::range_for_over(Stmt* s, DeclSpec& ds, Type* decl_ty, u32 name, Src
         elem = vt->base;
         data = rvalue(range);
         count = vt->vla() ? cast(vt->vla(), long_type) : int_lit(vt->count, long_type);
-    } else if (rt->is_vector() || rt->is_string()) {
+    } else if (rt->is_owning()) {
         Expr* pre;
         if (!range->is_lvalue()) extend_temp(range = materialize(range), 0);
-        Expr* r = str_bind(range, &pre);
-        elem = rt->is_string() ? char_type : rt->base;
-        if (rt->is_string()) {
-            data = str_data(r);
-            count = str_size(r);
-        } else {
-            data = vec_data(r);
-            count = vec_size(r);
-        }
+        Expr* r = bind_owning(range, &pre);
+        elem = owning_element(rt);
+        data = owning_data(r);
+        count = owning_size(r);
         if (pre) data = comma(pre, data);
     } else {
         fatal_printf(loc, rt->is_class() ? "range-for over '%s' is not supported by FTLC yet"

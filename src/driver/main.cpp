@@ -2160,7 +2160,8 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
                    if (h == c) return true;
                return false;
            })
-        && (src.find("ranges::") != StringView::npos || src.find("std::ranges;") != StringView::npos))
+        && (src.find("ranges::") != StringView::npos || src.find("std::ranges;") != StringView::npos
+            || src.find("from_range") != StringView::npos))
         sel.headers.push_back("ranges");
     if (!sel.all && !seen.contains("streambuf")
         && (seen.contains("iostream") || seen.contains("istream") || seen.contains("ostream"))
@@ -3807,8 +3808,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         dep_list(rule, includes, load_deps, opt.dep_phony ? &phony : nullptr);
         rule += "\n" + phony;
         String to = opt.dep_file.empty() ? drop_ext(named) + ".d" : opt.dep_file;
-        if (to == "-") return write_stdout(rule);
-        write_whole(to, rule);
+        if (to == "-") write_stdout(rule), to = "/dev/stdout";
+        else write_whole(to, rule);
         if (cache_session) cache_session->wrote('f', to, std::move(rule));
     };
     if (opt.preprocess) {

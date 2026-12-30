@@ -391,6 +391,17 @@ static bool (*compiled_line)(void*, u32) = nullptr;
 static void* compiled_arg = nullptr;
 void diag_set_compiled_lines(bool (*of)(void*, u32), void* arg) { compiled_line = of, compiled_arg = arg; }
 static bool line_already_compiled(u32 line) { return compiled_line && line && compiled_line(compiled_arg, line); }
+static Vec<String> quiet_files;
+void diag_set_quiet_files(Vec<String> files) { quiet_files = std::move(files); }
+static bool late_warnings = false;
+void diag_set_late(bool on) { late_warnings = on; }
+static bool line_in_quiet_file(u32 line) {
+    if (quiet_files.empty()) return false;
+    const char* f;
+    u32 l;
+    map_line(line, &f, &l, false);
+    return any_of(quiet_files, [&](const String& q) { return q == f; });
+}
 bool diag_line_in_system_header(u32 line) {
     if (system_dirs.empty()) return false;
     const char* f;
@@ -690,7 +701,8 @@ static void warning_text(Warn w, SrcLoc loc, const Message& m) {
     if (warn_on(w)) end_trial();
     u8 level = warn_on(w) && soft_depth == 0 ? pragma_level(w, loc) : PragmaIgnored;
     if (level == PragmaIgnored || (level == PragmaNone && !d.enabled[int(w)]) || diag_line_in_system_header(loc.line)
-        || (w != Warn::Odr && line_already_compiled(loc.line))) {
+        || (w != Warn::Odr && line_already_compiled(loc.line))
+        || (line_in_quiet_file(loc.line) && !late_warnings)) {
         d.pend = Pending{};
         return;
     }

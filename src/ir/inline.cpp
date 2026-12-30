@@ -315,7 +315,7 @@ static bool inlining_callee(const Function* g) {
 }
 static bool inlining_edge(const Inst* call, const Function* caller = nullptr) {
     const Function* g = call->callee;
-    if (call->ops.size() < g->params.size()) return false;
+    if (call->ops.size() < g->params.size() || call->musttail) return false;
     if (caller && !g->fnptr_table.empty()
         && (g->dispatch_arg < 0 || usize(g->dispatch_arg) >= call->ops.size() || !call->ops[g->dispatch_arg]
             || !call->ops[g->dispatch_arg]->is_const()))

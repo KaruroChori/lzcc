@@ -47,7 +47,7 @@ irm https://ftlc.sh/install.ps1 | iex   # Windows (PowerShell): in %LOCALAPPDATA
 Upstream upgrade commands:
 
 ```sh
-ftlc upgrade   # the newest upstream release (disabled in the fork; upstream 0.5.3)
+ftlc upgrade   # the newest upstream release (disabled in the fork)
 ```
 
 ```sh

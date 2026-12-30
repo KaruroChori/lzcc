@@ -6401,6 +6401,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedMap<const Func*, UnorderedSet<u32>> defer_labels_;
     bool defer_label_used(u32 label);
     static bool is_deferred(const LiveObj& o) { return o.cleanup && o.v->cleanup() && o.v->cleanup()->deferred; }
+    __attribute__((noinline)) void mark_musttail_return(Expr* e, SrcLoc loc);
     struct ReturnSyntax {
         SrcLoc loc;
         usize e_from;

@@ -57,6 +57,44 @@ if (!result.ok()) {
 }
 ```
 
+## Structured requests and in-memory output
+
+`lzcc_compile` takes a zero-initialized `lzcc_compile_request` instead of an argument
+vector. Set only the fields you need:
+
+```c
+lzcc_compile_request request = {0};
+const char* sources[] = {"main.cpp", "util.cpp"};
+request.sources = sources;
+request.source_count = 2;
+request.output = "app";
+request.optimization = "-O2";
+request.include_dirs = (const char*[]){"include"};
+request.include_dir_count = 1;
+request.defines = (const char*[]){"NDEBUG"};
+request.define_count = 1;
+
+lzcc_compile_callbacks callbacks = {0};
+callbacks.diagnostic = on_diagnostic;
+int status = lzcc_compile(&request, &callbacks);
+```
+
+Set `capture_output = 1` to suppress the output file and receive its bytes through
+`callbacks.artifact` instead. This is the basis for compiling to memory or feeding generated
+modules into a JIT. `CompileResult::artifact` exposes the same path in C++:
+
+```cpp
+lzcc::CompileRequest request;
+request.add_source("main.cpp");
+request.optimization = "-O3";
+request.capture_output = true;
+auto result = lzcc::compile(request);
+// result.artifact holds the executable/module/object bytes
+```
+
+For WebAssembly or other targets that take linker exports, use `request.exports` and
+`request.max_memory`; they become `-Wl,--export=...` and `-Wl,--max-memory=...`.
+
 ## Building a library module
 
 A native shared library can be built from the unity source with `LZCC_LIBRARY` defined, which omits

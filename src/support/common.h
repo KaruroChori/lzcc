@@ -205,6 +205,9 @@ template <class T, class... Ts>
 }
 void write_output_file(const char* path, std::initializer_list<StringView> parts, bool executable);
 String current_dir();
+using OutputSink = bool (*)(const char* path, StringView data, bool executable, void* context);
+extern OutputSink output_sink;
+extern void* output_sink_context;
 extern String* output_copy;
 bool read_regular_file(const String& path, String& out, int open_flags = 0, bool any_kind = false);
 bool read_fd(int fd, String& out, bool any_kind = false);

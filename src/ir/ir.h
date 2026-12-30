@@ -488,6 +488,7 @@ struct Function {
     u64 asm_impossible_at = 0;
     ThinVec<Ty> params;
     Vec<Block*> blocks;
+    Vec<Block*> owned_blocks;
     Vec<DomKid> dom_kids;
     Vec<BlockFreq> block_freq;
     ThinVec<SwitchTable> switches;
@@ -590,10 +591,13 @@ struct Function {
     Vec<DebugVar> debug_vars;
 
     Inst* new_inst(Op op, Ty ty) {
-        BodyFreeLists& fl = body_free_lists;
-        void* p = fl.insts;
-        if (p) fl.insts = *static_cast<Inst**>(p);
-        else p = arena().alloc(sizeof(Inst), alignof(Inst));
+        void* p = nullptr;
+        if (!library_mode) {
+            BodyFreeLists& fl = body_free_lists;
+            p = fl.insts;
+            if (p) fl.insts = *static_cast<Inst**>(p);
+        }
+        if (!p) p = arena().alloc(sizeof(Inst), alignof(Inst));
         Inst* i = new (p) Inst;
         i->op = op;
         i->ty = ty;
@@ -609,14 +613,18 @@ struct Function {
         return i;
     }
     Block* new_block() {
-        BodyFreeLists& fl = body_free_lists;
-        void* p = fl.blocks;
-        if (p) fl.blocks = *static_cast<Block**>(p);
-        else p = arena().alloc(sizeof(Block), alignof(Block));
+        void* p = nullptr;
+        if (!library_mode) {
+            BodyFreeLists& fl = body_free_lists;
+            p = fl.blocks;
+            if (p) fl.blocks = *static_cast<Block**>(p);
+        }
+        if (!p) p = arena().alloc(sizeof(Block), alignof(Block));
         Block* b = new (p) Block();
         b->fn = this;
         b->id = i32(blocks.size());
         blocks.push_back(b);
+        owned_blocks.push_back(b);
         cfg_changed();
         return b;
     }

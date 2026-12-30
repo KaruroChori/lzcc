@@ -59,6 +59,9 @@ void reset_library_state() {
     set_diag_file("<input>");
 
     release_ast();
+    IR::reset_ir_state();
+    Types::reset();
+    bump_arena_epoch();
     parse_setup = ParseSetup{};
     lex_options = LexOptions{};
     macro_prefix_map.clear();
@@ -114,18 +117,24 @@ void reset_library_state() {
 
     lzcc_cli_mode = false;
     cli_display_name.clear();
-    main_argc = 0;
-    main_argv = nullptr;
 }
 
 struct ApiCall {
     int argc;
     char** argv;
+    const lzcc_compile_callbacks* callbacks;
+    bool capture_output;
     int result;
 };
 
 int run_api_call(void* p) {
     ApiCall* call = static_cast<ApiCall*>(p);
+    reset_library_state();
+    Ftl::diag_set_text_sinks(api_text_sink, api_output_sink, const_cast<lzcc_compile_callbacks*>(call->callbacks));
+    if (call->capture_output) {
+        Ftl::output_sink = api_artifact_sink;
+        Ftl::output_sink_context = const_cast<lzcc_compile_callbacks*>(call->callbacks);
+    }
     try {
         call->result = main_on_large_stack(call->argc, call->argv);
     } catch (const Ftl::LibraryExit& e) {
@@ -139,14 +148,7 @@ int run_api_call(void* p) {
 }
 
 int run_compile_storage(Vec<String>& storage, const lzcc_compile_callbacks* callbacks, bool capture_output) {
-    reset_library_state();
     Ftl::library_mode = true;
-    Ftl::diag_set_text_sinks(api_text_sink, api_output_sink, const_cast<lzcc_compile_callbacks*>(callbacks));
-    if (capture_output) {
-        Ftl::output_sink = api_artifact_sink;
-        Ftl::output_sink_context = const_cast<lzcc_compile_callbacks*>(callbacks);
-    }
-
     Vec<char*> mutable_argv;
     mutable_argv.reserve(storage.size() + 1);
     for (String& s : storage) mutable_argv.push_back(s.data());
@@ -157,7 +159,7 @@ int run_compile_storage(Vec<String>& storage, const lzcc_compile_callbacks* call
     main_argc = static_cast<int>(storage.size());
     main_argv = mutable_argv.data();
 
-    ApiCall call{main_argc, mutable_argv.data(), 4};
+    ApiCall call{main_argc, mutable_argv.data(), callbacks, capture_output, 4};
     try {
         Ftl::run_with_large_stack(usize{256} << 20, run_api_call, &call);
     } catch (const Ftl::LibraryExit& e) {

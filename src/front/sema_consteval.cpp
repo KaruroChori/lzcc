@@ -4090,4 +4090,16 @@ void Parser::parse_lazy_for_eval(Func* f) {
 }
 
 }
+Parser::~Parser() {
+    delete fold_ev_;
+    fold_ev_ = nullptr;
+    if (ce_spare_) {
+        auto* spare = static_cast<ConstEval::Spare*>(ce_spare_);
+        spare->stack.release();
+        spare->kept.release();
+        delete spare;
+        ce_spare_ = nullptr;
+    }
+}
+
 }

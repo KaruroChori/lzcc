@@ -5421,7 +5421,7 @@ struct Preprocessor {
         end.line += outs[n - 1].line_shift;
         to.push_back(end);
         dst = &to;
-        if constexpr (skip_teardown) new (arena().alloc(sizeof(Vec<UnitOut>))) Vec<UnitOut>(std::move(outs));
+        if constexpr (skip_teardown) arena().make<Vec<UnitOut>>(std::move(outs));
     }
     const Vec<u8>* unit_langs = nullptr;
     usize unit = 0;

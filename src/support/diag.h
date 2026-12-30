@@ -278,6 +278,7 @@ using DiagExplainer = void (*)(Diagnostic& d);
 void diag_add_explainer(DiagExplainer fn);
 enum class DiagFormat : u8 { Text, Json };
 void diag_set_format(DiagFormat f);
+void diag_reset_foreign_lines();
 void diag_driver_message(bool error, StringView text);
 bool diag_json();
 using TextSink = void (*)(StringView text, void* user);

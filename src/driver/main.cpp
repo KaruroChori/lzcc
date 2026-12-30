@@ -3480,7 +3480,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Ftl::LoopStats l0 = loops();
     auto t0 = stamp();
     profiling = opt.pgo != Options::Pgo::None;
-    enable_arena_chunk_prefault();
+    if (!library_mode) enable_arena_chunk_prefault();
     front_end_cache_group(true);
     Vec<u8> main_lines, foreign_main_lines;
     IncludeFiles inc{opt.include_dirs, opt.quote_count};
@@ -4090,6 +4090,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     }
     if (facts) IR::Facts::on = true, IR::Facts::begin(mod);
     IR::optimize(mod, opt.opt_level, opt.emit_ir ? nullptr : &exe);
+    if (!opt.emit_ir)
+        for (IR::Function* f : mod.funcs)
+            if (!f->owned_blocks.empty()) IR::release_body(*f);
     if (exe.memo_on && memo.verify)
         std::fprintf(stderr, "ftlc: runtime memo: %zu functions verified\n", memo.hits.load());
     if (facts) IR::Facts::write(opt.facts, mod, opt.opt_level);

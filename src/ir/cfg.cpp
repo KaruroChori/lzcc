@@ -404,6 +404,13 @@ thread_local BodyFreeLists body_free_lists;
 bool musttail_marked = false;
 static UnorderedMap<const Function*, Unique<ThinVec<MustTail>>>* musttail_lists = nullptr;
 static Mutex musttail_mu;
+void reset_ir_state() {
+    body_free_lists = {};
+    std::lock_guard<Mutex> lock(musttail_mu);
+    delete musttail_lists;
+    musttail_lists = nullptr;
+    musttail_marked = false;
+}
 ThinVec<MustTail>* musttail_of(const Function& f, bool make) {
     std::lock_guard<Mutex> lock(musttail_mu);
     if (!musttail_lists) {
@@ -419,25 +426,30 @@ ThinVec<MustTail>* musttail_of(const Function& f, bool make) {
 
 void release_body(Function& f) {
     BodyFreeLists& fl = body_free_lists;
-    for (Block* b : f.blocks) {
+    for (Block* b : f.owned_blocks) {
         for (Inst* i : b->insts) {
             i->ops.release();
 #ifdef FTLC_ASAN_ARENA
             std::free(i);
 #else
-            *reinterpret_cast<Inst**>(i) = fl.insts;
-            fl.insts = i;
+            if (!library_mode) {
+                *reinterpret_cast<Inst**>(i) = fl.insts;
+                fl.insts = i;
+            }
 #endif
         }
         b->~Block();
 #ifdef FTLC_ASAN_ARENA
         std::free(b);
 #else
-        *reinterpret_cast<Block**>(b) = fl.blocks;
-        fl.blocks = b;
+        if (!library_mode) {
+            *reinterpret_cast<Block**>(b) = fl.blocks;
+            fl.blocks = b;
+        }
 #endif
     }
     Vec<Block*>().swap(f.blocks);
+    Vec<Block*>().swap(f.owned_blocks);
     Vec<DomKid>().swap(f.dom_kids);
     Vec<BlockFreq>().swap(f.block_freq);
 }

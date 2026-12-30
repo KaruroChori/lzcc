@@ -384,6 +384,7 @@ extern Type *schar_type, *llong_type, *ullong_type;
 extern Type *float32_type, *float64_type, *float32x_type;
 extern Type* ldouble_type;
 void init();
+void reset();
 Type* ptr(Type* base);
 Type* qual(Type* t, u8 cv);
 inline Type* unqual(Type* t) { return t->cv ? t->unq : t; }
@@ -536,9 +537,19 @@ inline const Vec<Expr*> no_exprs;
 inline const Vec<Stmt*> no_stmts;
 
 struct AstArena {
+    struct Destructor {
+        void* ptr;
+        void (*fn)(void*);
+    };
     usize cur = 0, end = 0;
     Vec<Pair<void*, usize>> chunks;
+    Vec<Destructor> destructors;
     void* refill(usize size, usize align);
+    template <class T>
+    void track(T* p) {
+        if constexpr (!std::is_trivially_destructible_v<T>)
+            destructors.push_back({static_cast<void*>(p), [](void* q) { static_cast<T*>(q)->~T(); }});
+    }
 };
 inline AstArena ast_arena;
 inline void* ast_alloc(usize size, usize align) {
@@ -546,6 +557,12 @@ inline void* ast_alloc(usize size, usize align) {
     if (p + size > ast_arena.end) return ast_arena.refill(size, align);
     ast_arena.cur = p + size;
     return reinterpret_cast<void*>(p);
+}
+template <class T, class... A>
+T* ast_make(A&&... args) {
+    T* p = new (ast_alloc(sizeof(T), alignof(T))) T(std::forward<A>(args)...);
+    ast_arena.track(p);
+    return p;
 }
 void release_ast();
 
@@ -593,7 +610,7 @@ struct Expr {
     const Vec<Expr*>& args() const { return has_args(kind) && list ? *list : no_exprs; }
     const Vec<Expr*>& cargs() const { return args(); }
     void set_args(Vec<Expr*>&& v) {
-        list = new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>(std::move(v));
+        list = ast_make<Vec<Expr*>>(std::move(v));
     }
     Expr* third() const { return kind == ExprKind::Cond ? c : nullptr; }
     Stmt* body_stmt() const { return kind == ExprKind::StmtExpr ? stmt : nullptr; }

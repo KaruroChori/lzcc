@@ -1117,7 +1117,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
             f.cross_valid = true;
             f.float_selects = fsel;
             if (Facts::on) [[unlikely]] Facts::optimized(m, f);
-            if (sink) sink->take(f);
+            if (sink) sink->take(f), release_body(f);
         }, false);
         resolve_local_constants(m);
         return;

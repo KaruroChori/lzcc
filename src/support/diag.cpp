@@ -700,7 +700,12 @@ void diag_summary() {
     d.printed = 0;
 }
 
-void reset_cell_diagnostics() { diag_state() = default_diag_state(); }
+void diag_reset_foreign_lines() { foreign_lines.clear(); }
+void reset_cell_diagnostics() {
+    diag_state() = default_diag_state();
+    expansions.clear();
+    diag_reset_foreign_lines();
+}
 
 void diag_finish() {
     diag_summary();

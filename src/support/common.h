@@ -112,6 +112,10 @@ void enable_arena_chunk_prefault();
 
 class Arena {
    public:
+    struct Destructor {
+        void* ptr;
+        void (*fn)(void*);
+    };
     void* alloc(usize size, usize align = 16) {
 #ifdef FTLC_ASAN_ARENA
         void* own = nullptr;
@@ -119,26 +123,53 @@ class Arena {
         return own;
 #endif
         usize p = (cur_ + align - 1) & ~(align - 1);
-        if (p + size > end_) {
-            usize chunk = size + align > chunk_size ? size + align : chunk_size;
-            cur_ = reinterpret_cast<usize>(new_arena_chunk(chunk));
-            end_ = cur_ + chunk;
-            p = (cur_ + align - 1) & ~(align - 1);
-        }
+        if (p + size > end_) return refill_alloc(size, align);
         cur_ = p + size;
         return reinterpret_cast<void*>(p);
     }
+    template <class T>
+    void track(T* p) {
+        if constexpr (!std::is_trivially_destructible_v<T>)
+            destructors_.push_back({static_cast<void*>(p), [](void* q) { static_cast<T*>(q)->~T(); }});
+    }
+    template <class T>
+    void destroy(T* p) {
+        p->~T();
+        if constexpr (!std::is_trivially_destructible_v<T>)
+            for (usize i = destructors_.size(); i-- > 0;)
+                if (destructors_[i].ptr == static_cast<void*>(p)) {
+                    destructors_[i] = destructors_.back();
+                    destructors_.pop_back();
+                    break;
+                }
+    }
     template <class T, class... A>
     T* make(A&&... args) {
-        return new (alloc(sizeof(T), alignof(T))) T(std::forward<A>(args)...);
+        T* p = new (alloc(sizeof(T), alignof(T))) T(std::forward<A>(args)...);
+        track(p);
+        return p;
     }
+    void reset();
+    ~Arena();
 
    private:
+    struct Chunk {
+        void* p;
+        usize size;
+    };
     static constexpr usize chunk_size = arena_chunk_size;
+    [[gnu::noinline]] void* refill_alloc(usize size, usize align);
+    Vec<Chunk> chunks_;
+    Vec<Destructor> destructors_;
+    usize next_chunk_ = 0;
     usize cur_ = 0, end_ = 0;
+    u64 epoch_ = 0;
+    friend Arena& arena();
 };
 
 Arena& arena();
+extern Atomic<u64> arena_epoch;
+void bump_arena_epoch();
 
 template <class C>
 Vec<C>& spare_containers() {
@@ -445,11 +476,10 @@ class Interner {
     }
     [[gnu::noinline]] u32 add(StringView s, u64 h) {
         if (trial_names) [[unlikely]] return add_trial(s, h);
-        char* copy = static_cast<char*>(arena().alloc(s.size() + 1, 1));
-        std::memcpy(copy, s.data(), s.size());
-        copy[s.size()] = 0;
+        Unique<String> copy = std::make_unique<String>(s.data(), s.size());
         u32 id = u32(names_.size());
-        names_.push_back(StringView(copy, s.size()));
+        names_.push_back(StringView(copy->data(), copy->size()));
+        owned_names_.push_back(std::move(copy));
         hashes_.push_back(h);
         if (names_.size() * 2 > slots_.size()) grow();
         else insert_slot(h, id);
@@ -545,6 +575,7 @@ class Interner {
     Vec<u64> slots_;
     Vec<StringView> names_;
     Vec<u64> hashes_;
+    Vec<Unique<String>> owned_names_;
 };
 
 extern Interner global_interner;

@@ -85,8 +85,50 @@ void __ftl_futex_wake(volatile void* a, int n);
 #define __FTL_SPARE_LOCK() do { if (__FTL_LOCK4(&__ftl_spare_lock) != 0) __ftl_mutex_lock_slow(&__ftl_spare_lock); } while (0)
 #define __FTL_SPARE_UNLOCK() do { if (__FTL_UNLOCK4(&__ftl_spare_lock) == 2) __ftl_futex_wake(&__ftl_spare_lock, 1); } while (0)
 #define __FTL_PURGE_CLASS 81
+#define __FTL_PENDING_MAX 256
+#define __FTL_PENDING_BYTES 65536
+struct __ftl_pending { char* p; unsigned short cls; };
+__thread struct __ftl_pending __ftl_pending_buf[__FTL_PENDING_MAX];
+__thread int __ftl_pending_n;
+__thread long __ftl_pending_bytes;
+static inline void __ftl_prepare_spare(char* c, long cls) {
+  if (__FTL_HARD) __ftl_protect(c, 0);
+  else *(char**)c = 0;
+  if (cls >= __FTL_PURGE_CLASS) *(long*)(c + 16) = 0;
+}
+static inline void __ftl_spare_insert(char* c, long cls) {
+  *(char**)(c + 8) = __ftl_spare_lists[cls];
+  __ftl_spare_lists[cls] = c;
+}
+__attribute__((noinline)) void __ftl_flush_pending(void) {
+  int n = __ftl_pending_n;
+  if (!n) return;
+  __FTL_SPARE_LOCK();
+  for (int i = 0; i < n; i++)
+    __ftl_spare_insert(__ftl_pending_buf[i].p, __ftl_pending_buf[i].cls);
+  __FTL_SPARE_UNLOCK();
+  __ftl_pending_n = 0;
+  __ftl_pending_bytes = 0;
+}
+static inline void __ftl_queue_spare(char* c, long cls, long sz) {
+  __ftl_prepare_spare(c, cls);
+  if (sz > __FTL_PENDING_BYTES) {
+    __ftl_flush_pending();
+    __FTL_SPARE_LOCK();
+    __ftl_spare_insert(c, cls);
+    __FTL_SPARE_UNLOCK();
+    return;
+  }
+  if (__ftl_pending_n >= __FTL_PENDING_MAX || __ftl_pending_bytes + sz > __FTL_PENDING_BYTES)
+    __ftl_flush_pending();
+  __ftl_pending_buf[__ftl_pending_n].p = c;
+  __ftl_pending_buf[__ftl_pending_n].cls = (unsigned short)cls;
+  __ftl_pending_n++;
+  __ftl_pending_bytes += sz;
+}
 void __ftl_spare_note(long c, char* p);
 void __ftl_spare_put_all_at_exit(void) {
+  __ftl_flush_pending();
   struct __ftl_spare* s = __ftl_heap_left >= 1048576 ? (struct __ftl_spare*)__ftl_heap : 0;
   if (s) __ftl_zero_dirty(__ftl_heap, __ftl_heap_left), s->left = __ftl_heap_left;
   __ftl_dirty_end = 0;
@@ -241,12 +283,7 @@ static inline struct __ftl_owner* __ftl_owner_of(char* p) {
 }
 __attribute__((noinline)) void __ftl_free_orphan(char* c) {
   long hc = __ftl_hl_class(c);
-  if (__FTL_HARD) __ftl_protect(c, 0);
-  else *(char**)c = 0;
-  __FTL_SPARE_LOCK();
-  *(char**)(c + 8) = __ftl_spare_lists[hc];
-  __ftl_spare_lists[hc] = c;
-  __FTL_SPARE_UNLOCK();
+  __ftl_queue_spare(c, hc, hc << 4);
 }
 __attribute__((noinline)) void __ftl_free_remote(struct __ftl_owner* o, char* c) {
   (void)o;
@@ -614,13 +651,7 @@ __attribute__((noinline)) void __ftl_free_hdr_shared(char* c) {
   long w = *(long*)(c - 16);
   long cls = w >> 48;
   if (cls >= 105) { __ftl_free_slow(c, w); return; }
-  if (__FTL_HARD) __ftl_protect(c, 0);
-  else *(char**)c = 0;
-  if (cls >= __FTL_PURGE_CLASS) *(long*)(c + 16) = 0;
-  __FTL_SPARE_LOCK();
-  *(char**)(c + 8) = __ftl_spare_lists[cls];
-  __ftl_spare_lists[cls] = c;
-  __FTL_SPARE_UNLOCK();
+  __ftl_queue_spare(c, cls, __FTL_SIZE(w));
 }
 void free(void* p) {
   if (!p) return;

@@ -2287,7 +2287,7 @@ Program parse(LexResult& lx, usize user_start, bool cxx) {
             Types::enum_display = nullptr;
         }
     } reset;
-    if (skip_teardown && !repl_worker) return (new Parser(lx, user_start, cxx))->run();
+    if (skip_teardown && !repl_worker && !library_mode) return (new Parser(lx, user_start, cxx))->run();
     return Parser(lx, user_start, cxx).run();
 }
 

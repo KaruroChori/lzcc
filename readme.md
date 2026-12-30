@@ -103,6 +103,7 @@ plugin build). The fetched repository is cached under `$LZCC_GIT_CACHE` / `~/.ca
 - [Targets](docs/targets.md)
 - [Differences from GCC and Clang](docs/differences.md)
 - [Library additions](docs/library.md)
+- [Compiler library API](docs/library-api.md)
 - [Changes](docs/changes.md)
 
 ## About FTLC

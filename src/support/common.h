@@ -96,7 +96,13 @@ inline constexpr bool skip_teardown = true;
 
 inline bool repl_worker = false;
 inline bool c_cell = false;
+inline bool library_mode = false;
 struct CellError {};
+struct LibraryExit { int code; };
+[[noreturn]] inline void compiler_exit(int code) {
+    if (library_mode) throw LibraryExit{code};
+    std::exit(code);
+}
 void reset_cell_diagnostics();
 
 inline constexpr usize arena_chunk_size = usize{2} << 20;

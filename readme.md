@@ -114,6 +114,8 @@ optimizes by default, and uses all cores. The upstream project has its own docum
 
 ## Licence
 
-MIT, with a runtime exception: programs you compile with lzcc/FTLC are yours. A few math routines come from LLVM
-and Arm under Apache 2.0 with LLVM exceptions ([LICENSE](LICENSE)). FTLC and its logo are trademarks of Rysana,
-Inc.; this fork uses the separate name `lzcc` (“lazy c compiler”).
+Upstream FTLC code is MIT licensed, with a runtime exception: programs you compile with lzcc/FTLC are yours.
+The lzcc fork's additions and modifications are LGPL-3.0-or-later; see [LICENSE](LICENSE) for the split and
+`LICENSES/` for the LGPL and GPL texts. A few math routines come from LLVM and Arm under Apache 2.0 with LLVM
+exceptions. FTLC and its logo are trademarks of Rysana, Inc.; this fork uses the separate name `lzcc` (“lazy c
+compiler”).

@@ -239,36 +239,18 @@ static inline struct __ftl_owner* __ftl_owner_of(char* p) {
   struct __ftl_owner** m = __ftl_owner_map[((unsigned long)p >> 34) & 8191];
   return m ? m[((unsigned long)p >> 22) & 4095] : 0;
 }
-__thread long __ftl_orphan_freed[__FTL_HL_MAX + 1];
 __attribute__((noinline)) void __ftl_free_orphan(char* c) {
   long hc = __ftl_hl_class(c);
-  char* h = __ftl_free_lists[hc];
-  if (h == c) __ftl_heap_die("free(): double free detected\n", 29);
-  if (__FTL_HARD) __ftl_protect(c, h);
-  else *(char**)c = h;
-  __ftl_free_lists[hc] = c;
-  if ((__ftl_orphan_freed[hc] += hc << 4) > 524288) {
-    __ftl_orphan_freed[hc] = 0;
-    __FTL_SPARE_LOCK();
-    *(char**)(c + 8) = __ftl_spare_lists[hc];
-    __ftl_spare_lists[hc] = c;
-    __FTL_SPARE_UNLOCK();
-    __ftl_free_lists[hc] = 0;
-  }
+  if (__FTL_HARD) __ftl_protect(c, 0);
+  else *(char**)c = 0;
+  __FTL_SPARE_LOCK();
+  *(char**)(c + 8) = __ftl_spare_lists[hc];
+  __ftl_spare_lists[hc] = c;
+  __FTL_SPARE_UNLOCK();
 }
 __attribute__((noinline)) void __ftl_free_remote(struct __ftl_owner* o, char* c) {
-  if (__FTL_LOAD4(&o->dead)) {
-    __ftl_free_orphan(c);
-    return;
-  }
-  long head = __FTL_LOADP(&o->remote);
-  for (;;) {
-    *(char**)c = (char*)head;
-    long seen = __FTL_CASP(&o->remote, head, (long)c);
-    if (seen == head) break;
-    head = seen;
-  }
-  if (__FTL_LOAD4(&o->dead)) __FTL_XCHG4(&__ftl_orphans, 1);
+  (void)o;
+  __ftl_free_orphan(c);
 }
 void __ftl_take_remote(struct __ftl_owner* o) {
   char* p = (char*)__FTL_XCHGP(&o->remote, 0);
@@ -625,11 +607,33 @@ __attribute__((noinline)) void __ftl_free_hdr(char* c) {
   }
   __ftl_free_slow(c, w);
 }
+__attribute__((noinline)) void __ftl_free_hdr_shared(char* c) {
+  if (__FTL_HARD && *(long*)(c - 8) != (__FTL_TAG(c))) __ftl_free_dead(c);
+  if (*(long*)(c - 8) != (__FTL_TAG(c))) return;
+  *(long*)(c - 8) = 0;
+  long w = *(long*)(c - 16);
+  long cls = w >> 48;
+  if (cls >= 105) { __ftl_free_slow(c, w); return; }
+  if (__FTL_HARD) __ftl_protect(c, 0);
+  else *(char**)c = 0;
+  if (cls >= __FTL_PURGE_CLASS) *(long*)(c + 16) = 0;
+  __FTL_SPARE_LOCK();
+  *(char**)(c + 8) = __ftl_spare_lists[cls];
+  __ftl_spare_lists[cls] = c;
+  __FTL_SPARE_UNLOCK();
+}
 void free(void* p) {
   if (!p) return;
   char* c = (char*)p;
   long hc = __ftl_hl_class(c);
   if (!hc) {
+    if (__builtin_ftl_threads_used() && __ftl_threaded) {
+      struct __ftl_owner* o = __ftl_owner_of(c);
+      if (o && o != __ftl_me) {
+        __ftl_free_hdr_shared(c);
+        return;
+      }
+    }
     __ftl_free_hdr(c);
     return;
   }

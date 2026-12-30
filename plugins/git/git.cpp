@@ -1,4 +1,4 @@
-// MIT License, see LICENSE
+// SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (c) 2026 karurochari
 // Copyright (c) 2026 lazy-eggplant
 

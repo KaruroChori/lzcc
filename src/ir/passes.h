@@ -7,6 +7,8 @@
 
 namespace Ftl::IR {
 
+void reset_ir_state();
+
 struct FunctionSink {
     virtual ~FunctionSink() = default;
     virtual void begin(Module& m) = 0;

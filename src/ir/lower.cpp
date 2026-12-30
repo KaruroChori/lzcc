@@ -662,6 +662,11 @@ class Lowerer {
                         mod.string_used.push_back(true);
                     }
                 }
+        {
+            UnorderedSet<const Function*> kept(mod.funcs.begin(), mod.funcs.end());
+            for (const LowerShared::NodeInfo& n : sh.node)
+                if (n.irf && !kept.contains(n.irf) && !n.irf->blocks.empty()) release_body(*n.irf);
+        }
         mod.main = prog.main ? LowerShared::node_of(prog.main).irf : nullptr;
         if (prog.exc_active) mod.exc_flag = prog.exc_active->id;
         mod.fn_ids = prog.fn_ids;

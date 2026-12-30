@@ -683,6 +683,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     }
 
     Program run();
+    ~Parser();
 
    private:
     LexResult& lx_;

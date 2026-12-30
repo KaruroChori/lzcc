@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "backend/backend.h"
+#include "driver/daemon.h"
 #include "front/libimage.h"
 #include "front/freestanding_prelude.h"
 #include "plugin/emit.h"
@@ -764,8 +765,8 @@ String help_lines(StringView text, bool c) {
         for (auto [n, text] : help_topics) out += String(n) + " ";
         out += "all\n";
         if constexpr (Ftl::host_is_experimental) out = Ftl::experimental_host(c) + out;
-        std::fwrite(out.data(), 1, out.size(), stdout);
-        std::exit(0);
+        Ftl::diag_write_stdout(out);
+        Ftl::compiler_exit(0);
     }
     if (topic) {
         bool all = StringView(topic) == "all", found = all;
@@ -782,8 +783,8 @@ String help_lines(StringView text, bool c) {
             usage(("no help topic '" + String(topic) + "' (topics: " + topics + ", all)").c_str(), nullptr);
         }
         if constexpr (Ftl::host_is_experimental) out = Ftl::experimental_host(c) + out;
-        std::fwrite(out.data(), 1, out.size(), stdout);
-        std::exit(0);
+        Ftl::diag_write_stdout(out);
+        Ftl::compiler_exit(0);
     }
     const char* what = Ftl::target_is_x64 && Ftl::target_os_linux ? "a C and C++ compiler"
                        : Ftl::target_os_windows                   ? "a C and C++ compiler for Windows x64 (experimental)"
@@ -827,23 +828,25 @@ String help_lines(StringView text, bool c) {
     out += String("Learn more:     ") + H + "https://rysana.com/ftlc" + R + "\n";
     out += String("Stay updated:   ") + H + "https://rysana.com/ftlc/news" + R + "\n";
     if constexpr (Ftl::host_is_experimental) out = Ftl::experimental_host(c) + out;
-    std::fwrite(out.data(), 1, out.size(), stdout);
-    std::exit(0);
+    Ftl::diag_write_stdout(out);
+    Ftl::compiler_exit(0);
 }
 
 [[noreturn]] void usage(const char* problem, const char* arg, bool usage_line) {
     bool c = Ftl::diag_color();
     const char* B = c ? "\x1b[1m" : "";
     const char* R = c ? "\x1b[0m" : "";
-    std::fprintf(
-        stderr, "%s%s:%s %serror:%s %s%s%s\n", B, lzcc_cli_mode ? "lzcc" : "ftlc", R, c ? "\x1b[1;31m" : "", R,
-        problem, arg ? " " : "", arg ? arg : ""
-    );
-    if (!usage_line) std::exit(2);
-    String p = program_name();
-    std::fprintf(stderr, "\n%sUsage:%s %s [options] <file.c|file.cpp|file.o>...   (see %s%s --help%s)\n", B, R, p.c_str(), B,
-                 p.c_str(), R);
-    std::exit(2);
+    String message = String(B) + (lzcc_cli_mode ? "lzcc" : "ftlc") + ":" + R + " " +
+        (c ? "\x1b[1;31m" : "") + "error:" + R + " " + String(problem);
+    if (arg) message += String(" ") + arg;
+    message += "\n";
+    if (usage_line) {
+        String p = program_name();
+        message += String("\n") + B + "Usage:" + R + " " + p + " [options] <file.c|file.cpp|file.o>...   (see " +
+            B + p + " --help" + R + ")\n";
+    }
+    Ftl::diag_write_stderr(message);
+    Ftl::compiler_exit(2);
 }
 
 [[noreturn]] __attribute__((format(printf, 1, 2))) void option_error(const char* fmt, ...) {
@@ -1161,15 +1164,15 @@ Options parse_args(int argc, char** argv) {
         else if (!Ftl::target_is_x64 && a.starts_with("-mbranch-protection=")) {
             if (a != "-mbranch-protection=none" && !contains(ignored_hardening, a)) ignored_hardening.push_back(a);
         } else if (a == "-dumpmachine" || a == "-dumpversion" || a == "-dumpfullversion") {
-            if (a == "-dumpmachine") std::puts(target_triple().c_str());
-            else std::puts(a == "-dumpversion" ? "16" : "16.2.0");
-            std::exit(0);
+            if (a == "-dumpmachine") std::printf("%s\n", target_triple().c_str());
+            else std::printf("%s\n", a == "-dumpversion" ? "16" : "16.2.0");
+            Ftl::compiler_exit(0);
         } else if (a.starts_with("-print-prog-name=") || a.starts_with("-print-file-name=")) {
-            std::puts(a.c_str() + 17);
-            std::exit(0);
+            std::printf("%s\n", a.c_str() + 17);
+            Ftl::compiler_exit(0);
         } else if (a == "-print-search-dirs") {
-            std::puts("install: \nprograms: \nlibraries: ");
-            std::exit(0);
+            std::printf("install: \nprograms: \nlibraries: \n");
+            Ftl::compiler_exit(0);
         }
         else if (a == "-include" && i + 1 < argc) {
             String f = argv[++i];
@@ -1430,12 +1433,12 @@ Options parse_args(int argc, char** argv) {
             print_version(stdout);
             if constexpr (Ftl::host_is_experimental)
                 std::fputs(Ftl::experimental_host(Ftl::diag_color()).c_str(), stdout);
-            std::exit(0);
+            Ftl::compiler_exit(0);
         } else if (a == "-v") {
             verbose = true;
         } else if (a == "--plugins") {
             list_plugins();
-            std::exit(0);
+            Ftl::compiler_exit(0);
         } else if (a.starts_with("--emit-vscode=")) {
             Ftl::Vscode::emit(a.substr(14));
         } else if (a == "--plugin-trace") Ftl::lex_options.plugin_trace = true, o.plugin_trace = true;
@@ -1569,7 +1572,7 @@ Options parse_args(int argc, char** argv) {
     }
     if (verbose && !getenv("FTLC_LINK_AGAIN")) {
         print_version(o.inputs.empty() && !o.runtime_object ? stdout : stderr);
-        if (o.inputs.empty() && !o.runtime_object) std::exit(0);
+        if (o.inputs.empty() && !o.runtime_object) Ftl::compiler_exit(0);
     }
     if (o.runtime_object && (o.external_runtime || o.module_object))
         option_error("--runtime-object cannot be combined with --external-runtime or --module-object");
@@ -2467,7 +2470,7 @@ String asm_preprocess(const Options& opt, const char* path, StringView text, boo
         }
     }
     unlink(tmp.c_str()), unlink(reads.c_str());
-    if (!ok) std::exit(1);
+    if (!ok) Ftl::compiler_exit(1);
     String result;
     usize from = 0;
     for (usize at; (at = out.find("__FTL_DOLLAR__ ", from)) != String::npos; from = at + 15)
@@ -2844,8 +2847,7 @@ void read_objects(const char* path, Vec<Unit>& units, bool runtime = false) {
 }
 
 void write_stdout(StringView data) {
-    if (std::fwrite(data.data(), 1, data.size(), stdout) != data.size() || std::fflush(stdout) != 0)
-        Ftl::fatal("cannot write output file '-': %s", std::strerror(errno));
+    Ftl::diag_write_stdout(data);
 }
 
 void write_whole(const String& path, StringView data) {
@@ -3390,9 +3392,13 @@ void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& unde
 #if defined(__wasi__)
     errno = ENOSYS;
 #else
-    setenv("FTLC_LINK_AGAIN", "1", 1);
-    execv("/proc/self/exe", argv.data());
-    execvp(main_argv[0], argv.data());
+    if (!Ftl::library_mode) {
+        setenv("FTLC_LINK_AGAIN", "1", 1);
+        execv("/proc/self/exe", argv.data());
+        execvp(main_argv[0], argv.data());
+    } else {
+        errno = ENOSYS;
+    }
 #endif
     Ftl::diag_note("an archive member the link left out defines '%s', but the link could not run again with it: %s",
                    args[0].c_str() + link_want_flag.size(), std::strerror(errno));
@@ -3475,7 +3481,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Ftl::LoopStats l0 = loops();
     auto t0 = stamp();
     profiling = opt.pgo != Options::Pgo::None;
-    enable_arena_chunk_prefault();
+    if (!library_mode) enable_arena_chunk_prefault();
     front_end_cache_group(true);
     Vec<u8> main_lines, foreign_main_lines;
     IncludeFiles inc{opt.include_dirs, opt.quote_count};
@@ -4085,6 +4091,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     }
     if (facts) IR::Facts::on = true, IR::Facts::begin(mod);
     IR::optimize(mod, opt.opt_level, opt.emit_ir ? nullptr : &exe);
+    if (!opt.emit_ir)
+        for (IR::Function* f : mod.funcs)
+            if (!f->owned_blocks.empty()) IR::release_body(*f);
     if (exe.memo_on && memo.verify)
         std::fprintf(stderr, "ftlc: runtime memo: %zu functions verified\n", memo.hits.load());
     if (facts) IR::Facts::write(opt.facts, mod, opt.opt_level);
@@ -4275,7 +4284,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         std::fprintf(stderr, "  %s%-18s %9.1f us%s\n", B, "total", total, R);
     }
     diag_summary();
-    if (skip_teardown && !repl_worker && !cache_session && !std::getenv("FTLC_PROFILE")) {
+    if (skip_teardown && !repl_worker && !library_mode && !cache_session && !std::getenv("FTLC_PROFILE")) {
         std::fflush(nullptr);
         _exit(0);
     }
@@ -4484,7 +4493,7 @@ int main_on_large_stack(int argc, char** argv) {
         && opt.output != "NUL")
         opt.output += ".exe";
 #endif
-    catch_crashes(opt.inputs);
+    if (!library_mode) catch_crashes(opt.inputs);
     if (wp.source_dep_target && opt.deps && opt.input)
         opt.dep_target = make_quote(source_stem(opt.input) + ".o");
     BuildCache::Config cache_cfg = BuildCache::config(cache_flag);
@@ -4536,6 +4545,7 @@ int main_on_large_stack(int argc, char** argv) {
 
 #if defined(__linux__)
 static int source_jobs(const Options& o, const Vec<const char*>& sources) {
+    if (Ftl::library_mode) return 1;
     const char* value = std::getenv("FTLC_UNIT_JOBS");
     if (!value || sources.size() < 2 || (o.output_set && !o.syntax_only) || o.deps || o.fix != Ftl::FixMode::Off
         || o.plugin_trace || !o.plugin_out.empty() || !o.p1689_file.empty())
@@ -4673,6 +4683,7 @@ int compile_main(Options& opt) {
         if (!opt.output_set && !opt.inputs.empty()) opt.output = source_stem(opt.inputs[0]) + ".s";
     }
     auto forked = [](const char* what, auto&& fn) {
+        if (library_mode) return fn();
 #if defined(__wasi__)
         static_cast<void>(fn);
         return (Ftl::fatal("%s is not available in the WebAssembly ftlc", what), 1);
@@ -5009,6 +5020,7 @@ extern "C" __attribute__((target("arch=x86-64"), noinline)) void __ftl_cpu_gate(
 extern "C" long __ftl_chunks_all;
 extern "C" __attribute__((weak)) long __ftl_vec_floor;
 #endif
+#if !defined(LZCC_LIBRARY)
 int main(int argc, char** argv) {
 #if defined(__ftl_windows__)
     static Vec<char*> words;
@@ -5028,6 +5040,10 @@ int main(int argc, char** argv) {
     }
     argc = int(words.size());
     words.push_back(nullptr), argv = words.data();
+#endif
+#if !defined(__wasi__) && !defined(__ftl_windows__)
+    int daemon_status = 0;
+    if (Ftl::Daemon::maybe_handle_cli(argc, argv, daemon_status)) return daemon_status;
 #endif
     main_argc = argc, main_argv = argv;
 #if defined(__FTLC__)
@@ -5066,3 +5082,4 @@ int main(int argc, char** argv) {
         return main_on_large_stack(a->argc, a->argv);
     }, &args);
 }
+#endif

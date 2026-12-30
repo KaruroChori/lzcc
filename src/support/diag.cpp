@@ -161,11 +161,11 @@ void report(bool is_error, const char* flag, SrcLoc loc, String msg, int tag = -
 }
 
 String* stderr_copy = nullptr;
+TextSink stderr_sink = nullptr;
+TextSink stdout_sink = nullptr;
+void* text_sink_context = nullptr;
 
-void put_stderr(StringView t) {
-    std::fwrite(t.data(), 1, t.size(), stderr);
-    if (stderr_copy) stderr_copy->append(t);
-}
+void put_stderr(StringView t) { diag_write_stderr(t); }
 
 String plural(int n, const char* what) { return std::to_string(n) + " " + what + (n == 1 ? "" : "s"); }
 
@@ -251,7 +251,13 @@ void drain_at_signal() {
 
 void enqueue_rendered(String text, int tag, SrcLoc loc) {
     DiagState& d = diag_state();
-    if (!d.atexit_set) d.atexit_set = true, std::atexit(drain_at_exit), drain_at_signal();
+    if (!d.atexit_set) {
+        d.atexit_set = true;
+        if (!library_mode) {
+            std::atexit(drain_at_exit);
+            drain_at_signal();
+        }
+    }
     DiagState::Out o;
     o.tag = tag;
     if (tag == -1) {
@@ -648,6 +654,23 @@ void diag_report_line(const char* text) {
     drain(false);
 }
 
+void diag_set_text_sinks(TextSink err, TextSink out, void* context) {
+    stderr_sink = err;
+    stdout_sink = out;
+    text_sink_context = context;
+}
+
+void diag_write_stderr(StringView t) {
+    if (stderr_sink) stderr_sink(t, text_sink_context);
+    else std::fwrite(t.data(), 1, t.size(), stderr);
+    if (stderr_copy) stderr_copy->append(t);
+}
+
+void diag_write_stdout(StringView t) {
+    if (stdout_sink) stdout_sink(t, text_sink_context);
+    else std::fwrite(t.data(), 1, t.size(), stdout);
+}
+
 void diag_capture(String* copy) { stderr_copy = copy; }
 void diag_captured(StringView text) {
     if (stderr_copy) stderr_copy->append(text);
@@ -677,12 +700,18 @@ void diag_summary() {
     d.printed = 0;
 }
 
-void reset_cell_diagnostics() { diag_state() = default_diag_state(); }
+void diag_reset_foreign_lines() { foreign_lines.clear(); }
+void reset_cell_diagnostics() {
+    diag_state() = default_diag_state();
+    expansions.clear();
+    diag_reset_foreign_lines();
+}
 
 void diag_finish() {
     diag_summary();
     diag_fix_finish();
     if (repl_worker && diag_state().errors) throw CellError{};
+    if (library_mode) throw LibraryExit{diag_state().errors ? 1 : 0};
     std::exit(diag_state().errors ? 1 : 0);
 }
 
@@ -766,14 +795,14 @@ void report_worker_fatal() {
 
 [[noreturn]] static void internal_error(StringView what) {
     diag_drain_held();
-    std::fprintf(stderr,
-                 "ftlc: internal compiler error: %.*s\nThis is a bug in FTLC. Report it: https://rysana.com/ftlc/issues\n",
-                 int(what.size()), what.data());
+    String message = "ftlc: internal compiler error: " + String(what) +
+        "\nThis is a bug in FTLC. Report it: https://rysana.com/ftlc/issues\n";
     if constexpr (host_is_experimental)
-        std::fprintf(stderr, "experimental: FTLC on %s is not yet tested like x86-64 Linux; "
-                             "see https://rysana.com/ftlc\n",
-                     experimental_host_name);
+        message += "experimental: FTLC on " + String(experimental_host_name) +
+            " is not yet tested like x86-64 Linux; see https://rysana.com/ftlc\n";
+    diag_write_stderr(message);
     std::fflush(nullptr);
+    if (library_mode) throw LibraryExit{4};
     _exit(4);
 }
 

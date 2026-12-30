@@ -175,7 +175,7 @@ int host_callback(int x);
 
 Namespaced forms `[[gnu::...]]` and `[[clang::...]]`, as well as GNU `__attribute__((...))`, are supported. Host-named functions must use a C-compatible signature; namespaced imports/exports work on both functions and globals.
 
-Function-pointer bridging converts between FTLC function-pointer IDs and raw host C callback addresses when values cross the native C ABI boundary, including callbacks passed to host imports, exported functions, by-value POD fields, and shared-runtime callbacks. Callbacks reached through arbitrary pointer graphs or unions are not supported. See [C and C++ interoperability compatibility](compatibility.md) for the tested contract, known limitations, and test coverage.
+Function-pointer bridging converts between FTLC function-pointer IDs and raw host C callback addresses when values cross the native C ABI boundary, including callbacks passed to host imports, exported functions, by-value POD fields, and shared-runtime callbacks. Callbacks reached through arbitrary pointer graphs or unions are not supported. See [C and C++ interoperability limitations](interoperability.md) for the tested contract, known limitations, and test coverage.
 
 ## Freestanding workflow
 

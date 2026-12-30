@@ -4092,12 +4092,14 @@ Type* Parser::class_body(Type* st, u32 name) {
                 bool done = false;
                 sure_fail_ = false;
                 if (setjmp(m.jmp) == 0) {
-                    push_scope();
-                    enter_class_scope(st);
-                    cur_class_ = st;
-                    declare_this(st);
-                    field_init(f, st);
-                    done = !sfinae_fail_;
+                    try {
+                        push_scope();
+                        enter_class_scope(st);
+                        cur_class_ = st;
+                        declare_this(st);
+                        field_init(f, st);
+                        done = !sfinae_fail_;
+                    } catch (const SoftFail&) {}
                 }
                 recover_jmp = sv_rec;
                 if (loud) ++soft_depth;

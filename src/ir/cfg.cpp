@@ -244,9 +244,10 @@ void compute_dominators(Function& f) {
 
 void compute_loop_depth(Function& f) {
     if (analysis_is_current(f, f.loop_epoch, compute_loop_depth_now, "the loop depths")) return;
-    if (f.dom_epoch != f.cfg_epoch || f.rpo_epoch != f.cfg_epoch)
-        fatal("internal: ir: {}: loop depths asked for with a stale RPO / dominator tree (compute them first)",
-              f.name);
+    if (f.dom_epoch != f.cfg_epoch || f.rpo_epoch != f.cfg_epoch) {
+        compute_rpo(f);
+        compute_dominators(f);
+    }
     compute_loop_depth_now(f);
     f.loop_epoch = f.cfg_epoch;
 }

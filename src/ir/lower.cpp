@@ -480,6 +480,8 @@ class Lowerer {
             if (gl.external) gl.data.clear();
             if ((Ftl::runtime_object && !gl.external) || runtime_external)
                 gl.link_name = runtime_symbol_name(gl.name);
+            else if (Ftl::native_object && g->cxx_link_name())
+                gl.link_name = String(interner().name(g->cxx_link_name()));
             if (Ftl::native_object && g->host_names[2] && !gl.external)
                 gl.link_name = String(interner().name(g->host_names[2] - 1));
             else if (Ftl::native_object && g->host_names[1] && (gl.external || imported_var))
@@ -488,7 +490,7 @@ class Lowerer {
                 ? !gl.external && !gl.name.empty()
                 : (Ftl::native_object && !gl.external && !gl.internal && !imported_var && !gl.name.empty()
                    && !gl.name.starts_with("__ftl_") && gl.name[0] != '.'
-                   && gl.name.find_first_of(".<> :") == StringView::npos);
+                   && (g->cxx_link_name() || gl.name.find_first_of(".<> :") == StringView::npos));
             if (Ftl::native_object && g->host_names[2] && !gl.external) gl.exported = true;
             if (runtime_external && !gl.external) gl.exported = false;
             mod.lazy_guards |= g->lazy_guard;
@@ -816,14 +818,17 @@ class Lowerer {
     Function* make_ir_function(Func* f) {
         Function* irf = arena().make<Function>();
         irf->name = String(interner().name(f->name));
+        if (f->link_name) irf->link_name = String(interner().name(f->link_name));
         irf->raw_jump_slot = f->raw_jump_slot ? f->raw_jump_slot->id : -1;
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
         bool runtime_c_abi =
             f->runtime && f->c_runtime && runtime_c_abi_symbol(interner().name(f->name));
+        bool ftlc_cxx = prog_.cxx && !f->runtime && !f->extern_c && !f->c_linkage
+            && f != prog_.main && !prog_.host_names.contains(f) && f->link_name;
         irf->c_abi = Ftl::c_abi && (!f->runtime || runtime_c_abi)
-            && (!prog_.cxx || f == prog_.main || f->extern_c || f->c_linkage || !f->body
-                || prog_.host_names.contains(f) || runtime_c_abi);
+            && (!prog_.cxx || f == prog_.main || f->extern_c || f->c_linkage
+                || prog_.host_names.contains(f) || runtime_c_abi || (!f->body && !ftlc_cxx));
         irf->c_variadic = irf->c_abi && f->ty->variadic;
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
         if (irf->c_abi && f->ty->base->is_aggregate() && !f->ty->params.empty()
@@ -832,7 +837,7 @@ class Lowerer {
             if (!irf->reg_ret) irf->ret_pieces.clear();
             irf->ret_align = u8(std::min<u32>(f->ty->base->align, 16));
             irf->sret_size = f->ty->base->size;
-        } else if (f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
+        } else if ((f->body || ftlc_cxx) && f->ty->base->is_aggregate() && !f->ty->params.empty()
             && f->ty->params[0]->kind == TypeKind::Ptr) {
             irf->reg_ret = target_is_x64 && (f->attrs & FnAttr::Naked) ? sysv_ret_pieces(f->ty->base, irf->ret_pieces)
                                                                          : reg_ret_pieces(f->ty->base, irf->ret_pieces, 16);
@@ -876,7 +881,7 @@ class Lowerer {
                     else { if (gi < target_int_arg_regs) ++gi; }
                 }
             }
-        } else if (f->body && !f->va && !f->dispatcher && !f->runtime) {
+        } else if ((f->body || ftlc_cxx) && !f->va && !f->dispatcher && !f->runtime) {
             for (usize i = f->hidden; i < f->ty->params.size(); ++i) {
                 Type* p = f->ty->params[i];
                 SmallVec<Function::RetPiece, 2> ps;
@@ -901,6 +906,8 @@ class Lowerer {
         irf->tmpl_inst = f->tmpl_inst;
         irf->in_class = f->in_class || f->constexpr_kind == 2;
         irf->weak_inline = f->inline_out_of_class;
+        irf->weak_def = f->link_name && (f->cxx_weak_link() || f->tmpl_inst || f->in_class || f->declared_inline
+                                         || f->inline_out_of_class || f->implicit || f->defaulted || f->constexpr_kind >= 2);
         irf->exc_entry_clear = f->may_throw || f->exc_checks;
         irf->keeps_exc_flag = !f->may_throw && (f->body || !f->exc_checks);
         if (f->dispatcher) irf->dispatch_arg = i8(f->fp_id);
@@ -3190,6 +3197,10 @@ class Lowerer {
         if (stack_low()) stack_overflow(src_ ? src_->loc : e->loc);
         switch (e->kind) {
             case ExprKind::Int: {
+                if (e->kind == ExprKind::Int && e->bit_offset == 0x80 && e->fn && Ftl::native_object && Ftl::external_runtime && e->fn->cxx_address_var()) {
+                    Var* g = e->fn->cxx_address_var();
+                    return load(e->ty, global_addr(g->id), TbaaAny, false);
+                }
                 Ty t = value_ty(e->ty);
                 if constexpr (target_ptr_size == 4)
                     if (e->ty->kind == TypeKind::Ptr) return iconst(i64(u32(e->ival)), Ty::I64);

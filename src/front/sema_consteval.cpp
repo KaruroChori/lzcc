@@ -1258,7 +1258,8 @@ struct ConstEval {
         if (e->kind >= ExprKind::Add && e->kind <= ExprKind::Ge) return binary(e);
         switch (e->kind) {
             case ExprKind::Int:
-                if (!e->ty->is_float()) return e->ival;
+                if (!e->ty->is_float())
+                    return e->bit_offset == 0x80 && e->fn ? fn_block(e->ival) : e->ival;
                 break;
             case ExprKind::Var:
                 if (!e->var->global && !e->ty->is_aggregate() && !no_reads)
@@ -1311,7 +1312,8 @@ struct ConstEval {
     [[gnu::noinline]] i64 eval_rest(Expr* e) {
         switch (e->kind) {
             case ExprKind::Int:
-                return e->ty->is_float() ? fval(f64(e->ival), e->ty) : e->ival;
+                return e->ty->is_float() ? fval(f64(e->ival), e->ty)
+                    : (e->bit_offset == 0x80 && e->fn ? fn_block(e->ival) : e->ival);
             case ExprKind::Float: return fval(e->fval, e->ty);
             case ExprKind::Str: return str_addr(e->ival);
             case ExprKind::Var:
@@ -2773,6 +2775,7 @@ struct ConstEval {
                                 g->data() = am->bytes;
                                 g->has_init = true;
                                 g->const_agg = g->nttp = true;
+                                g->internal = true;
                                 same = g;
                                 p->prog_.globals.push_back(g);
                             }
@@ -3859,6 +3862,26 @@ bool Parser::image_relocs(ConstEval& ev, u32 b, Type* t, Var* self, const Vec<u3
     bool indexed = false;
     for (u32 off : ptrs) {
         i64 ptr;
+        if constexpr (target_ptr_size == 8)
+            if (off & fn_offset) {
+                u32 at = off & ~(union_offset | fn_offset | null_only_offset);
+                if (at + target_ptr_size > img.size()) continue;
+                ptr = ConstEval::get_ptr(img.data() + at);
+                if (!ptr) continue;
+                u64 fblk = ConstEval::blk_of(ptr);
+                Func* fn = nullptr;
+                for (auto& [fid, fb] : ev.fn_blocks)
+                    if (fb == fblk) {
+                        fn = func_of_id(fid);
+                        break;
+                    }
+                if (!fn) continue;
+                Var::Reloc r{at, -1};
+                r.func_target = fn;
+                relocs.push_back(r);
+                std::memset(img.data() + at, 0, target_ptr_size);
+                continue;
+            }
         bool null_only = off & null_only_offset, in_union = off & union_offset;
         if constexpr (target_ptr_size == 4)
             if (off & fn_offset) {
@@ -3926,7 +3949,7 @@ bool Parser::pointer_offsets(Type* t, u32 base, Vec<u32>& out) {
         case TypeKind::Ptr:
         case TypeKind::Ref:
             if (t->base->kind != TypeKind::Func) out.push_back(base);
-            else if constexpr (target_ptr_size == 4) out.push_back(base | fn_offset);
+            else out.push_back(base | fn_offset);
             return true;
         case TypeKind::String:
             for (u32 k = 0; k < t->size / 8; ++k) out.push_back((base + 8 * k) | null_only_offset);

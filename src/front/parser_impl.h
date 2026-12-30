@@ -2830,6 +2830,15 @@ class Parser : TokenCursor, ParseState, SoftState {
     void to_static(Var* v, Func* f, const String& prefix);
     Expr* static_ref_temps(usize rb, usize tm, Func* f, SrcLoc loc);
     void wrap_main_for_statics();
+    String cxx_link_symbol(const Func* f);
+    u32 cxx_var_link_symbol(StringView qualified);
+    u32 fnaddr_counter_ = 0;
+    void assign_cxx_link_symbols();
+    bool native_cxx_linkage(const Func* f) const {
+        return Ftl::native_object && prog_.cxx && f && !f->runtime && !f->extern_c && !f->c_linkage
+            && f != prog_.main && !prog_.host_names.contains(f)
+            && !(interner().name(f->name) == "main" && !f->cls);
+    }
     static bool is_ctad_placeholder(Type* t) { return t->kind == TypeKind::Dep && t->count == Type::ctad_count; }
     Type* dep_type() {
         Type* t = arena().make<Type>();
@@ -3596,6 +3605,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Func* exc_end_ = nullptr;
     Func* exc_free_ = nullptr;
     Vec<Type*> exc_types_;
+    Vec<int> exc_type_values_;
     UnorderedMap<String, int> exc_type_ids_;
     Vec<int> caught_types_;
     usize exc_boundary_ = 0;
@@ -4538,13 +4548,17 @@ class Parser : TokenCursor, ParseState, SoftState {
             && (!f->c_runtime || !runtime_c_abi_symbol(interner().name(f->name))))
             return false;
         if (!prog_.cxx) return true;
-        return f == prog_.main || f->extern_c || f->c_linkage || !f->body || prog_.host_names.contains(f)
-            || (f->runtime && f->c_runtime && runtime_c_abi_symbol(interner().name(f->name)));
+        return f == prog_.main || f->extern_c || f->c_linkage || prog_.host_names.contains(f)
+            || (f->runtime && f->c_runtime && runtime_c_abi_symbol(interner().name(f->name)))
+            || (!f->body && !native_cxx_linkage(f));
     }
     bool c_varargs_fn(const Func* f) const { return c_abi_fn(f) && f->ty && f->ty->variadic; }
     bool packs_varargs(const Func* f) const {
         if (c_varargs_fn(f)) return false;
         return f->ty->variadic && (!f->cls || !f->runtime);
+    }
+    bool sysv_cxx_varargs() const {
+        return cxx() && Ftl::target_is_x64 && Ftl::target_os_linux && Ftl::external_runtime;
     }
     Vec<Expr*> pack_varargs(Vec<Expr*> args, usize fixed, SrcLoc loc);
     Expr* c_va_start(Expr* ap, SrcLoc loc);

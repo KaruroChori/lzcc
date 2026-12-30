@@ -148,17 +148,20 @@ static bool only_addressed(const Function& f, usize k) {
     return true;
 }
 
+static Vec<Function*> abi_functions(Module& m);
+
 void pass_in_registers(Module& m) {
     using Pieces = SmallVec<Function::RetPiece, 2>;
     struct Plan {
         Vec<Pieces> pieces;
         Vec<u8> align;
     };
-    Vec<Plan> plans(m.funcs.size());
+    Vec<Function*> funcs = abi_functions(m);
+    Vec<Plan> plans(funcs.size());
     bool any = false;
-    for (usize fi = 0; fi < m.funcs.size(); ++fi) {
-        Function& f = *m.funcs[fi];
-        if (f.c_abi || f.arg_pieces.empty() || f.blocks.empty() || f.dispatch_arg >= 0) continue;
+    for (usize fi = 0; fi < funcs.size(); ++fi) {
+        Function& f = *funcs[fi];
+        if (f.c_abi || f.arg_pieces.empty() || f.dispatch_arg >= 0) continue;
         Plan& pl = plans[fi];
         pl.pieces.resize(f.params.size());
         pl.align.resize(f.params.size(), 8);
@@ -369,7 +372,7 @@ void pass_in_registers(Module& m) {
                 });
         }
     });
-    for (Function* f : m.funcs) f->byval_plan = -1;
+    for (Function* f : funcs) f->byval_plan = -1;
 }
 
 

@@ -579,6 +579,7 @@ class Inliner {
 
     void inline_call(Inst* call) {
         Function& g = *call->callee;
+        if (g.blocks.empty()) return;
         if (Facts::on) [[unlikely]] Facts::inlined(f_, g, call);
         if (splice && inline_straight(call)) return;
         flush_splices();
@@ -2890,7 +2891,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 cs.clear();
                 for (Inst* i : insts_of(f))
                     if (i->op == Op::Call && late_calls.contains(i) && i->callee->is_runtime
-                        && (i->callee->attrs & FnAttr::Const))
+                        && !i->callee->blocks.empty() && (i->callee->attrs & FnAttr::Const))
                         cs.push_back(i);
             };
             collect();
@@ -2931,7 +2932,9 @@ static void mark_reachable(Module& m, const Vec<Vec<Function*>>& callees, const 
             || (!target_start_hook.empty() && f->name == target_start_hook)
             || (stack_protector && (f->name == "__stack_chk_fail" || f->name == "__ftl_ssp_init"))
             || (!m.main && !f->is_runtime && !(f->attrs & FnAttr::Internal))
-            || !f->section.empty();
+            || !f->section.empty()
+            || (Ftl::external_runtime && !Ftl::runtime_object && !f->is_runtime
+                && !(f->attrs & FnAttr::Internal));
         if (f->reachable) work.push_back(f);
     }
     auto visit = [&](Function* g) {

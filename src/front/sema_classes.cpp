@@ -3268,6 +3268,13 @@ Type* Parser::class_body(Type* st, u32 name) {
                 String full = String(interner().name(sd->name)) + "::" + String(interner().name(fname));
                 g->name = interner().intern(full);
                 g->global = true;
+                if (cxx() && !in_runtime()) {
+                    String q;
+                    type_key_to(st, q);
+                    q += "::";
+                    q += interner().name(fname);
+                    g->set_cxx_link_name(cxx_var_link_symbol(q));
+                }
                 g->tls = ds.is_tls;
                 if (is_constinit || ds.is_constinit) constinit_vars_.insert(g);
                 g->align = u16(ds.align);
@@ -3275,6 +3282,9 @@ Type* Parser::class_body(Type* st, u32 name) {
                 if (cxx() && !in_runtime() && ft->kind != TypeKind::Ref)
                     g->cv = dcv | (ds.is_constexpr || is_constexpr ? Var::obj_const : 0);
                 g->loc = dloc;
+                if (cxx() && !in_runtime()
+                    && (is_inline || ds.is_inline || is_constexpr || ds.is_constexpr || sd->tmpl || !in_tu_main(dloc)))
+                    g->weak = true;
                 g->undefined = cxx() && !in_runtime() && !is_inline && !ds.is_inline && !is_constexpr && !ds.is_constexpr
                     && !is(Tok::Assign) && !is(Tok::LBrace) && !at_load();
                 struct InitRedirect {
@@ -7919,13 +7929,18 @@ void Parser::out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params
             }
         }
     if (is(Tok::Assign) && peek(1).kind == Tok::KwDefault) {
+        SrcLoc dloc = peek().loc();
         pos_ += 2;
         expect(Tok::Semi);
         cls->sd->no_implicit_eq |= interner().name(target->method) == "operator<=>" && cls->sd->default_cmp < 2;
         defaulted_cmp(target->ty, target, cls->sd, interner().name(target->method));
         target->default_assign = !target->is_ctor && target->method == S_assign;
+        target->defaulted = true;
+        if (target->constexpr_kind == 1) target->constexpr_kind = 0;
+        target->def_loc = dloc;
         target->lazy = arena().make<LazyBody>(0, params);
         parse_lazy(target);
+        target->lazy = nullptr;
         return;
     }
     if (unit_end_made_.erase(target)) target->body = nullptr;
@@ -7949,6 +7964,10 @@ Expr* Parser::vector_into(Expr* target, Vec<Expr*>& args, SrcLoc loc) {
 Expr* Parser::virtual_call(Func* f, Vec<Expr*>& args, SrcLoc loc) { return call_func(dispatcher_of(f), args, loc); }
 
 Func* Parser::dispatcher_of(Func* f) {
+    if (Ftl::external_runtime && cxx() && !in_runtime() && !Ftl::allow_cross_tu_virtual
+        && f->cls && f->cls->sd && f->cls->sd->polymorphic && f->cls->sd->user_class && !f->cls->sd->local_class)
+        fatal(f->loc, "virtual dispatch on non-local class '{}' is disabled in C++ object mode (pass --allow-cross-tu-virtual to override)",
+              Types::display(f->cls));
     Func*& d = dispatchers_[f];
     if (!d) {
         d = arena().make<Func>();
@@ -8058,7 +8077,7 @@ void Parser::build_dispatcher(Func* f, Func* d) {
         return call_adj(impl, adjust(impl, cls, off_f, off_i));
     };
     for (Type* c : poly_family(base)) {
-        if (!c->sd->has_objects && !view_on_) continue;
+        if (!c->sd->has_objects && !view_on_ && !(Ftl::native_object && Ftl::external_runtime)) continue;
         if (c->sd->poly_repeat) [[unlikely]] {
             Vec<Pair<i32, u32>> views;
             class_views(c, base, views);
@@ -8174,6 +8193,10 @@ Expr* Parser::dynamic_cast_to(Expr* v, Type* to, SrcLoc loc) {
     }
     if (!lex_options.rtti && !to_void && !in_runtime()) fatal(loc, "'dynamic_cast' not permitted with '-fno-rtti'");
     if (!from->sd->polymorphic) fatal(loc, "dynamic_cast from a non-polymorphic class");
+    if (Ftl::external_runtime && cxx() && !in_runtime() && !Ftl::allow_cross_tu_virtual
+        && from->sd->user_class && !from->sd->local_class)
+        fatal(loc, "'dynamic_cast' on non-local class '{}' is disabled in C++ object mode (pass --allow-cross-tu-virtual to override)",
+              Types::display(from));
     if (is_ref) ++not_noexcept_;
     if (to_void) {
         Var* pv = new_temp(p->ty, loc);
@@ -8237,6 +8260,13 @@ Expr* Parser::typeid_object(Type* t, SrcLoc loc) {
 }
 
 Expr* Parser::typeid_dynamic(Expr* v, SrcLoc loc) {
+    if (Ftl::external_runtime && cxx() && !in_runtime() && !Ftl::allow_cross_tu_virtual) {
+        Type* ft = v->ty;
+        while (ft->kind == TypeKind::Ref) ft = ft->base;
+        if (ft->is_struct() && ft->sd && ft->sd->polymorphic && ft->sd->user_class && !ft->sd->local_class)
+            fatal(loc, "'typeid' on non-local polymorphic class '{}' is disabled in C++ object mode (pass --allow-cross-tu-virtual to override)",
+                  Types::display(ft));
+    }
     if (v->kind == ExprKind::Comma && v->b->kind == ExprKind::Deref) {
         Expr* t = typeid_dynamic(v->b, loc);
         return un(ExprKind::Deref, t->ty, comma(v->a, t->a));
@@ -9284,6 +9314,11 @@ void Parser::wrap_main_for_statics() {
         sf->name = interner().intern("__ftl_module_fini");
         use(sf);
         if (!contains(prog_.roots, sf)) prog_.roots.push_back(sf);
+        if (Func* ax = runtime_func("atexit")) {
+            Override in_init(fn_, global_init_func());
+            global_init_->body->list().push_back(
+                expr_stmt(call(ax, {func_address(sf, loc)}, loc), loc));
+        }
         return;
     }
     fn_ = w;

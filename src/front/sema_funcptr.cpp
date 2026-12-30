@@ -125,6 +125,21 @@ Expr* Parser::func_address(Func* f, SrcLoc loc) {
                        "it directly",
                   n);
     i64 id = func_id(f, vt);
+    use(f);
+    if (Ftl::native_object && Ftl::external_runtime && native_cxx_linkage(f) && (!f->cls || f->is_static)) {
+        if (!f->cxx_address_var()) {
+            Var* g = new_global("__ftl_fnaddr." + std::to_string(fnaddr_counter_++), ptr(vt));
+            g->internal = true;
+            g->has_init = true;
+            g->data().assign(target_ptr_size, 0);
+            g->relocs().push_back({0, -1, nullptr, 0, f});
+            f->set_cxx_address_var(g);
+        }
+        Expr* e = int_lit(id, ptr(vt), loc);
+        e->bit_offset = 0x80;
+        e->fn = f;
+        return e;
+    }
     {
         if ((f->attrs & FnAttr::Weak) && !f->runtime && !((!fn_ || static_init_) && f->body)) {
             Var* g = nullptr;
@@ -2114,6 +2129,7 @@ bool Parser::build_fn_dispatchers() {
 
 bool Parser::host_fp_callee(Func* f) const {
     if (!f) return false;
+    if (native_cxx_linkage(f)) return false;
     if (f->runtime && Ftl::external_runtime && f->c_runtime && !f->user_def) return true;
     Func* def = f;
     while (def->link) def = def->link;
@@ -2186,9 +2202,16 @@ Func* Parser::fp_to_raw_helper(Type* fty, SrcLoc loc) {
     for (const auto& [f, id] : func_ids_) {
         Func* d = f;
         while (d->link) d = d->link;
-        if (!d->body || !d->ty || !d->ty->base) continue;
+        if ((!d->body && (d->runtime || !c_abi_fn(d))) || !d->ty || !d->ty->base) continue;
         Type* vt = visible_func_type(d);
-        if (!vt || sig_key(vt) != sk) continue;
+        if (!vt) continue;
+        if (sig_key(vt) != sk) {
+            if (d->body || vt->params.size() != fty->params.size() || vt->variadic != fty->variadic) continue;
+            bool same_params = true;
+            for (usize i = 0; i < vt->params.size(); ++i)
+                if (type_key(vt->params[i]) != type_key(fty->params[i])) same_params = false;
+            if (!same_params) continue;
+        }
         targets.push_back({id, d});
     }
     sort(targets, [](const Pair<i64, Func*>& a, const Pair<i64, Func*>& b) { return a.first < b.first; });

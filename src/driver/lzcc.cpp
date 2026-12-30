@@ -111,6 +111,7 @@ void lzcc_help() {
         "  --external-runtime    native object expects a separate --runtime-object\n"
         "  --runtime-object      emit the FTLC runtime as a native object\n"
         "  --module-object       main-less PIC module object (implies --external-runtime)\n"
+        "  --allow-cross-tu-virtual  permit cross-TU virtual dispatch in C++ object mode\n"
         "  --forward-symbol=<runtime>[=<host>]  forward a runtime symbol to a host symbol\n\n"
         "Use --driver=ftlc for the standalone static FTLC default, or --driver=cc for this driver.\n"
         "Linking uses `cc` (override with LZCC_LINKER). -shared links against a cached\n"
@@ -195,6 +196,7 @@ LzccOpts lzcc_parse(int argc, char** argv) {
         if (a == "--driver=ftlc") { o.delegate_ftlc = true; continue; }
         if (a == "--driver=cc") continue;
         if (a == "--plugins" || a.starts_with("--emit-vscode=")) { o.delegate_ftlc = true; continue; }
+        if (a == "--allow-cross-tu-virtual") { o.cflags.push_back(a); continue; }
         if (a == "--plugin-trace" || a.starts_with("--plugin-out=")) { o.cflags.push_back(a); continue; }
         if (a == "--help" || a == "-h" || a == "help") { o.help = true; continue; }
         if (a == "--version" || a == "-V") { o.version = true; continue; }
@@ -259,7 +261,7 @@ LzccOpts lzcc_parse(int argc, char** argv) {
         if (a.starts_with("-Wl,")) { o.lflags.push_back(a); continue; }
         if (a == "-Xlinker") { o.lflags.push_back(a); o.lflags.push_back(need(i, a)); continue; }
         if (a == "-rdynamic" || a == "-static" || a == "-shared-libgcc" || a == "-no-pie" || a == "-pie" ||
-            a == "-nostdlib" || a == "-nodefaultlibs" || a == "-nostartfiles") {
+            a == "-nostdlib" || a == "-nodefaultlibs" || a == "-nostartfiles" || a == "-s") {
             o.lflags.push_back(a);
             continue;
         }
@@ -329,6 +331,15 @@ int lzcc_compile_unit(const String& src, const String& out, const Vec<String>& c
     base.push_back(program_name());
     for (const String& f : cflags) base.push_back(f);
     for (const String& f : forward_args) base.push_back(f);
+    if (force_pic) {
+        Vec<String> mod = base;
+        mod.push_back("--module-object");
+        mod.push_back("-o"); mod.push_back(out); mod.push_back(src);
+        String err;
+        int r = lzcc_run(mod, &err);
+        lzcc_print_err(err);
+        return r;
+    }
     Vec<String> native = base;
     native.push_back("--external-runtime");
     native.push_back("--native-object");

@@ -4525,6 +4525,7 @@ Type* Parser::guide_type(TemplateDef* g, const Vec<TArg>& bound, bool params) {
 Var* Parser::nttp_global(Type* ty, Var* to, i64 off) {
     Var* g = new_var(interner().intern("__nttp" + std::to_string(nttp_counter_++)), ty);
     g->global = g->is_const = true;
+    g->internal = true;
     if (to) {
         g->has_init = true, g->data().assign(target_ptr_size, 0), g->relocs().push_back({0, -1, to, off});
         prog_.globals.push_back(g);

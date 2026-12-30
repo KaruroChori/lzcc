@@ -424,9 +424,15 @@ struct mutex {
   mutex() noexcept {}
   mutex(const mutex&) = delete;
   mutex& operator=(const mutex&) = delete;
-  void lock() { __ftl_mutex_lock(&__s); }
+  void lock() {
+    if (__builtin_expect(!__ftl_threaded && !__s, 1)) __s = 1;
+    else __ftl_mutex_lock(&__s);
+  }
   bool try_lock() { return __ftl_mutex_trylock(&__s); }
-  void unlock() { __ftl_mutex_unlock(&__s); }
+  void unlock() {
+    if (__builtin_expect(!__ftl_threaded && __s == 1, 1)) __s = 0;
+    else __ftl_mutex_unlock(&__s);
+  }
 };
 inline bool __ftl_mutex_lock_ns(int* m, long ns) {
   if (__ftl_mutex_trylock(m)) return true;
@@ -1326,6 +1332,7 @@ template <class T> struct __ftl_fstate {
   condition_variable cv;
   __ftl_thread_body* deferred = nullptr;
   void* worker = nullptr;
+  void (*release)(__ftl_fstate*) = nullptr;
   ~__ftl_fstate() {
     if (worker) __ftl_thread_join(worker);
     delete value;
@@ -1366,9 +1373,34 @@ template <class T> void __ftl_fstate_abandon(__ftl_fstate<T>* s) {
   s->cv.notify_all();
 }
 template <class T> void __ftl_fstate_drop(__ftl_fstate<T>*& s) {
-  if (s && __builtin_ftl_asm(14 | 8 << 8, 0, &s->refs, -1 __FTL_ORDER(4)) == 1) delete s;
+  if (s && __builtin_ftl_asm(14 | 8 << 8, 0, &s->refs, -1 __FTL_ORDER(4)) == 1) {
+    if (s->release) s->release(s);
+    else delete s;
+  }
   s = nullptr;
 }
+template <class T, class A> struct __ftl_fstate_alloc : __ftl_fstate<T> {
+  using __R = typename allocator_traits<A>::template rebind_alloc<__ftl_fstate_alloc>;
+  A a;
+  explicit __ftl_fstate_alloc(const A& x) : a(x) { this->release = &__free; }
+  static void __free(__ftl_fstate<T>* p) {
+    __ftl_fstate_alloc* s = static_cast<__ftl_fstate_alloc*>(p);
+    __R r(s->a);
+    s->~__ftl_fstate_alloc();
+    allocator_traits<__R>::deallocate(r, s, 1);
+  }
+  static __ftl_fstate<T>* __make(const A& x) {
+    __R r(x);
+    __ftl_fstate_alloc* s = allocator_traits<__R>::allocate(r, 1);
+    try {
+      ::new ((void*)s) __ftl_fstate_alloc(x);
+    } catch (...) {
+      allocator_traits<__R>::deallocate(r, s, 1);
+      throw;
+    }
+    return s;
+  }
+};
 template <class T> void __ftl_fstate_exit_ready(void* p) {
   __ftl_fstate<T>* s = (__ftl_fstate<T>*)p;
   s->finish();
@@ -1498,6 +1530,7 @@ template <class T> class __ftl_promise_base {
  public:
   __ftl_fstate<T>* __s;
   __ftl_promise_base() : __s(new __ftl_fstate<T>) {}
+  template <class A> __ftl_promise_base(allocator_arg_t, const A& a) : __s(__ftl_fstate_alloc<T, A>::__make(a)) {}
   __ftl_promise_base(__ftl_promise_base&& o) noexcept : __s(o.__s) { o.__s = nullptr; }
   __ftl_promise_base& operator=(__ftl_promise_base&& o) noexcept {
     if (this != &o) {
@@ -1545,7 +1578,7 @@ template <class T> class __ftl_promise_base {
 template <class T> class promise : public __ftl_promise_base<T> {
  public:
   promise() = default;
-  template <class A> promise(allocator_arg_t, const A&) : __ftl_promise_base<T>() {}
+  template <class A> promise(allocator_arg_t t, const A& a) : __ftl_promise_base<T>(t, a) {}
   template <class A> promise(allocator_arg_t, const A&, promise&& o) noexcept : __ftl_promise_base<T>(move(o)) {}
   void set_value(const T& v) { this->__set(false, v); }
   void set_value(T&& v) { this->__set(false, move(v)); }
@@ -1556,7 +1589,7 @@ template <class T> class promise : public __ftl_promise_base<T> {
 template <> class promise<void> : public __ftl_promise_base<void> {
  public:
   promise() = default;
-  template <class A> promise(allocator_arg_t, const A&) : __ftl_promise_base<void>() {}
+  template <class A> promise(allocator_arg_t t, const A& a) : __ftl_promise_base<void>(t, a) {}
   template <class A> promise(allocator_arg_t, const A&, promise&& o) noexcept : __ftl_promise_base<void>(move(o)) {}
   void set_value() { __set(false); }
   void set_value_at_thread_exit() { __set(true); }
@@ -1600,7 +1633,7 @@ template <class T> class promise<T&> {
  public:
   promise<T*> __p;
   promise() = default;
-  template <class A> promise(allocator_arg_t, const A&) : __p() {}
+  template <class A> promise(allocator_arg_t t, const A& a) : __p(t, a) {}
   template <class A> promise(allocator_arg_t, const A&, promise&& o) noexcept : __p(move(o.__p)) {}
   future<T&> get_future() { return future<T&>(__p.get_future()); }
   void set_value(T& v) { __p.set_value(&v); }

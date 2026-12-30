@@ -5239,7 +5239,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     bool tail_frame_ok(const Inst* c) const {
         const String& name = c->callee->name;
-        if (f_.calls_setjmp || name.find("setjmp") != String::npos || name == "vfork") return false;
+        if (f_.calls_setjmp || IR::returns_twice(name)) return false;
         return !allocas_escape();
     }
     [[gnu::noinline]] static bool o0_tail(const Inst* c) { return c->musttail && !o0_dispatch(c); }
@@ -5253,7 +5253,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 const String* name = c->callee ? &c->callee->name : nullptr;
                 missed_tail(list, c, !name ? TailMiss::Other : !opt_ && o0_dispatch(c) ? TailMiss::PointerAtO0
                     : has_stack_args(c) ? TailMiss::StackArgs
-                    : f_.calls_setjmp || name->find("setjmp") != String::npos || *name == "vfork" ? TailMiss::Setjmp
+                    : f_.calls_setjmp || IR::returns_twice(*name) ? TailMiss::Setjmp
                     : !tail_frame_ok(c) ? TailMiss::LocalAddress : TailMiss::WorkAfter);
             }
     }
@@ -9032,7 +9032,8 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
     for (const Block* b : f.blocks) {
         key_u64(h, u64(b->id) | u64(b->cold) << 32 | u64(b->in_handler) << 33);
         if constexpr (exact)
-            key_u64(h, u64(b->dispatch) | u64(b->hint_cold) << 1 | u64(b->vector_loop) << 2), key_u64(h, b->count);
+            key_u64(h, u64(b->dispatch) | u64(b->hint_cold) << 1 | u64(b->vector_loop) << 2 | u64(b->likely_case) << 3),
+                key_u64(h, b->count);
         key_u64(h, u64(b->rpo) | u64(u32(b->loop_depth)) << 32);
         key_u64(h, b->idom ? u64(b->idom->id) : ~u64{0});
         h.add_u64(b->preds.size());
@@ -9047,7 +9048,8 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
                            | u64(i->align_log) << 40 | std::min<u64>(i->ops.size(), 0xffff) << 48);
             if (i->ops.size() >= 0xffff) key_u64(h, i->ops.size());
             if constexpr (exact)
-                key_u64(h, u64(i->inbounds) | u64(i->unpredictable) << 1 | u64(i->extent) << 2 | u64(i->int_addr) << 3);
+                key_u64(h, u64(i->inbounds) | u64(i->unpredictable) << 1 | u64(i->extent) << 2 | u64(i->int_addr) << 3
+                               | u64(i->call_copy) << 4);
             key_u64(h, u64(u32(i->id)) | u64(i->block ? i->block->id : -1) << 32);
             if (i->op == Op::Call) {
                 if (!i->callee) key_u64(h, ~u64{0});

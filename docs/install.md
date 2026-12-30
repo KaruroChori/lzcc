@@ -35,9 +35,10 @@ The upstream release files are under `https://rysana.com/ftlc/releases/<version>
 installers below install upstream `ftlc`, not the fork features described in the [fork guide](fork.md).
 
 The upstream release has binaries for x86-64 (2013+) Linux and, experimental, arm64 Linux, macOS on
-Apple silicon and x86-64 Windows. The x86-64 `ftlc` needs a CPU with AVX2 and BMI2: Intel Haswell (2013)
-or AMD Excavator, or newer; the arm64 Linux one runs on every ARMv8.0 CPU (Cortex-A53 and newer,
-Raspberry Pi 3 and newer).
+Apple silicon and x86-64 Windows, and FTLC as a WebAssembly module (`ftlc-wasm64-wasi.wasm`,
+`ftlc-wasm32-wasi.wasm`: experimental; the installer does not fetch them). The x86-64 `ftlc` needs a
+CPU with AVX2 and BMI2: Intel Haswell (2013) or AMD Excavator, or newer; the arm64 Linux one runs on
+every ARMv8.0 CPU (Cortex-A53 and newer, Raspberry Pi 3 and newer).
 
 ```sh
 curl -fsSL https://ftlc.sh | bash   # install the newest upstream release in ~/.ftlc/bin

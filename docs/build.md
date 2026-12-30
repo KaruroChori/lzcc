@@ -1,6 +1,7 @@
 # Build from source
 
-With an installed `ftlc`, from the release's top directory:
+With an installed `ftlc` on x86-64 Linux, from the release's top directory (on another machine see
+[other targets](#other-targets)):
 
 ```sh
 flags="-std=c++23 -O3 -Wall -Wextra -Wno-unused-parameter"
@@ -66,6 +67,15 @@ build/stage2 $flags $defines -Isrc -I$gen src/unity.cpp -static -o build/cross-$
 mkdir -p build/$target
 build/cross-$target $flags $defines -fsigned-char -Isrc -I$gen src/unity.cpp -o build/$target/ftlc   # runs there
 ```
+
+On an arm64 machine, build for that target from the start: use the installed `ftlc` in place of `build/stage2`, and the
+last command is not needed: `build/cross-$target` runs there. On arm64 Linux give `-fsigned-char` to every one of these
+commands, also to the one that builds `mkembed`; on macOS leave out `-static`.
+
+`-fsigned-char` is needed for a compiler that runs on arm64 Linux. With `target=a64-macos`
+(`-DFTL_ARCH_A64 -DFTL_OS_MACOS`, no `-fsigned-char`) the hosted compiler runs on Apple silicon. The other cross
+compilers take `-DFTL_ARCH_X64 -DFTL_OS_WINDOWS` (`x64-windows`), `-DFTL_ARCH_WASM64 -DFTL_OS_WASI` (`wasm64-wasi`)
+and `-DFTL_ARCH_WASM32 -DFTL_OS_WASI` (`wasm32-wasi`).
 
 `-fsigned-char` is needed for a compiler that runs on arm64 Linux. With `target=a64-macos`
 (`-DFTL_ARCH_A64 -DFTL_OS_MACOS`, no `-fsigned-char`) the hosted compiler runs on Apple silicon. The other cross

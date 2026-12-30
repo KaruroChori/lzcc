@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "backend/backend.h"
+#include "driver/daemon.h"
 #include "front/libimage.h"
 #include "front/freestanding_prelude.h"
 #include "plugin/emit.h"
@@ -5039,6 +5040,10 @@ int main(int argc, char** argv) {
     }
     argc = int(words.size());
     words.push_back(nullptr), argv = words.data();
+#endif
+#if !defined(__wasi__) && !defined(__ftl_windows__)
+    int daemon_status = 0;
+    if (Ftl::Daemon::maybe_handle_cli(argc, argv, daemon_status)) return daemon_status;
 #endif
     main_argc = argc, main_argv = argv;
 #if defined(__FTLC__)

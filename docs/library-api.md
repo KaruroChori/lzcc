@@ -126,3 +126,27 @@ compiler build.
 Each call resets the compiler's per-invocation diagnostics and option state, so the same module
 instance can be reused for multiple builds. Calls are not reentrant or thread-safe; serialize them on
 one thread. Compilation itself remains single-threaded on WASI, as in the normal WebAssembly compiler.
+
+## Background daemon and client
+
+The main `lzcc`/`ftlc` binary can run as a long-lived Unix-socket daemon and transparently forward
+compilations to it:
+
+```sh
+# Start the daemon in the background
+lzcc daemon
+lzcc daemon --socket /tmp/lzccd.sock --jobs 4
+lzcc daemon --foreground --socket /tmp/lzccd.sock   # debug/foreground mode
+
+# Compile through it using an explicit socket or LZCCD_SOCKET
+lzcc --socket /tmp/lzccd.sock -O2 main.c -o app
+LZCCD_SOCKET=/tmp/lzccd.sock lzcc -O2 main.c -o app
+```
+
+The default socket is `$XDG_RUNTIME_DIR/lzccd-UID.sock` or `/tmp/lzccd-UID.sock`. If the configured
+daemon is reachable, the main binary forwards the standalone compiler invocation and streams
+diagnostics/stdout back; otherwise it falls back to local compilation. The daemon runs one job at a
+time (the library API is not reentrant), executes each job in the client's working directory, and
+writes output files there. `--jobs N` sets `FTLC_JOBS` for the daemon. Stop it with
+`SIGINT`/`SIGTERM`; the socket is removed on clean shutdown.
+

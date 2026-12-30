@@ -135,6 +135,7 @@
 #include "driver/upgrade.cpp"
 #include "driver/main.cpp"
 #include "api/library.cpp"
+#include "driver/daemon.cpp"
 #include "runtime_embed.cpp"
 #include "libimage_embed.cpp"
 static_assert(Ftl::lib_image_layout == Ftl::layout_hash);

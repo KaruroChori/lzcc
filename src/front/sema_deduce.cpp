@@ -371,13 +371,13 @@ struct Deduction {
                 }
             }
         }
-        if (p->tmpl->ttp_index >= 0 && ps.is_function_wrapper(a) && a->base)
-            if (TemplateDef* t = ps.function_wrapper_template(ps.move_only_wrappers_.contains(a->sd))) return view(t, {a->base});
         if (p->tmpl->ttp_index >= 0 && a->is_string()) {
             Vec<Type*> as;
             TemplateDef* t = nullptr;
             return ps.builtin_ttp_view(a, &t, as) && view(t, as);
         }
+        if (p->tmpl->ttp_index >= 0 && a->base && ps.is_function_wrapper(a))
+            return view(ps.hook_template(ps.move_only_wrappers_.contains(a->sd) ? HookId::fn_move_ttp : HookId::fn_ttp), {a->base});
         if (a->kind == TypeKind::Dep && a->tmpl) {
             if (a->count != p->count) return false;
             *tt = a->tmpl;

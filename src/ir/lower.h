@@ -7,6 +7,7 @@
 
 namespace Ftl::IR {
 
+inline void (*undefined_vars_hook)() = nullptr;
 struct UndefinedUse {
     Func* fn;
     Func* user;
@@ -31,6 +32,7 @@ struct LowerOptions {
 // Entry points for the host and calls to its functions.
 void lower_jit_names(const Program& prog, Module& mod, Function* (*irf_of)(const Func*),
                      const Vec<Pair<Func*, Func*>>& undefined);
+[[nodiscard]] int sysv_words(Type* t, char* w);
 
 [[nodiscard]] Module lower(Program& prog, const LowerOptions& opts);
 

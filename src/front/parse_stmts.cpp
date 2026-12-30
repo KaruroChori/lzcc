@@ -1301,7 +1301,8 @@ void Parser::define_asm_functions() {
                 fatal(f->loc, "multiple definition of '{}' (file-scope asm defines it too)", n);
             if (!c_weak) continue;
         }
-        if (asm_files_[it->second.first].indirect)
+        const AsmFile& af = asm_files_[it->second.first];
+        if (af.indirect)
             for (Type* p : f->ty->params)
                 if (p->kind == TypeKind::Ptr && p->base->kind == TypeKind::Func) {
                     StringView n = interner().name(f->name);
@@ -1316,6 +1317,8 @@ void Parser::define_asm_functions() {
         AsmFile& src = asm_files_[it->second.first];
         prog_.asm_refs[i64(s)].push_back({src.host, nullptr, i64(it->second.second), 1, 'j'});
         f->body = asm_defined_body(f, s);
+        if (src.indirect || any_of(prog_.asm_refs[i64(src.code)], [](const Program::AsmRef& r) { return r.fn != nullptr; }))
+            asm_calls_out_.push_back(f);
         if (!src.section.empty()) {
             f->asm_alias = src.host;
             f->asm_alias_off = u32(it->second.second);
@@ -2577,7 +2580,7 @@ void Parser::declared_type(const DeclSpec& ds, Type*& ty, u8& dcv, Expr*& init, 
             ? lookup_q(-2, interner().intern("initializer_list"))
             : nullptr;
         if (il && il->kind == EntryKind::Template && (ty->kind != TypeKind::Ref || init_last)) {
-            Type* et = decayed_type(src->args()[0]);
+            Type* et = Types::unqual(decayed_type(src->args()[0]));
             Type* lt = instantiate_class(static_cast<TemplateDef*>(il->p), {{et, 0}});
             if (ty->kind == TypeKind::Ref) {
                 Type* r = Types::ref(lt);
@@ -2692,7 +2695,16 @@ void Parser::declared_type(const DeclSpec& ds, Type*& ty, u8& dcv, Expr*& init, 
             if (ds.atomic_auto && !cxx()) ty = c_atomic_type(ty);
             if (proxy) ty->pcv = 0, dcv &= ~Var::obj_const;
             if (rref) ty->rref = true;
-            init = src;
+            auto lists = [&] {
+                if (!cxx() || in_runtime() || !init || init == src || init->kind != ExprKind::InitList || !ty->is_struct()
+                    || !ty->sd->user_class || src->kind == ExprKind::InitList)
+                    return false;
+                complete_lazy(ty);
+                return any_of(ty->sd->methods, [&](Func* m) {
+                    return m->is_ctor && m->ty->params.size() > m->hidden && is_init_list(unref(m->ty->params[m->hidden]));
+                });
+            };
+            if (!lists()) init = src;
             if (paren) paren = false, args.clear();
         }
         if (cxx() && (deduced || (plain_auto && ty->kind != TypeKind::Ref)))
@@ -2758,14 +2770,14 @@ void Parser::finish_local(const LocalDeclarator& ld) {
         && default_init_ill_formed(ty, (dcv & Var::obj_const) != 0)) [[unlikely]] {
         StringView vn = interner().name(name);
         if (dcv & Var::obj_const) fatal(dloc, "uninitialized 'const {}'", vn);
-        fatal(dloc, "call to deleted default constructor of '{}'", Types::display(ty));
+        fatal(dloc, "call to deleted default constructor of '{}'{}", Types::display(ty), deleted_special_reason(ty, SmCtor));
     }
     if (cxx() && !paren && (!init || (init->kind == ExprKind::InitList && init->args().empty())) && ty->is_class()
         && ty->sd && !in_runtime()
         && (deleted_default_ctors_.contains(ty->sd) || ty->sd->sm.del(SmCtor)
             || (!init && implicit_default_ctor_deleted(ty)))) [[unlikely]] {
         diag_kind(DiagKind::DeletedFunction, {{DiagEntity::Type, ty}});
-        fatal(dloc, "call to deleted default constructor of '{}'", Types::display(ty));
+        fatal(dloc, "call to deleted default constructor of '{}'{}", Types::display(ty), deleted_special_reason(ty, SmCtor));
     }
     ty = complete_array(ty, init);
     if (cxx()) check_abstract(ty, name, dloc);
@@ -2883,6 +2895,13 @@ void Parser::finish_local(const LocalDeclarator& ld) {
             } else {
                 constexpr_failed(name, dloc);
             }
+        } else if (cxx() && !in_runtime() && target->kind == ExprKind::Var && target->var->global && !target->var->tls
+                   && !target->var->is_temp && !target->xvalue && ty->base->kind != TypeKind::Func && !(ty->pcv & Type::cv_volatile)
+                   && same_type(target->ty, ty->base)) {
+            Vec<u8> image(ty->size, 0);
+            Vec<Var::Reloc> relocs;
+            if (const_eval_into(v, d->expr, image, &relocs) && relocs.size() == 1 && relocs[0].target)
+                constexpr_image_of_[v] = constant_object(ty, image, relocs, dloc), ref_images_ = true;
         }
         group->list().push_back(d);
     } else if (cxx() && ty->is_class()) {
@@ -3678,6 +3697,17 @@ Parser::MoveSource Parser::move_source(Expr* e) {
     return {};
 }
 
+void Parser::mark_musttail_return(Expr* e, SrcLoc loc) {
+    Expr* c = e;
+    while (c && c->kind == ExprKind::Cast) c = c->a;
+    if (c && c->kind == ExprKind::Comma && c->a->kind == ExprKind::Call && c->b->kind == ExprKind::Var)
+        c = c->a;
+    if (c && c->kind == ExprKind::Call) c->bit_offset = Expr::musttail_call;
+    else if (!in_runtime())
+        warning(Warn::Musttail, loc, "FTLC does not make this 'musttail' return a tail call: its value is not the "
+                "result of a call");
+}
+
 Stmt* Parser::return_stmt(SrcLoc loc) {
     if (fn_ && fn_->deferred) [[unlikely]]
         fatal(loc, "return statement in a deferred statement");
@@ -3697,6 +3727,7 @@ Stmt* Parser::return_stmt(SrcLoc loc) {
     usize e_from = pos_;
     Expr* e = is(Tok::Semi) ? nullptr : is(Tok::LBrace) && cxx() ? initializer() : expression();
     ref_return_ctx_ = saved_ref;
+    if (toks_[e_from - 1].suffix & SufMustTail) [[unlikely]] mark_musttail_return(e, loc);
     if (no_odr_use_fn_ == fn_) {
         expect(Tok::Semi);
         return mk_stmt(StmtKind::Empty, loc);
@@ -4017,10 +4048,68 @@ Stmt* Parser::template_for_stmt(SrcLoc loc) {
     return outer;
 }
 
+Stmt* Parser::list_expansion() {
+    const usize start = pos_;
+    SrcLoc loc = next().loc();
+    expect(Tok::KwFor);
+    expect(Tok::LParen);
+    DeclSpec ds = decl_spec();
+    u32 name = 0;
+    Type* declared = declarator(ds, &name, nullptr);
+    if (!name || !ds.is_constexpr || ds.is_static || ds.is_extern || ds.is_typedef || ds.decltype_auto
+        || (!ds.is_auto && !declared->is_integer()) || (ds.is_auto && declared != ds.ty))
+        fatal(loc, "template for requires a constexpr integral variable here");
+    expect(Tok::Colon);
+    if (!is(Tok::LBrace)) {
+        pos_ = start;
+        if (Stmt* s = template_for_stmt(loc)) return s;
+        fatal(peek().loc(), "only braced lists are supported in template for");
+    }
+    Expr* list = initializer();
+    expect(Tok::RParen);
+    usize body = pos_;
+    Stmt* result = mk_stmt(StmtKind::Block, loc);
+    if (list->args().empty()) {
+        skip_statement();
+        return result;
+    }
+    break_depth_.push_back(depth());
+    cont_depth_.push_back(depth());
+    for (Expr* el : list->args()) {
+        if (!el->ty->is_integer()) fatal(el->loc, "expected an integral constant in template for");
+        Type* ty = ds.is_auto ? Types::unqual(el->ty) : declared;
+        i64 value = const_int(cast(el, ty));
+        pos_ = body;
+        push_scope();
+        Var* v = add_local(name, ty, loc);
+        v->cv = Var::obj_const;
+        v->is_const = v->const_init = true;
+        v->const_value = value;
+        Stmt* init = decl_stmt(v, loc);
+        init->expr = assign(var_ref(v, loc), int_lit(value, ty, loc));
+        Stmt* part = close_scope_after(block_of({init, cond_body()}, loc), loc);
+        result->list().push_back(part);
+        u32 l = interner().intern("__ftl_expand_cont." + std::to_string(for_cont_labels_++));
+        if (continues_to(part, l)) {
+            Stmt* lab = mk_stmt(StmtKind::Label, loc);
+            lab->label = l;
+            result->list().push_back(lab);
+        }
+    }
+    break_depth_.pop_back();
+    cont_depth_.pop_back();
+    Stmt* loop = mk_stmt(StmtKind::DoWhile, loc);
+    loop->body = result;
+    loop->expr = int_lit(0, cmp_type(), loc);
+    return loop;
+}
+
 Stmt* Parser::statement_inner() {
     const Token& t = peek();
     SrcLoc loc = t.loc();
     u8 unroll = t.suffix;
+    if (lex_options.cxx26 && t.kind == Tok::KwTemplate && peek(1).kind == Tok::KwFor)
+        return list_expansion();
     if (t.kind == Tok::Ident && t.sym == sym_local_label_ && peek(1).kind == Tok::Ident) [[unlikely]] {
         next();
         do {
@@ -4311,18 +4400,26 @@ Stmt* Parser::statement_inner() {
             Expr* c = rvalue(condition_or_decl(holder));
             Vec<Func*> convs, hiders;
             if (cxx() && c->ty->is_struct()) conversion_functions(c->ty, convs, hiders);
+            Type* to = nullptr;
+            Func* first = nullptr;
             for (Func* m : convs) {
                 Type* r = !m->ty ? nullptr : m->ty->base;
                 if (r && r->kind == TypeKind::Ref) r = r->base;
                 if (m->is_explicit || !r || !(r->is_integer() || r->is_enum)) continue;
-                Func* best = unambiguous_conversion(c, Types::unqual(r), false);
-                c = rvalue(call_func(best ? best : m, {c}, loc));
-                break;
+                if (!to) to = Types::unqual(r), first = m;
+                else if (Types::unqual(r) != to)
+                    fatal(c->loc, "switch condition of type '{}' converts to both '{}' and '{}': ambiguous",
+                          shown_type(c->ty), shown_type(to), shown_type(Types::unqual(r)));
+            }
+            if (to) {
+                Func* best = unambiguous_conversion(c, to, false);
+                c = rvalue(call_func(best ? best : first, {c}, loc));
             }
             Type* cty = Types::unqual(c->ty);
-            if (!cty->is_integer() && !cty->is_enum && !is_i128(cty) && !in_template_code() && !in_runtime())
-                warning(Warn::SwitchNonInteger, c->loc, "switch condition has type '{}', not an integer or enumeration type",
-                        shown_type(cty));
+            if (!cty->is_integer() && !cty->is_enum && !is_i128(cty) && !in_pattern_ && !is_dependent(cty)
+                && !in_runtime())
+                fatal(c->loc, "switch condition has type '{}', not an integer or enumeration type",
+                      shown_type(cty));
             Var* big_cond = is_i128(cty) ? new_temp(cty, loc) : nullptr;
             if (big_cond) bigint_switch_ty_[s] = cty;
             Expr* big_cond_init = big_cond ? cond_temps(cm, assign(var_ref(big_cond, loc), c)) : nullptr;
@@ -4439,6 +4536,7 @@ Stmt* Parser::statement_inner() {
                 Stmt* s = mk_stmt(StmtKind::Case, lloc);
                 usize label_at = pos_;
                 auto label = [&] {
+                    Override constant(static_init_, true);
                     Expr* e = conditional();
                     if (cxx() && e->ty->is_class())
                         if (Expr* c = user_conversion(e, switch_types_.back())) e = c;
@@ -4970,6 +5068,7 @@ Stmt* Parser::range_for(Stmt* s, DeclSpec& ds, Type* decl_ty, u32 name, SrcLoc l
     }
     Stmt* prefix = nullptr;
     Expr* range;
+    usize tmark = temps_.size();
     if (is(Tok::LBrace)) {
         Expr* list = initializer();
         if (list->args().empty()) fatal(loc, "empty initializer list in range-for");
@@ -4999,7 +5098,7 @@ Stmt* Parser::range_for(Stmt* s, DeclSpec& ds, Type* decl_ty, u32 name, SrcLoc l
             }
         Var* arr = new_temp(array(et, i64(list->args().size())), loc);
         prefix = mk_stmt(StmtKind::Block, loc);
-        if (et->is_struct() && needs_construction(et)) {
+        if (et->is_class() && (needs_construction(et) || elem_needs_dtor(et))) {
             prefix->list().push_back(expr_stmt(class_array_init(var_ref(arr, loc), list, loc), loc));
         } else {
             for (usize i = 0; i < list->args().size(); ++i) {
@@ -5015,10 +5114,11 @@ Stmt* Parser::range_for(Stmt* s, DeclSpec& ds, Type* decl_ty, u32 name, SrcLoc l
                 ));
             }
         }
+        extend_range_temps(tmark);
         register_live(arr);
         range = var_ref(arr, loc);
     } else {
-        range_tmark_ = temps_.size();
+        range_tmark_ = tmark;
         range = expression();
     }
     if (wall_ && warn_on(Warn::IteratorInvalidation) && toks_[pos_ - 1].kind == Tok::Ident && toks_[pos_ - 2].kind == Tok::Colon)
@@ -5031,24 +5131,24 @@ Stmt* Parser::range_for(Stmt* s, DeclSpec& ds, Type* decl_ty, u32 name, SrcLoc l
     return prefix;
 }
 
+void Parser::extend_range_temps(usize tmark) {
+    Vec<usize> ext;
+    for (usize i = tmark; i < temps_.size(); ++i)
+        if (Var* t = temps_[i]; !t->no_dtor && !t->alias && !t->in_return_slot) register_live(t), ext.push_back(i);
+    for (usize k = fn_exc_from(exc_calls_.size()); k < exc_calls_.size(); ++k)
+        if (ExcCall& r = exc_calls_[k]; r.fn == fn_ && r.temps > tmark) {
+            Override no_check(no_exc_check_, true);
+            for (usize i : ext)
+                if (r.temps > i)
+                    if (Expr* d = temp_destroy(temps_[i])) r.call->b = comma(d, r.call->b);
+            r.temps = tmark;
+        }
+    if (tmark < temps_.size()) temps_.resize(tmark);
+}
+
 Stmt* Parser::range_for_over(Stmt* s, DeclSpec& ds, Type* decl_ty, u32 name, SrcLoc loc, Expr* range) {
     bool init_list = exchange(range_init_list_, false);
     usize tmark = exchange(range_tmark_, ~usize(0));
-    auto extend_temps = [&] {
-        Vec<usize> ext;
-        for (usize i = tmark; i < temps_.size(); ++i)
-            if (Var* t = temps_[i]; !t->no_dtor && !t->alias && !t->in_return_slot) register_live(t), ext.push_back(i);
-        for (usize k = fn_exc_from(exc_calls_.size()); k < exc_calls_.size(); ++k)
-            if (ExcCall& r = exc_calls_[k]; r.fn == fn_) {
-                usize below = 0;
-                Override no_check(no_exc_check_, true);
-                for (usize i : ext)
-                    if (r.temps > i)
-                        if (++below; Expr* d = temp_destroy(temps_[i])) r.call->b = comma(d, r.call->b);
-                r.temps -= below;
-            }
-        if (tmark < temps_.size()) temps_.resize(tmark);
-    };
     Type* rt = range->ty;
     if (rt->is_struct() && lib_base_type(rt) && !class_declares(rt, interner().intern("begin"))) {
         range = lib_subobject(range);
@@ -5082,10 +5182,10 @@ Stmt* Parser::range_for_over(Stmt* s, DeclSpec& ds, Type* decl_ty, u32 name, Src
             Var* holder = new_temp(rt, loc);
             rv = new_temp(ptr(rt), loc);
             init = comma(init_object(holder, range, loc), assign(var_ref(rv, loc), addr_of(var_ref(holder, loc))));
-            extend_temps();
+            extend_range_temps(tmark);
             register_live(holder);
         }
-        extend_temps();
+        extend_range_temps(tmark);
         Vec<Expr*> none;
         auto obj = [&] { return by_ptr ? var_ref(rv, loc) : deref(var_ref(rv, loc), loc); };
         auto has_member = [&](u32 sym) {
@@ -5116,7 +5216,7 @@ Stmt* Parser::range_for_over(Stmt* s, DeclSpec& ds, Type* decl_ty, u32 name, Src
         bool elem_const = obj_const(el) || (el->kind == ExprKind::Call && el->fn && (el->fn->ret_cv & ~Var::obj_vol));
         return range_for_body(s, ds, decl_ty, name, el, elem_const, loc);
     }
-    extend_temps();
+    extend_range_temps(tmark);
     Type* elem;
     Expr* data;
     Expr* count;
@@ -5189,7 +5289,8 @@ Stmt* Parser::range_for_body(Stmt* s, DeclSpec& ds, Type* decl_ty, u32 name, Exp
     Stmt* d = mk_stmt(StmtKind::Decl, loc);
     if (is_ref) {
         Type* rty = Types::ref(vt);
-        bool to_const = ds.is_auto && !decl_ty->is_ptr() && (elem_const || ds.const_kw) && cxx();
+        bool ref_to_ptr = decl_ty->base && decl_ty->base->is_ptr() && !((decl_ty->base->cv | decl_ty->pcv) & Type::cv_const);
+        bool to_const = ds.is_auto && !decl_ty->is_ptr() && (elem_const || (ds.const_kw && !ref_to_ptr)) && cxx();
         if (to_const) rty->pcv |= Type::cv_const;
         if (!ds.is_auto) rty->pcv |= decl_ty->pcv;
         if (ds.is_auto && decl_ty->rref && cxx() && !(el->is_lvalue() && !el->xvalue)) rty->rref = true;
@@ -5358,6 +5459,7 @@ void Parser::skip_statement() {
         }
         return;
     }
+    if (lex_options.cxx26 && is(Tok::KwTemplate) && peek(1).kind == Tok::KwFor) next();
     if (is(Tok::KwFor) || is(Tok::KwWhile) || is(Tok::KwSwitch)) {
         next();
         skip_parens();

@@ -26,6 +26,8 @@ void diag_set_system_dirs(Vec<String> dirs);
 // Tells the lines that only object files of this link hold: their warnings were given, or turned off, when they were
 // compiled.
 void diag_set_compiled_lines(bool (*of)(void*, u32), void* arg);
+void diag_set_quiet_files(Vec<String> files);
+void diag_set_late(bool on);
 [[nodiscard]] u32 diag_source_find_word(u32 line, StringView word);
 bool diag_line_file(u32 line, const char** file, u32* file_line, bool presumed = false);
 [[nodiscard]] bool diag_source_line_has(u32 line, const char* text);
@@ -108,7 +110,6 @@ enum WarnGroups : u16 {
     X(PackedBitfieldLayout, "packed-bitfield-layout", WDefault) \
     X(InvalidNumberLiteral, "invalid-number-literal", WDefault) \
     X(InvalidPaste, "invalid-paste", WDefault) \
-    X(SwitchNonInteger, "switch-non-integer", WDefault) \
     X(ReadOnlyAssignment, "read-only-assignment", WDefault) \
     X(RvalueRefToLvalue, "rvalue-reference-to-lvalue", WDefault) \
     X(ReorderInitList, "reorder-init-list", WDefault) \
@@ -116,6 +117,7 @@ enum WarnGroups : u16 {
     X(IncompleteParameter, "incomplete-parameter", WDefault) \
     X(RangeForListDecay, "range-for-list-decay", WDefault) \
     X(IntegerComplex, "integer-complex", WDefault) \
+    X(Musttail, "musttail", WDefault) \
     X(IncompatiblePointerTypes, "incompatible-pointer-types", WDefault | WAll)
 enum class Warn : u8 {
 #define FTL_WARN_ID(id, name, groups) id,

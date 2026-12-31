@@ -2331,8 +2331,218 @@ void Parser::set_lang(bool cxx) {
     }
 }
 
+namespace {
+
+bool is_statement_pragma_marker(const Vec<Token>& t, usize i) {
+    static const u32 sym = interner().intern("__ftl_statement_pragma");
+    return i + 3 < t.size() && t[i].kind == Tok::Ident && t[i].sym == sym && t[i + 1].kind == Tok::LParen
+        && t[i + 2].kind == Tok::StrLit && t[i + 3].kind == Tok::RParen;
+}
+
+usize statement_end_of(const Vec<Token>& t, usize k) {
+    auto close_at = [&](usize at) { return bracket_close(t.data(), t.size(), at); };
+    while (is_statement_pragma_marker(t, k)) k += 4;
+    if (k >= t.size() || t[k].kind == Tok::Eof) return k;
+    auto block_end = [&](usize at) {
+        usize c = close_at(at);
+        return c < t.size() ? c + 1 : t.size();
+    };
+    Tok kd = t[k].kind;
+    if (kd == Tok::LBrace) return block_end(k);
+    if (kd == Tok::KwFor || kd == Tok::KwWhile || kd == Tok::KwSwitch) {
+        usize p = k + 1;
+        if (p < t.size() && t[p].kind == Tok::LParen) {
+            usize c = close_at(p);
+            return c < t.size() ? statement_end_of(t, c + 1) : t.size();
+        }
+        return k + 1;
+    }
+    if (kd == Tok::KwIf) {
+        usize p = k + 1;
+        if (p < t.size() && t[p].kind == Tok::KwConstexpr) ++p;
+        if (p < t.size() && t[p].kind == Tok::LParen) {
+            usize c = close_at(p);
+            if (c >= t.size()) return t.size();
+            usize e = statement_end_of(t, c + 1);
+            if (e < t.size() && t[e].kind == Tok::KwElse) e = statement_end_of(t, e + 1);
+            return e;
+        }
+        return k + 1;
+    }
+    if (kd == Tok::KwDo) {
+        usize e = statement_end_of(t, k + 1);
+        if (e + 1 < t.size() && t[e].kind == Tok::KwWhile && t[e + 1].kind == Tok::LParen) {
+            usize c = close_at(e + 1);
+            if (c < t.size()) e = c + 1;
+        }
+        if (e < t.size() && t[e].kind == Tok::Semi) ++e;
+        return e;
+    }
+    if (kd == Tok::LBrack && k + 1 < t.size() && t[k + 1].kind == Tok::LBrack) {
+        usize c = close_at(k);
+        return c < t.size() ? statement_end_of(t, c + 1) : t.size();
+    }
+    for (usize j = k; j < t.size(); ++j) {
+        Tok x = t[j].kind;
+        if (x == Tok::Semi) return j + 1;
+        if (x == Tok::Eof) return j;
+        if (opens(x)) {
+            usize c = close_at(j);
+            if (c < t.size()) j = c;
+        }
+    }
+    return t.size();
+}
+
+String statement_source(const LexResult& lx, usize from, usize to) {
+    String s;
+    for (usize i = from; i < to && i < lx.tokens.size(); ++i) {
+        if (!s.empty()) s += ' ';
+        s += spell_token(lx, lx.tokens[i]);
+    }
+    return s;
+}
+
+void adjust_pragma_targets(LexResult& lx, usize at, usize old_end, isize delta) {
+    for (Pair<u32, String>& p : lx.pragma_targets) {
+        if (p.first >= old_end) p.first = u32(isize(p.first) + delta);
+        else if (p.first >= at) p.first = u32(at);
+    }
+}
+
+Vec<Token> statement_pragma_output(const Plugin::Plugin* pl, const Plugin::StatementPragmaIn& in,
+                                   const Plugin::Out& out, LexResult& lx, SrcLoc at, usize stmt_from, usize stmt_to) {
+    Vec<Token> tk;
+    auto add_code = [&](StringView text, SrcLoc loc) {
+        Vec<Token> part;
+        Vec<String> strs;
+        lex_plugin_support(text, part, strs);
+        u32 base = u32(lx.strings.size());
+        for (String& s : strs) lx.strings.push_back(std::move(s));
+        for (Token x : part) {
+            if ((x.kind == Tok::StrLit && !(x.suffix & SufUnterminated)) || x.kind == Tok::PPNumber) x.str += base;
+            x.spelling = 0;
+            x.line = loc.line, x.col = loc.col, x.line_start = false;
+            tk.push_back(x);
+        }
+    };
+    for (const Plugin::Out::Piece& pc : out.pieces) {
+        if (pc.kind == Plugin::Out::Kind::Code) {
+            SrcLoc loc = pc.pos ? SrcLoc{pc.pos.loc_line, pc.pos.col} : at;
+            add_code(pc.text, loc);
+        } else if (pc.kind == Plugin::Out::Kind::String) {
+            Token x{};
+            x.kind = Tok::StrLit;
+            x.str = u32(lx.strings.size());
+            x.line = at.line, x.col = at.col;
+            lx.strings.push_back(pc.text);
+            tk.push_back(x);
+        } else if (pc.at <= pc.end && pc.end <= in.statement.size()) {
+            add_code(in.statement.substr(pc.at, pc.end - pc.at), at);
+        }
+    }
+    if (out.keep_statement)
+        for (usize i = stmt_from; i < stmt_to && i < lx.tokens.size(); ++i) {
+            Token x = lx.tokens[i];
+            x.line_start = false;
+            tk.push_back(x);
+        }
+    return tk;
+}
+
+usize transform_statement_pragmas(LexResult& lx, usize from, usize to, bool cxx) {
+    usize i = from, end = to;
+    while (i < end) {
+        if (!is_statement_pragma_marker(lx.tokens, i)) {
+            ++i;
+            continue;
+        }
+        StringView full = lx.strings[lx.tokens[i + 2].str];
+        StringView name, text;
+        if (!Plugin::pragma_name(full, name, text)) {
+            ++i;
+            continue;
+        }
+        const Plugin::Plugin* pl = Plugin::find_pragma(name);
+        if (!pl || !Plugin::statement_pragma_name(pl, name)) {
+            ++i;
+            continue;
+        }
+        SrcLoc pragma_loc = lx.tokens[i].loc();
+        usize stmt_from = i + 4;
+        usize stmt_to = statement_end_of(lx.tokens, stmt_from);
+        if (stmt_to > end) stmt_to = end;
+        usize old_stmt_to = stmt_to;
+        usize new_stmt_to = transform_statement_pragmas(lx, stmt_from, stmt_to, cxx);
+        isize inner_delta = isize(new_stmt_to) - isize(old_stmt_to);
+        end = usize(isize(end) + inner_delta);
+        stmt_to = new_stmt_to;
+        String stmt = statement_source(lx, stmt_from, stmt_to);
+        Plugin::Pos pos;
+        pos.loc_line = pragma_loc.line, pos.col = pragma_loc.col;
+        const char* file = nullptr;
+        u32 line = 0;
+        if (diag_line_file(pragma_loc.line, &file, &line)) {
+            pos.file = file ? StringView(file) : StringView();
+            pos.line = line;
+        } else {
+            pos.line = pragma_loc.line;
+        }
+        Plugin::StatementPragmaIn in{name, text, full, StringView(stmt), pos, cxx};
+        Plugin::Out out;
+        out.plugin = pl;
+        pl->statement_pragma(in, out);
+        if (lex_options.plugin_trace) {
+            String x;
+            for (const Plugin::Out::Piece& pc : out.pieces)
+                x += pc.kind == Plugin::Out::Kind::String ? " \"" + pc.text + "\" " : pc.text + " ";
+            std::fprintf(stderr, "%s:%u: plugin %s: statement pragma %.*s -> %s\n", diag_where(pragma_loc).c_str(),
+                         pragma_loc.col, pl->name, int(name.size()), name.data(), x.c_str());
+        }
+        bool failed = Plugin::report(pl, out.messages, pragma_loc, "pragma");
+        if (failed) {
+            usize old_end = stmt_from;
+            lx.tokens.erase(lx.tokens.begin() + isize(i), lx.tokens.begin() + isize(old_end));
+            isize delta = -isize(old_end - i);
+            adjust_pragma_targets(lx, i, old_end, delta);
+            end = usize(isize(end) + delta);
+            link_brackets(lx.tokens.data(), lx.tokens.size());
+            continue;
+        }
+        Vec<Token> repl = statement_pragma_output(pl, in, out, lx, pragma_loc, stmt_from, stmt_to);
+        usize old_end = stmt_to, old_len = old_end - i, new_len = repl.size();
+        lx.tokens.erase(lx.tokens.begin() + isize(i), lx.tokens.begin() + isize(old_end));
+        lx.tokens.insert(lx.tokens.begin() + isize(i), repl.begin(), repl.end());
+        isize delta = isize(new_len) - isize(old_len);
+        adjust_pragma_targets(lx, i, old_end, delta);
+        end = usize(isize(end) + delta);
+        link_brackets(lx.tokens.data(), lx.tokens.size());
+        i += new_len;
+    }
+    return end;
+}
+
+void apply_statement_pragmas(LexResult& lx, bool cxx) {
+    if (lx.tokens.empty()) return;
+    usize end = lx.tokens.size();
+    bool any = false;
+    for (usize i = 0; i + 3 < end; ++i)
+        if (is_statement_pragma_marker(lx.tokens, i)) {
+            any = true;
+            break;
+        }
+    if (!any) return;
+    transform_statement_pragmas(lx, 0, end, cxx);
+    lx.marks.begin = lx.marks.end = 0;
+    lx.marks.at.clear();
+    lx.marks.words = LexResult::WordsAll;
+}
+
+}
+
 Program parse(LexResult& lx, usize user_start, bool cxx) {
     Types::init();
+    apply_statement_pragmas(lx, cxx);
     if (!lx.marks.covers(user_start, lx.tokens.size())) lx.marks.words = LexResult::WordsAll;
     strip_attributes(lx, user_start, cxx);
     if (lx.plugin_attr_lists) lx.marks.words = LexResult::WordsAll;

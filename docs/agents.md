@@ -36,9 +36,9 @@ code can also be the program's own (128 + n for signal n).
 
 1. No prebuilt libraries: `-lz`, `-lssl` and prebuilt `.o` / `.a` / `.so` are errors. Compile the library's
    sources with the program.
-2. `error: FTLC does not support <feature>` (`std::wregex`, OpenMP, shared libraries, `-fsanitize=address`):
-   change the code, do not retry with flags. Named locales and POSIX `std::regex` grammars compile and throw at
-   run time.
+2. `error: FTLC does not support <feature>` (`std::wregex`, shared libraries, `-fsanitize=address`, or OpenMP
+   on a build without the omp plugin): change the code, do not retry with flags. Plugin builds understand a
+   useful OpenMP subset. Named locales and POSIX `std::regex` grammars compile and throw at run time.
 3. An unknown `-f` option is an error: drop it.
 4. `rand()`, `<random>` distributions, `sizeof` of library types and `std::vector<bool>` differ from GCC's: do
    not hard-code another compiler's output for them (`std::mt19937` matches; `ftl::pcg32` is faster).

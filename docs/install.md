@@ -19,7 +19,7 @@ SHA-256 of every uploaded binary.
 
 Desktop binaries named `lzcc-*` select the GCC/Clang-compatible driver automatically. Copy or rename one to
 `ftlc` to select the standalone `ftlc` personality. The `-plugins` assets include the bundled plugins (JSON, CSV,
-TOML, SQL, regex, si, soa, layout, OpenMP stub, git includes and interpolation). The WASI-hosted compilers have no
+TOML, SQL, regex, si, soa, layout, OpenMP, git includes and interpolation). The WASI-hosted compilers have no
 `lzcc` driver, so they are named `ftlc-*`; pass them to a WASI runtime such as Wasmtime.
 
 ## Fork build

@@ -61,6 +61,7 @@ struct Out : Diags {
     void string(StringView value, u32 at) { pieces.push_back({Kind::String, at, at, String(value)}); }
     String type;
     String decls;
+    bool keep_statement = false;
     void declare(StringView text) { decls += text; }
 };
 
@@ -84,6 +85,15 @@ struct PragmaIn {
     StringView text;
     StringView full;
     Pos pos;
+};
+
+struct StatementPragmaIn {
+    StringView name;
+    StringView text;
+    StringView full;
+    StringView statement;
+    Pos pos;
+    bool cxx = true;
 };
 
 struct IncludeIn {
@@ -340,6 +350,8 @@ struct Plugin {
     void (*provide)(const FileIn&, Out&) = nullptr;
     const char* pragmas[8] = {};
     void (*pragma)(const PragmaIn&, Out&) = nullptr;
+    const char* statement_pragmas[8] = {};
+    void (*statement_pragma)(const StatementPragmaIn&, Out&) = nullptr;
     const char* include_prefixes[8] = {};
     void (*include)(const IncludeIn&, IncludeOut&) = nullptr;
     const char* derives[8] = {};
@@ -350,7 +362,7 @@ struct Plugin {
     void (*check)(const Program&, Diags&) = nullptr;
     void (*emit)(const Program&, Files&) = nullptr;
     void (*explain)(const Diag&, Explain&) = nullptr;
-    const char* support_headers[8] = {};
+    const char* support_headers[16] = {};
     const char* attributes[8] = {};
     const char* collects[8] = {};
     const char* entries[8] = {};
@@ -385,6 +397,12 @@ struct List {
 };
 
 inline List all() { return {registry, registry_count}; }
+inline bool statement_pragma_name(const Plugin* p, StringView name) {
+    if (!p || !p->statement_pragma) return false;
+    for (const char* n : p->statement_pragmas)
+        if (n && name == n) return true;
+    return false;
+}
 const Plugin& template_strings();
 const Plugin* find_literal(StringView tag);
 bool iequal(StringView a, StringView b);

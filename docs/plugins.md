@@ -85,11 +85,45 @@ for (re::Found f : re`[a-z]+`.find_all(text)) n += f.text.size();  // also searc
 
 Run the example: `./ftlc-plugins plugins/regex/example.cpp -o example && ./example`
 
-## OpenMP stub (`omp`)
+## OpenMP (`omp`)
 
-`plugins/omp/omp.cpp` claims `omp` pragmas and emits nothing. `#pragma omp ...` and `_Pragma("omp ...")`
-are accepted, but the program remains serial; it is a source-compatibility placeholder, not an OpenMP
-implementation.
+`plugins/omp/omp.cpp` implements a practical subset of OpenMP for C++: `parallel for` and `for` worksharing
+loops, `parallel` regions, `simd` (accepted as a serial hint), `barrier`, `flush`, `critical`, `atomic`,
+`single`, and `master`. It uses a small persistent thread team from the standard library runtime and keeps
+a serial fallback when only one thread is available (including WASI).
+
+```cpp
+long long sum = 0;
+#pragma omp parallel for schedule(static) reduction(+:sum)
+for (int i = 0; i < 100000; ++i) sum += i;
+
+#pragma omp parallel num_threads(4)
+{
+    #pragma omp single
+    std::printf("team size: %d\n", omp_get_num_threads());
+    #pragma omp for schedule(dynamic, 64)
+    for (int i = 0; i < 10000; ++i) {
+        #pragma omp critical
+        total += i;
+    }
+}
+```
+
+Supported clauses are `num_threads`, `if`, `schedule(static|dynamic|guided|auto|runtime[, chunk])`,
+`reduction(op: var, ...)` on `parallel for` (`+`, `-`, `*`, `&`, `|`, `^`, `&&`, `||`, `min`, `max`),
+`default(shared)`, and `nowait` where it applies. Canonical loops declare an integer loop variable in the
+`for` initializer, use `<`, `<=`, `>`, or `>=`, and increment it with `++`, `--`, `+=`, or `-=`.
+`<omp.h>` (or the global `omp_get_thread_num`, `omp_get_num_threads`, `omp_get_max_threads`,
+`omp_set_num_threads`, `omp_get_num_procs`, `omp_in_parallel`, `omp_get_wtime`, and `omp_get_wtick`
+functions) is provided; `OMP_NUM_THREADS` sets the default team size. With the `lzcc` driver, `-fopenmp`
+is accepted by plugin-enabled builds and defines `_OPENMP`.
+
+This is not full OpenMP: tasking, `sections`, `collapse`, `ordered`, custom reductions, `teams`/`target`,
+and nested parallel teams are not implemented, and unsupported directives or clauses are errors instead of
+silently serial code. `critical` names share one runtime lock, reductions on a standalone `for` worksharing
+construct are not supported (use `parallel for`), and a parallel loop body must not `break` out of the loop
+or `return` from the enclosing function. Run the example:
+`./ftlc-plugins plugins/omp/example.cpp -o example && ./example`
 
 ## Pragmas: `#pragma` and `_Pragma` hooks
 
@@ -116,6 +150,12 @@ Use it as `#pragma my answer` or `_Pragma("my answer")`. `PragmaIn` has:
 code. Diagnostics are reported at the pragma (`out.error(0, "...")`), plugin support code and
 `support_headers` work as for other hooks, and `--plugin-trace` prints what each pragma produced. The emitted
 code is not preprocessed again; emit declarations or statements, not preprocessor directives.
+
+A pragma that applies to the statement after it can use `.statement_pragmas = {"omp"}` together with
+`.statement_pragma`. Its handler receives a `StatementPragmaIn` (the same `name`, `text`, `full`, and `pos`
+fields, plus `statement`: the following statement's preprocessed source, and `cxx`) and its output replaces
+the pragma and that statement. Set `out.keep_statement` to emit code before the unchanged statement, as
+`barrier` and `flush` do. Nested statement pragmas are expanded inside-out before the outer handler runs.
 
 ## Include prefixes
 

@@ -1965,11 +1965,41 @@ String spell_text(const LexResult& lx, const Token& t) {
     }
 }
 
+static void emit_statement_pragma(StringView text, SrcLoc at, LexResult& lx, Vec<Token>& dst) {
+    static const u32 sym = interner().intern("__ftl_statement_pragma");
+    Token t{};
+    t.kind = Tok::Ident;
+    t.sym = sym;
+    t.line = at.line, t.col = at.col;
+    t.line_start = false;
+    dst.push_back(t);
+    t.kind = Tok::LParen;
+    dst.push_back(t);
+    t.kind = Tok::StrLit;
+    t.suffix = 0;
+    t.str = u32(lx.strings.size());
+    lx.strings.emplace_back(text);
+    dst.push_back(t);
+    t.kind = Tok::RParen;
+    dst.push_back(t);
+}
+
 static bool expand_plugin_pragma(StringView text, SrcLoc at, LexResult& lx, Vec<Token>& dst) {
     StringView name, rest;
     if (!Plugin::pragma_name(text, name, rest)) return false;
     const Plugin::Plugin* pl = Plugin::find_pragma(name);
     if (!pl) return false;
+    if (Plugin::statement_pragma_name(pl, name)) {
+        if (lex_options.plugin_trace)
+            std::fprintf(stderr, "%s:%u: plugin %s: statement pragma %.*s\n", diag_where(at).c_str(), at.col,
+                         pl->name, int(name.size()), name.data());
+        emit_statement_pragma(text, at, lx, dst);
+        Vec<const Plugin::Plugin*> used{pl};
+        Plugin::add_uses(used);
+        for (const Plugin::Plugin* p : used)
+            if (!contains(lx.plugins_used, p)) lx.plugins_used.push_back(p);
+        return true;
+    }
     Plugin::Pos pos;
     pos.loc_line = at.line, pos.col = at.col;
     const char* file = nullptr;

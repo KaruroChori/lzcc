@@ -72,8 +72,8 @@ void Parser::c_check_read_only(const Expr* l, const char* what) {
 void Parser::check_read_only(const Expr* l, const char* what) {
     if (in_contract() && obj_const(l)) [[unlikely]]
         fatal(l->loc, "{} of read-only location: a contract assertion sees its variables as const", what);
-    if (l->kind == ExprKind::Int && l->var && !in_runtime()) [[unlikely]]
-        fatal(l->loc, "{} of read-only variable '{}'", what, String(interner().name(l->var->name)));
+    if (const Var* v = l->folded_var(); v && !in_runtime()) [[unlikely]]
+        fatal(l->loc, "{} of read-only variable '{}'", what, String(interner().name(v->name)));
     auto field_at = [](const Field& f, const Expr* m) {
         return f.offset == m->ival && f.bit_offset == m->bit_offset && f.bit_width == m->bit_width && same_type(f.ty, m->ty);
     };
@@ -471,14 +471,18 @@ void Parser::cond_decltype(Expr* a, Expr* b) {
         const Expr* l = comma_last(x);
         if (x->xvalue || l->xvalue) return 2;
         if (l->kind == ExprKind::Var && (l->var->prvalue || l->var->is_temp)) return 0;
-        if (l->kind == ExprKind::Int) return l->var && !l->var->nttp && l->var->ty->kind != TypeKind::Ref ? 1 : 0;
+        if (l->kind == ExprKind::Int) {
+            const Var* v = l->folded_var();
+            return v && !v->nttp && v->ty->kind != TypeKind::Ref ? 1 : 0;
+        }
         return lvalue_like(x) || l->kind == ExprKind::Str || l->kind == ExprKind::FuncRef ? 1 : 0;
     };
     auto type = [&](const Expr* x) {
         if (auto it = decltype_types_.find(x); it != decltype_types_.end())
             return it->second->kind == TypeKind::Ref ? qual(it->second->base, it->second->pcv) : it->second;
         const Expr* l = comma_last(x);
-        u8 cv = (obj_const(x) || (l->kind == ExprKind::Int && l->var && l->var->is_const) ? Type::cv_const : 0)
+        const Var* lv = l->folded_var();
+        u8 cv = (obj_const(x) || (lv && lv->is_const) ? Type::cv_const : 0)
             | (obj_vol(x) ? Type::cv_volatile : 0);
         return qual(l->kind == ExprKind::FuncRef ? visible_func_type(l->fn) : x->ty, cv);
     };
@@ -606,7 +610,8 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
         a = use_var(a->var, a->loc);
     } else if (cxx() && fn_ && folded_const_beside_lvalue(b, a)) b = use_var(b->var, b->loc);
     auto ref_conv = [&](Expr*& x, Expr*& y) {
-        bool folded = fn_ && y->kind == ExprKind::Int && y->var && !y->var->nttp && y->var->ty->kind != TypeKind::Ref;
+        const Var* yv = y->folded_var();
+        bool folded = fn_ && yv && !yv->nttp && yv->ty->kind != TypeKind::Ref;
         if (!x->ty->is_class() || (!folded && !lvalue_like(y)) || y->xvalue || comma_last(y)->xvalue || y->bit_width
             || y->ty->kind == TypeKind::Array || y->ty->kind == TypeKind::Func || y->ty->kind == TypeKind::Void
             || (y->ty->is_class() && (x->ty->sd == y->ty->sd || is_base_of(x->ty, y->ty, nullptr) || is_base_of(y->ty, x->ty, nullptr))))
@@ -5563,9 +5568,9 @@ Expr* Parser::finish_named_cast(StringView name, Type* ty, Expr* v, SrcLoc loc) 
         Var* t = new_temp(v->ty, v->loc);
         v = comma(assign(var_ref(t, v->loc), v), var_ref(t, v->loc));
     }
-    if (name == "static_cast" && ty->kind == TypeKind::Ref && ty->rref && v->kind == ExprKind::Int && v->var
-        && !v->var->global && same_type(Types::unqual(ty->base), Types::unqual(v->ty)))
-        v = var_ref(v->var, v->loc);
+    if (name == "static_cast" && ty->kind == TypeKind::Ref && ty->rref && v->folded_var()
+        && !v->folded_var()->global && same_type(Types::unqual(ty->base), Types::unqual(v->ty)))
+        v = var_ref(v->folded_var(), v->loc);
     if (name == "static_cast" && ty->kind == TypeKind::Ref && ty->rref && v->is_lvalue()
         && same_type(Types::unqual(ty->base), Types::unqual(v->ty))) {
         if ((ty->pcv & Type::cv_const) && !v->bit_width && !obj_const(v))

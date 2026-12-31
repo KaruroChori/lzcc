@@ -154,6 +154,17 @@ g++ -std=c++23 -O2 -fPIC -shared -DLZCC_LIBRARY -Isrc -Ibuild/gen src/unity.cpp 
 The generated `build/gen` files are the same ones used by the normal bootstrap build (`mkembed` and
 `mkimage`); see [Building from source](build.md).
 
+On x86-64 Linux, `lzcc` can also build the shared library itself once `build/gen` is current; the
+compiler's unity build uses non-local polymorphic classes, so the C++ object-mode override is needed:
+
+```sh
+LZCC_RUNTIME_DIR="$PWD/cache" lzcc --allow-cross-tu-virtual -std=c++23 -O2 \
+    -fPIC -shared -DLZCC_LIBRARY -Isrc -Ibuild/gen src/unity.cpp -o liblzcc.so
+```
+
+The library links against the cached `libftlc.so` in `LZCC_RUNTIME_DIR`; add that directory to the
+host library search path (or `-Wl,-rpath`) when linking against it.
+
 For WebAssembly, compile the same source as a WASI reactor module. The API functions carry
 `export_name` attributes, so they are exported from the module:
 

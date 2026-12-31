@@ -3938,13 +3938,13 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         }
     if (opt.runtime_object) {
         for (Func* f : prog.funcs)
-            if (f->body && !f->dispatcher && !f->implicit && !contains(prog.roots, f))
+            if (f->body && !f->dispatcher && !f->implicit && f->constexpr_kind != 3 && !contains(prog.roots, f))
                 prog.roots.push_back(f);
     }
     if (opt.module_object || (opt.external_runtime && !opt.runtime_object)) {
         for (Func* f : prog.funcs)
             if (f->body && !f->runtime && !f->dispatcher && !f->on_placeholders && (!f->implicit || f->link_name)
-                && !contains(prog.roots, f))
+                && f->constexpr_kind != 3 && !contains(prog.roots, f))
                 prog.roots.push_back(f);
     }
     if (opt.freestanding) {
@@ -3957,7 +3957,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             }
         if (opt.native_object || !opt.emit_function.empty()) {
             for (Func* f : prog.funcs)
-                if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit
+                if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit && f->constexpr_kind != 3
                     && !contains(prog.roots, f))
                     prog.roots.push_back(f);
         } else {
@@ -3979,8 +3979,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         };
         bool by_name = opt.reactor && any_of(prog.funcs, [&](const Func* f) { return f->body && exported(f); });
         for (Func* f : prog.funcs)
-            if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit && (!by_name || exported(f))
-                && !contains(prog.roots, f))
+            if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit && f->constexpr_kind != 3
+                && (!by_name || exported(f)) && !contains(prog.roots, f))
                 prog.roots.push_back(f);
     }
     Vec<Plugin::Emitted> emitted;

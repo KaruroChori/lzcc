@@ -43,10 +43,20 @@ static void check_registry() {
                     if (a && b && StringView(a) == b)
                         fatal("plugins '{}' and '{}' both provide include prefix '{}'", v[i]->name, v[j]->name, a);
         }
-    for (const Plugin* p : v)
+    for (const Plugin* p : v) {
         for (const char* name : p->pragmas)
-            if (name && *name && !p->pragma)
+            if (name && *name && !p->pragma && !statement_pragma_name(p, name))
                 fatal("plugin '{}' claims the pragma '{}' but has no pragma handler", p->name, name);
+        for (const char* name : p->statement_pragmas) {
+            if (!name) continue;
+            if (!*name)
+                fatal("plugin '{}' has an empty statement pragma name", p->name);
+            else if (!p->statement_pragma)
+                fatal("plugin '{}' claims the statement pragma '{}' but has no statement pragma handler", p->name, name);
+            else if (!p->pragma && none_of(p->pragmas, [&](const char* n) { return n && StringView(n) == name; }))
+                fatal("plugin '{}' has statement pragma '{}' but does not claim it in pragmas", p->name, name);
+        }
+    }
     for (const Plugin* p : v)
         for (const char* prefix : p->include_prefixes)
             if (prefix) {
@@ -67,7 +77,7 @@ bool report(const Plugin* pl, const Vec<Message>& messages, SrcLoc fallback, con
         if (!have) return;
         if (derive && (g.loc.line != fallback.line || g.loc.col != fallback.col))
             g.notes.push_back({DiagNote::PluginExpansion, fallback,
-                               "in expansion of derive from plugin " + String(pl->name), {}});
+                               "in expansion of " + String(derive) + " from plugin " + String(pl->name), {}});
         diag_report(std::move(g));
     };
     for (const Message& m : messages) {
@@ -240,7 +250,7 @@ const Plugin* find_include_prefix(StringView name, StringView* prefix) {
 const Plugin* find_pragma(StringView name) {
     check_registry();
     for (const Plugin* p : all())
-        if (p->pragma)
+        if (p->pragma || p->statement_pragma)
             for (const char* n : p->pragmas)
                 if (n && name == n) return p;
     return nullptr;

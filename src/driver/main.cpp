@@ -357,6 +357,7 @@ struct Options {
     bool exceptions = true;
     bool rtti = true;
     bool reflection = false;
+    bool openmp = false;
     Ftl::FixMode fix = Ftl::FixMode::Off;
     enum class Tri : i8 { Default, Off, On };
     Tri contracts_on = Tri::Default;
@@ -503,6 +504,7 @@ void list_plugins() {
             return s;
         };
         if (p->literal) hook("literal " + names(p->literals, std::size(p->literals)));
+        if (p->pragma || p->statement_pragma) hook("pragma " + names(p->pragmas, std::size(p->pragmas)));
         if (p->load) hook("loader " + names(p->loaders, std::size(p->loaders)));
         if (p->provide) hook("provider " + names(p->providers, std::size(p->providers)));
         if (p->derive) hook("derive " + names(p->derives, std::size(p->derives)));
@@ -1374,8 +1376,19 @@ Options parse_args(int argc, char** argv) {
             else if (p == "hosted") o.freestanding = false;
             if (a == "-fopenmp-simd" || a == "-fno-openmp-simd") continue;
             if (a == "-framework") option_error("'-framework': FTLC does not support Objective-C and Apple's frameworks yet");
-            if (a == "-fopenmp" || a == "-fopenacc" || a.starts_with("-fopenmp-"))
-                option_error("'%s': FTLC does not support OpenMP or OpenACC", a.c_str());
+            if (a == "-fopenmp") {
+                if (!Ftl::Plugin::find("omp"))
+                    option_error("'%s': this compiler is built without the omp plugin; use ftlc-plugins or lzcc-plugins",
+                                 a.c_str());
+                o.openmp = true;
+                continue;
+            }
+            if (a == "-fno-openmp") {
+                o.openmp = false;
+                continue;
+            }
+            if (a == "-fopenacc" || a.starts_with("-fopenmp-"))
+                option_error("'%s': FTLC does not support OpenACC or this OpenMP option", a.c_str());
             if (!e)
                 option_error("'%s': not an option FTLC knows (FTLC accepts the -f options it implements and those that "
                              "change nothing in its output)", a.c_str());
@@ -1734,6 +1747,7 @@ Options parse_args(int argc, char** argv) {
     if (o.contracts_on == Options::Tri::Off || (o.contracts_on == Options::Tri::Default && !o.cxx26)) o.contracts = 0;
     if (o.reflection && !o.cxx26) option_error("'-freflection' only supported with '-std=c++26' or '-std=gnu++26'");
     if (o.reflection && o.cxx26) o.predefs.insert(0, "#define __cpp_impl_reflection 202603L\n");
+    if (o.openmp) o.predefs.insert(0, "#define _OPENMP 201511\n");
     for (usize k = 0; k < o.inputs.size(); ++k)
         if (const char* in = o.inputs[k]; in[0] == '-' && !in[1] && o.input_langs[k] == Options::Lang::ByExtension) {
             if (!o.preprocess) usage("-x c or -x c++ is required when the input is standard input ('-')", nullptr);
@@ -1908,6 +1922,7 @@ void add_scan(TextScan& to, const TextScan& from) {
     };
     add_new(to.scoped, from.scoped);
     add_new(to.ticked, from.ticked);
+    add_new(to.pragma, from.pragma);
     to.unsure |= from.unsure;
 }
 TextScan scan_after(StringView text, usize head, const TextScan& main) {

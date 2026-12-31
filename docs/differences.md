@@ -31,7 +31,7 @@ does not support gives one error (the few noted below throw at run time instead)
   without canaries.
 - Without `-g` an executable has no symbol table and no unwind tables: `nm` and debuggers see no function names.
 - `backtrace` (`<execinfo.h>`) finds no frames and returns 0; `backtrace_symbols` gives addresses, not names.
-- No OpenMP, no `--coverage`, no sanitizers except `-fsanitize=undefined`. The fork has a serial OpenMP pragma stub; see the [fork guide](fork.md).
+- No OpenMP in plain builds, no `--coverage`, no sanitizers except `-fsanitize=undefined`. The fork's plugin build has an OpenMP pragma subset; see the [plugins guide](plugins.md#openmp-omp).
 
 ## Language
 

@@ -2648,7 +2648,7 @@ void Parser::declared_type(const DeclSpec& ds, Type*& ty, u8& dcv, Expr*& init, 
                 && src->ty->kind != TypeKind::Func) {
                 const Expr* last = comma_last(src);
                 bool temp = last->kind == ExprKind::Var && (last->var->prvalue || last->var->is_temp);
-                bool folded = src->kind == ExprKind::Int && src->var;
+                bool folded = src->folded_var() != nullptr;
                 bool named = !init_parens
                     && (src->kind == ExprKind::Var || src->kind == ExprKind::Member || folded);
                 if (named && (src->kind == ExprKind::Var || folded) && toks_[pos_ - 1].kind == Tok::Ident && toks_[pos_ - 2].kind == Tok::Assign)
@@ -2811,7 +2811,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
         ref_array_elems(ty, init);
         if (cxx() && !ty->rref && !(ty->pcv & Type::cv_const) && !(ty->base->cv & Type::cv_const) && !(dcv & Var::obj_const)
             && !in_runtime() && init->kind != ExprKind::InitList && same_type(init->ty, ty->base)
-            && (lvalue_like(init) || (init->kind == ExprKind::Int && init->var)) && !init->xvalue && obj_const(init)
+            && (lvalue_like(init) || init->folded_var()) && !init->xvalue && obj_const(init)
             && !(ty->base->kind == TypeKind::Array && (ty->base->base->cv & Type::cv_const)))
             fatal(
                 init->loc.line ? init->loc : dloc, "binding reference of type '{}' to 'const {}' discards qualifiers",
@@ -3739,7 +3739,7 @@ Stmt* Parser::return_stmt(SrcLoc loc) {
         if (const Entry* en = lookup(toks_[e_from].sym); en && en->kind == EntryKind::Var) {
             if (en->value == ref_nttp_mark || en->value == ref_nttp_const) {
                 parens = true;
-                if (e && e->kind == ExprKind::Int && e->var) e = use_var(e->var, e->loc);
+                if (e) if (Var* ev = e->folded_var()) e = use_var(ev, e->loc);
             }
             else id_var = static_cast<Var*>(en->p);
         }
@@ -3877,7 +3877,7 @@ Stmt* Parser::finish_return(Expr* e, const ReturnSyntax& syntax) {
             if (own) check_ref_rvalue(rt, e, fn_->ret_cv, false, loc);
             if (cxx() && !rt->rref && !(rt->pcv & Type::cv_const) && !(rt->base->cv & Type::cv_const)
                 && !(fn_->ret_cv & Var::obj_const) && !in_runtime() && own && same_type(e->ty, rt->base)
-                && (lvalue_like(e) || (e->kind == ExprKind::Int && e->var)) && !e->xvalue && !(rt->base->kind == TypeKind::Array && (rt->base->base->cv & Type::cv_const))
+                && (lvalue_like(e) || e->folded_var()) && !e->xvalue && !(rt->base->kind == TypeKind::Array && (rt->base->base->cv & Type::cv_const))
                 && obj_const(e))
                 fatal(
                     e->loc.line ? e->loc : loc, "binding reference of type '{}' to 'const {}' discards qualifiers",

@@ -65,6 +65,10 @@ typedef struct lzcc_compile_request {
     int preprocess;
     int assembly;
     int capture_output;  // deliver the main output to callbacks->artifact
+
+    const char* source_text;  // optional in-memory source; uses source_name or "<memory>"
+    const char* source_name;
+    const char* emit_function;  // raw self-contained function bytes (x86-64/AArch64)
 } lzcc_compile_request;
 
 // Returns LZCC_COMPILE_ABI_VERSION.
@@ -83,6 +87,19 @@ int lzcc_compile_args(int argc, const char* const* argv, const lzcc_compile_call
 // capture_output is nonzero, the main output is not written to disk and is
 // passed to callbacks->artifact instead.
 int lzcc_compile(const lzcc_compile_request* request, const lzcc_compile_callbacks* callbacks);
+
+// Compiles and loads a native in-memory module (x86-64/AArch64 Linux).
+// Undefined symbols use `resolve` when non-NULL, then host/runtime lookup.
+// Returns 0, 1 (compile/link), 2 (invalid request), or 4 (unsupported host).
+typedef void* (*lzcc_jit_symbol_fn)(const char* name, void* user);
+typedef struct lzcc_jit_image lzcc_jit_image;
+
+int lzcc_jit_compile(const lzcc_compile_request* request,
+                     lzcc_jit_symbol_fn resolve, void* resolve_user,
+                     const lzcc_compile_callbacks* callbacks,
+                     lzcc_jit_image** image);
+void* lzcc_jit_lookup(const lzcc_jit_image* image, const char* name);
+int lzcc_jit_destroy(lzcc_jit_image* image);
 
 #ifdef __cplusplus
 }

@@ -567,7 +567,7 @@ bool Parser::c_const_obj(const Expr* e) {
 static bool temp_var(const Expr* x) { return x->kind == ExprKind::Var && x->var && (x->var->prvalue || x->var->is_temp); }
 
 bool Parser::is_lvalue_expr(Expr* e) const {
-    const Var* dv = e->kind == ExprKind::Var || e->kind == ExprKind::Int ? e->var : nullptr;
+    const Var* dv = e->kind == ExprKind::Var ? e->var : e->folded_var();
     bool cond_gl = e->kind == ExprKind::Cond && lvalue_like(e->b) && lvalue_like(e->c) && same_type(e->b->ty, e->c->ty);
     u32 cond_xv = cond_gl ? comma_last(e->b)->xvalue + comma_last(e->c)->xvalue : 0;
     if (cond_xv == 1) return false;
@@ -1033,7 +1033,7 @@ bool Parser::is_rvalue(Expr* e) const {
     Expr* last = comma_last(e);
     if (last->xvalue) return true;
     if (last->kind == ExprKind::Var && (last->var->prvalue || last->var->name == S_this)) return true;
-    if (last->kind == ExprKind::Int && last->var) return false;
+    if (last->folded_var()) return false;
     if (last->kind == ExprKind::Cond && (is_rvalue(last->b) || is_rvalue(last->c))) return true;
     return !designates_lvalue(last);
 }

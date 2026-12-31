@@ -3410,7 +3410,7 @@ bool Parser::is_dependent(Type* t) {
     }
 }
 
-static bool int_constant(const Expr* e) { return e->kind == ExprKind::Int && !e->var && e->ty->is_integer(); }
+static bool int_constant(const Expr* e) { return e->kind == ExprKind::Int && !e->folded_var() && !e->is_fn_addr() && e->ty->is_integer(); }
 
 bool Parser::expand_pattern_arg(Vec<TArg>& v, bool value, const TParamDef* tp, bool in_parens, TemplateDef* td) {
     usize start = pos_, k = pos_;
@@ -4684,7 +4684,7 @@ Var* Parser::nttp_address_or_float_global(TemplateDef* td, usize i, Expr* e, usi
         bool paren = arg_at && toks_[arg_at].kind == Tok::LParen;
         if (!decl && arg_at && toks_[tp].kind == Tok::Ident && toks_[tp].sym == S_decltype
             && toks_[tp + 1].kind == Tok::LParen && toks_[tp + 2].kind == Tok::KwAuto
-            && (paren ? e->is_lvalue() || (e->kind == ExprKind::Int && e->var && e->var->global)
+            && (paren ? e->is_lvalue() || (e->folded_var() && e->folded_var()->global)
                       : e->is_lvalue() && e->kind != ExprKind::Var)) {
             decl = '&';
             cst = (e->ty->cv & Type::cv_const) || (e->kind != ExprKind::Deref && e->var && e->var->is_const);
@@ -4692,7 +4692,7 @@ Var* Parser::nttp_address_or_float_global(TemplateDef* td, usize i, Expr* e, usi
     }
     if (ref_param) *ref_param = decl != '&' ? 0 : cst ? ref_nttp_const : ref_nttp_mark;
     if (decl == '&' && e->kind == ExprKind::Var && e->var->global) return e->var;
-    if (decl == '&' && e->kind == ExprKind::Int && e->var && e->var->global) return e->var;
+    if (Var* v = e->folded_var(); decl == '&' && v && v->global) return v;
     if (e->kind == ExprKind::Var && e->var->global && e->var->is_const && e->ty->is_ptr() && e->var->crelocs().size() == 1
         && e->var->cdata().size() == target_ptr_size) {
         const Var::Reloc& r = e->var->crelocs()[0];
@@ -8178,8 +8178,8 @@ Expr* Parser::requires_expr(SrcLoc loc) {
                         Type* t = e->ty;
                         const Expr* q = (e->kind == ExprKind::Assign || e->kind == ExprKind::PreInc) && e->a ? e->a : e;
                         u8 ecv = (obj_const(q) ? Type::cv_const : 0) | (obj_vol(q) ? Type::cv_volatile : 0);
-                        bool folded = (e->kind == ExprKind::Int && e->var && !e->var->nttp)
-                            || e == vtmpl_const_expr_;
+                        const Var* fv = e->folded_var();
+                        bool folded = (fv && !fv->nttp) || e == vtmpl_const_expr_;
                         if (folded && (!e->var || e->var->is_const || (e->var->cv & Var::obj_const))) ecv |= Type::cv_const;
                         const Expr* last = comma_last(e);
                         bool lv_op = (e->kind == ExprKind::PreInc || e->kind == ExprKind::Assign || e->kind == ExprKind::Comma)

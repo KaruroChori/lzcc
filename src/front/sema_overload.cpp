@@ -1018,8 +1018,9 @@ bool Parser::obj_const(const Expr* e) const {
     switch (e->kind) {
         case ExprKind::Str: return true;
         case ExprKind::Int:
-            return e->var
-                && ((e->var->ty->kind != TypeKind::Ref && e->var->is_const) || (e->var->cv & Var::obj_const));
+            if (const Var* v = e->folded_var())
+                return (v->ty->kind != TypeKind::Ref && v->is_const) || (v->cv & Var::obj_const);
+            return false;
         case ExprKind::Var: return e->var->is_const && (e->var->const_agg || e->var->global);
         case ExprKind::Cond: return obj_const(e->b) || obj_const(e->c);
         case ExprKind::Comma: return obj_const(e->b);
@@ -1037,7 +1038,7 @@ int Parser::guide_added_const(const TemplateDef* g, const Vec<Expr*>& args) cons
         if (args[j]->kind == ExprKind::InitList || p->copy_in) continue;
         if (p->kind == TypeKind::Ref && !p->rref && !(p->pcv & Type::cv_const) && !lvalue_like(args[j])
             && args[j]->kind != ExprKind::FuncRef && args[j]->kind != ExprKind::Str
-            && !(args[j]->kind == ExprKind::Int && args[j]->var))
+            && !args[j]->folded_var())
             return -1;
         if (!(p->pcv & Type::cv_const)) continue;
         if (p->kind == TypeKind::Ref && !p->rref) n += !obj_const(args[j]);
@@ -1316,7 +1317,7 @@ usize Parser::const_dropped(Func* f, const Vec<Expr*>& args, usize skip) {
         if (p->rref) x = comma_last(x);
         if (p->kind != TypeKind::Ref || !obj_const(x)
             || (p->rref ? !x->xvalue && !(x->ty->is_struct() && (x->ty->cv & Type::cv_const))
-                        : x->xvalue || !(lvalue_like(x) || (x->kind == ExprKind::Int && x->var))))
+                        : x->xvalue || !(lvalue_like(x) || x->folded_var())))
             continue;
         if ((f->inst_of && !plain_inst_param(f, i, first)) || (f->cls && generic_lambdas_.contains(f->cls->sd))) continue;
         if ((p->base->kind == TypeKind::Array && (p->base->base->cv & Type::cv_const))) continue;

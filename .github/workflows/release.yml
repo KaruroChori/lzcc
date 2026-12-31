@@ -1,7 +1,8 @@
 # Builds and publishes precompiled lzcc binaries for every supported target when a v<version> tag matching
-# src/version.h is pushed, or when dispatched manually with a tag to backfill/repair an existing release. The
-# previous release's compiler builds lzcc from src/ (g++ when there is none or it fails); lzcc must then build
-# itself to the same bytes. Release checksums are generated from the built assets.
+# src/version.h is pushed, or when dispatched manually with a tag to backfill/repair an existing release. Manual
+# runs build the ref selected for the run (normally master); the tag input selects the release and must match
+# src/version.h there. The previous release's compiler builds lzcc from src/ (g++ when there is none or it fails);
+# lzcc must then build itself to the same bytes. Release checksums are generated from the built assets.
 name: release
 on:
   push:
@@ -10,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and upload (for example v0.5.3)"
+        description: "Release tag to build and upload (for example v0.5.6-1); must match src/version.h"
         required: true
         type: string
 permissions: {}
@@ -28,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.ref }}
       - name: Version
         id: version
         env:
@@ -55,7 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.ref }}
       - name: Version
         env:
           TAG: ${{ inputs.tag || github.ref_name }}

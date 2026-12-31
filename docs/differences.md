@@ -46,6 +46,7 @@ does not support gives one error (the few noted below throw at run time instead)
   needed. In a deferred statement `__builtin_frame_address` is that statement's own frame.
 - A narrowing conversion of a value that is not a constant (`int n{u}` with `unsigned u`) is a warning, as in GCC; with
   `-fstrict-std` it is an error, as in Clang.
+- No Objective-C or Objective-C++ yet, and no `-framework`.
 - No decimal floats, nested functions, `.intel_syntax` or `ms_abi`.
 - No `ifunc`, `target` multiversioning, `weakref` or `#pragma weak`.
 - No Clang `ext_vector_type`; GCC's `vector_size` works.

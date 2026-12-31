@@ -525,7 +525,7 @@ void Parser::run_derive() {
             d->qualified = ns_prefix(cur_ns_) + String(d->name);
         }
     }
-    if (!d && (deleted || deleted_fns_.contains(pa.target))) {
+    if (pa.deleted || (!d && (deleted || deleted_fns_.contains(pa.target)))) {
         error(pa.at, "plugin attribute `{}::{}` on `{}`, a deleted function", pl->name, attr_name,
               String(interner().name(pa.target)));
         return;
@@ -658,6 +658,7 @@ void Parser::run_derive() {
         for (usize i = fn->hidden; i < fn->ty->params.size(); ++i) populate(populate, fn->ty->params[i]);
     }
     Plugin::Out out;
+    out.plugin = pl;
     const char* hook_name = is_transform ? "transform" : "derive";
     diag_add_expansion(SrcLoc{pa.at.line, pa.at.col - 1}, pa.at, hook_name, pl->name, pa.at);
     if (is_transform)

@@ -26,6 +26,7 @@ There is a testsuite inherited from a different fork and further developed at [K
 | **Freestanding builds** | `-ffreestanding` works for those who are into that. |
 | **fast-math** | With several different subcommands to toggle indivual features. |
 | **C++26 reflections** | Not fully complete yet, but enough to cover all of my projects using reflections |
+| **JIT** | Just in time generation on linux for arm64 and amd64! |
 | **Daemonized service** | Share a `lzcc` server in the background to speed up jobs on small files considerably |
 | **Support of pragmas in plugin** | Plugins can claim `#pragma` / `_Pragma` names; the default plugin build includes a serial OpenMP stub. |
 | **Support for writing code in plugins** | Plugins can generate code. Check the [interpolate](./plugins/interp/example.cpp) to see what is possible. |

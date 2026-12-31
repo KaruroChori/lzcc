@@ -103,7 +103,7 @@ ftlc --module-object --forward-profile=assets/profiles/libc.forward -o mod.o mod
 
 ## Native object modes
 
-The low-level object modes are available from both `ftlc` and `lzcc`. Native object output is currently implemented for x86-64 Linux.
+The low-level object modes are available from both `ftlc` and `lzcc`. Native object output is implemented for x86-64 Linux; AArch64 Linux module objects and the in-memory JIT loader support scalar/pointer entry points, while full host ABI bridging for aggregates/varargs remains x86-64-only.
 
 | Flag | Purpose |
 |---|---|

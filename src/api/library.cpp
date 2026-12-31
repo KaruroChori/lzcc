@@ -43,6 +43,8 @@ bool api_artifact_sink(const char* path, StringView data, bool, void* user) {
 
 void reset_library_state() {
     using namespace Ftl;
+    memory_source_path = {};
+    memory_source_text = {};
     reset_cell_diagnostics();
     diag_set_text_sinks(nullptr, nullptr, nullptr);
     diag_capture(nullptr);
@@ -125,11 +127,15 @@ struct ApiCall {
     const lzcc_compile_callbacks* callbacks;
     bool capture_output;
     int result;
+    StringView memory_source_path;
+    StringView memory_source_text;
 };
 
 int run_api_call(void* p) {
     ApiCall* call = static_cast<ApiCall*>(p);
     reset_library_state();
+    Ftl::memory_source_path = call->memory_source_path;
+    Ftl::memory_source_text = call->memory_source_text;
     Ftl::diag_set_text_sinks(api_text_sink, api_output_sink, const_cast<lzcc_compile_callbacks*>(call->callbacks));
     if (call->capture_output) {
         Ftl::output_sink = api_artifact_sink;
@@ -147,7 +153,8 @@ int run_api_call(void* p) {
     return call->result;
 }
 
-int run_compile_storage(Vec<String>& storage, const lzcc_compile_callbacks* callbacks, bool capture_output) {
+int run_compile_storage(Vec<String>& storage, const lzcc_compile_callbacks* callbacks, bool capture_output,
+                        StringView memory_source_path = {}, StringView memory_source_text = {}) {
     Ftl::library_mode = true;
     Vec<char*> mutable_argv;
     mutable_argv.reserve(storage.size() + 1);
@@ -159,7 +166,7 @@ int run_compile_storage(Vec<String>& storage, const lzcc_compile_callbacks* call
     main_argc = static_cast<int>(storage.size());
     main_argv = mutable_argv.data();
 
-    ApiCall call{main_argc, mutable_argv.data(), callbacks, capture_output, 4};
+    ApiCall call{main_argc, mutable_argv.data(), callbacks, capture_output, 4, memory_source_path, memory_source_text};
     try {
         Ftl::run_with_large_stack(usize{256} << 20, run_api_call, &call);
     } catch (const Ftl::LibraryExit& e) {
@@ -171,6 +178,8 @@ int run_compile_storage(Vec<String>& storage, const lzcc_compile_callbacks* call
     main_argc = old_argc;
     main_argv = old_argv;
     Ftl::library_mode = false;
+    Ftl::memory_source_path = {};
+    Ftl::memory_source_text = {};
     Ftl::diag_set_text_sinks(nullptr, nullptr, nullptr);
     Ftl::diag_capture(nullptr);
     Ftl::output_sink = nullptr;
@@ -228,8 +237,18 @@ extern "C" int LZCC_API_EXPORT("lzcc_compile") lzcc_compile(
         return 2;
     if (request->capture_output && (!callbacks || !callbacks->artifact)) return 2;
 
+    String memory_source_name;
+    StringView memory_source_path, memory_source_text;
+    if (request->source_text) {
+        memory_source_name = request->source_name && *request->source_name ? request->source_name : "<memory>";
+        memory_source_path = memory_source_name;
+        memory_source_text = request->source_text;
+    }
+
     Vec<String> storage;
     storage.emplace_back("ftlc");
+    if (request->emit_function && *request->emit_function)
+        push_joined(storage, "--emit-function=", request->emit_function);
     for (size_t i = 0; i < request->flag_count; ++i) storage.emplace_back(request->flags[i]);
     if (request->optimization && *request->optimization) storage.emplace_back(request->optimization);
     if (request->debug) storage.emplace_back("-g");
@@ -268,9 +287,10 @@ extern "C" int LZCC_API_EXPORT("lzcc_compile") lzcc_compile(
         storage.emplace_back(request->output);
     }
     for (size_t i = 0; i < request->source_count; ++i) storage.emplace_back(request->sources[i]);
+    if (!memory_source_path.empty()) storage.emplace_back(memory_source_name);
     for (size_t i = 0; i < request->library_count; ++i)
         push_joined(storage, "-l", request->libraries[i]);
     for (size_t i = 0; i < request->link_flag_count; ++i) storage.emplace_back(request->link_flags[i]);
 
-    return run_compile_storage(storage, callbacks, request->capture_output != 0);
+    return run_compile_storage(storage, callbacks, request->capture_output != 0, memory_source_path, memory_source_text);
 }

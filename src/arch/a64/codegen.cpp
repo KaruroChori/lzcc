@@ -4552,12 +4552,11 @@ static void emit_relocate(FuncCode& out, const StartFixups& need, u32 align) {
 void Executable::begin(IR::Module& m) {
     m_ = &m;
     if (!opts_.emit_function.empty()) return;
+    pie_output = target_os_macos || opts_.pie || Ftl::pic || Ftl::native_object;
     if (Ftl::freestanding) {
         s_->tcb = add_tcb_global(m);
         return;
     }
-    A64Asm& a = s_->entry.a;
-    pie_output = target_os_macos || opts_.pie;
     Function* exit_fn = find_function(m, "__ftl_exit");
     s_->tcb = add_tcb_global(m);
     tls_bound = 64;
@@ -4569,6 +4568,8 @@ void Executable::begin(IR::Module& m) {
         lse_global = i32(m.globals.size());
         m.globals.push_back(std::move(lse));
     }
+    if (Ftl::module_object || Ftl::runtime_object) return;
+    A64Asm& a = s_->entry.a;
     if constexpr (target_os_macos) {
         if (native_libc) {
             a.ins(ldstp(false, false, 3, 29, 30, SP, -48));

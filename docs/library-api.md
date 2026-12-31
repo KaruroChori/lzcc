@@ -41,9 +41,10 @@ The return value uses the compiler's exit statuses:
 The call does not call `exit` or terminate the host. Diagnostics that would go to stderr are passed to
 `callbacks->diagnostic`; output that would go to stdout (for example from `-E`) is passed to
 `callbacks->output`. A `NULL` callback writes to the corresponding standard stream. `callbacks` itself
-may be `NULL`.
+may be `NULL`, except when `capture_output` is set, which requires `callbacks->artifact`.
 
-`lzcc_compile_abi_version()` returns `LZCC_COMPILE_ABI_VERSION`.
+`lzcc_compile_abi_version()` returns `LZCC_COMPILE_ABI_VERSION`. Check that it matches the header's
+version before calling `lzcc_compile`; the request layout is versioned with the ABI.
 
 C++ callers can include `<lzcc/compile.hpp>`, which provides `lzcc::compile(argv)` and returns a
 `CompileResult` containing the status, captured diagnostics and captured stdout:
@@ -80,8 +81,7 @@ int status = lzcc_compile(&request, &callbacks);
 ```
 
 Set `capture_output = 1` to suppress the output file and receive its bytes through
-`callbacks.artifact` instead. This is the basis for compiling to memory or feeding generated
-modules into a JIT. `CompileResult::artifact` exposes the same path in C++:
+`callbacks.artifact` instead. `CompileResult::artifact` exposes the same path in C++:
 
 ```cpp
 lzcc::CompileRequest request;
@@ -89,8 +89,110 @@ request.add_source("main.cpp");
 request.optimization = "-O3";
 request.capture_output = true;
 auto result = lzcc::compile(request);
-// result.artifact holds the executable/module/object bytes
+// result.artifact holds the output bytes for the chosen mode
 ```
+
+The artifact format depends on the output mode: a normal compile returns the executable or module,
+`compile_only` returns an object, and `--native-object`/`--module-object` in `flags` produce ELF
+objects. With `capture_output = 1`, `-E`/`preprocess` output also goes to `artifact` rather than
+`callbacks->output`.
+
+### In-memory sources
+
+For generated code, set `source_text` instead of writing a temporary file. `source_name` is optional
+and is used in diagnostics and for resolving relative includes; it defaults to `"<memory>"`.
+
+```c
+lzcc_compile_request request = {0};
+request.source_text = "double square(double x) { return x * x; }";
+request.source_name = "generated.c";
+request.optimization = "-O3";
+request.capture_output = 1;
+// compile_request(&request, ...) compiles generated.c without touching disk
+```
+
+The C++ wrapper has `request.set_source_text(source, name)`. A `source_text` source is compiled in
+addition to any paths in `sources`.
+
+### Raw functions for JIT
+
+Set `emit_function` to compile one function to a self-contained machine-code buffer. On x86-64 the
+function entry is at offset 0; constant-pool data referenced by RIP-relative operands is appended to
+the buffer after the code and the displacements are patched. Map the whole artifact as executable
+and readable, then cast the base address to the function's signature:
+
+```cpp
+lzcc::CompileRequest request;
+request.set_source_text(
+    "double eval(double x, double y) { return x * x + 3.0 * y - 1.0; }",
+    "calc.c");
+request.set_emit_function("eval");
+request.optimization = "-O3";
+request.capture_output = true;
+auto result = lzcc::compile(request);
+// mmap(result.artifact) and call it as double (*)(double, double)
+```
+
+The function must not need calls, external data, TLS, or assembly relocations. AArch64 currently
+supports only relocation-free functions. `emit_function` can be combined with `freestanding` to skip
+the hosted runtime. This check does not validate ABI compatibility, pointer use, or runtime
+assumptions; the caller supplies the correct signature and keeps the mapped memory alive while the
+function is in use.
+
+### Native JIT modules
+
+`lzcc_jit_compile` is the full in-memory native JIT path (x86-64 and AArch64 Linux). It compiles a
+structured request into a relocatable native module, maps its text/rodata/data with the right
+`mprotect` permissions, applies relocations, resolves runtime/host imports, runs module initializers,
+and returns an owned `lzcc_jit_image`:
+
+```c
+static void* resolve_symbol(const char* name, void* user) {
+    // Optional custom resolution; return NULL to fall back to host/runtime lookup.
+    return NULL;
+}
+
+lzcc_jit_image* image = NULL;
+lzcc_compile_request request = {0};
+request.source_text =
+    "#include <math.h>\n"
+    "double eval(double x) { return sin(x) + sqrt(fabs(x)); }\n";
+request.source_name = "eval.c";
+request.optimization = "-O3";
+
+int status = lzcc_jit_compile(&request, resolve_symbol, NULL, &callbacks, &image);
+if (status == 0) {
+    double (*eval)(double) = (double (*)(double))lzcc_jit_lookup(image, "eval");
+    double y = eval(1.5);
+    lzcc_jit_destroy(image);
+}
+```
+
+The C++ wrapper provides `lzcc::jit_compile(request, resolve, resolve_user)`, returning a
+`JitResult` with `status`, `diagnostics`, `output`, and a movable `lzcc::JitImage`:
+`result.image.lookup("eval")`, `result.image.valid()`, `result.image.reset()`.
+
+Unlike the leaf-only `emit_function` path, JIT modules support:
+
+- calls to lzcc runtime functions (for example `__ftlc_rt_sin`, `__ftlc_rt_strlen`, `__ftlc_rt_puts`);
+- constant pools, `.rodata`, writable globals, strings, and common symbols;
+- multiple functions, helper calls, function-pointer tables, and internal relocations;
+- host-callable scalar/pointer entry points generated by the native module-object backend
+  (full aggregate and varargs host ABI bridging is x86-64-only for now);
+- `.init_array` initializers;
+- runtime page-size-aware layout and protection (including 64 KiB AArch64 Linux pages).
+
+Undefined symbols are first passed to the optional resolver callback, then looked up with
+`dlsym(RTLD_DEFAULT)` and common `libftlc.so` locations (`libftlc.so`, `$LZCC_RUNTIME_DIR/libftlc.so`,
+or the runtime already loaded as a dependency of the library). For runtime-heavy modules ensure the
+host has `libftlc.so` available, or supply a resolver. Forwarded symbols (`--forward-symbol=sin=sin`)
+appear as their host names and can resolve to host libc/libm through the same path.
+
+Current limitations: thread-local storage relocations are rejected; module finalizers
+(`.fini_array`) are not run on destroy yet, so keep runtime resources referenced by the module alive
+until `lzcc_jit_destroy`; and the compiled code is limited to the relocation subset emitted by lzcc
+native objects (x86-64 `PC32`/`PLT32`/`GOTPCREL`/absolute relocations, or AArch64
+`ADRP`/`ADD_LO12`/`CALL26`/`ABS64` relocations).
 
 For WebAssembly or other targets that take linker exports, use `request.exports` and
 `request.max_memory`; they become `-Wl,--export=...` and `-Wl,--max-memory=...`.
@@ -101,11 +203,24 @@ A native shared library can be built from the unity source with `LZCC_LIBRARY` d
 the compiler's `main`:
 
 ```sh
-g++ -std=c++23 -O2 -fPIC -shared -DLZCC_LIBRARY -Isrc -Ibuild/gen src/unity.cpp -o liblzcc.so
+g++ -std=c++23 -O2 -fPIC -shared -DLZCC_LIBRARY -Isrc -Ibuild/gen src/unity.cpp -o liblzcc.so -ldl
 ```
 
 The generated `build/gen` files are the same ones used by the normal bootstrap build (`mkembed` and
 `mkimage`); see [Building from source](build.md).
+
+The optional `-ldl` is needed on older glibc releases for the JIT symbol resolver.
+
+On x86-64 Linux, `lzcc` can also build the shared library itself once `build/gen` is current; the
+compiler's unity build uses non-local polymorphic classes, so the C++ object-mode override is needed:
+
+```sh
+LZCC_RUNTIME_DIR="$PWD/cache" lzcc --allow-cross-tu-virtual -std=c++23 -O2 \
+    -fPIC -shared -DLZCC_LIBRARY -Isrc -Ibuild/gen src/unity.cpp -o liblzcc.so
+```
+
+The library links against the cached `libftlc.so` in `LZCC_RUNTIME_DIR`; add that directory to the
+host library search path (or `-Wl,-rpath`) when linking against it.
 
 For WebAssembly, compile the same source as a WASI reactor module. The API functions carry
 `export_name` attributes, so they are exported from the module:

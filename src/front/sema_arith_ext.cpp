@@ -1054,7 +1054,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
         fp_raw_.insert(sig_key(to->base));
         const Expr* v = e;
         while (v->kind == ExprKind::Cast) v = v->a;
-        if (v->kind != ExprKind::Int || v->var || (v->ival > 0 && v->ty->kind == TypeKind::Ptr))
+        if (v->kind != ExprKind::Int || v->folded_var() || v->is_fn_addr() || (v->ival > 0 && v->ty->kind == TypeKind::Ptr))
             fp_cast_from_[String()].insert(sig_key(to->base));
     }
     if (to->kind == TypeKind::Ptr && e->ty->kind == TypeKind::Ptr && e->ty->base && e->ty->base->kind == TypeKind::Ptr
@@ -1497,7 +1497,7 @@ Expr* Parser::promote_vararg(Expr* e) {
 }
 
 Var* Parser::folded_object(Expr* e) {
-    Var* v = e->kind == ExprKind::Int ? e->var : nullptr;
+    Var* v = e->folded_var();
     if (!cxx() || !v || !v->const_init || v->is_temp || !same_type(Types::unqual(e->ty), Types::unqual(v->ty)))
         return nullptr;
     if (v->global) return v->has_init ? v : nullptr;

@@ -54,7 +54,7 @@ void Parser::check_enum_conv(Expr* e, Type* to) {
     if (!d || d->key.empty() || d->anon) return;
     if (in_template_code()
         && (in_pattern_ || class_inst_depth_ || !fn_ || !fn_->inst_depth || in_runtime() || soft_depth > 0
-            || !((e->kind == ExprKind::Int && !e->var) || e->kind == ExprKind::Float)))
+            || !((e->kind == ExprKind::Int && !e->folded_var() && !e->is_fn_addr()) || e->kind == ExprKind::Float)))
         return;
     Type* f = Types::unqual(e->ty);
     if (f == t || !(f->is_arith() || f->is_enum || is_rt_scalar(f))) return;

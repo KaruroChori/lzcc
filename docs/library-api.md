@@ -41,9 +41,10 @@ The return value uses the compiler's exit statuses:
 The call does not call `exit` or terminate the host. Diagnostics that would go to stderr are passed to
 `callbacks->diagnostic`; output that would go to stdout (for example from `-E`) is passed to
 `callbacks->output`. A `NULL` callback writes to the corresponding standard stream. `callbacks` itself
-may be `NULL`.
+may be `NULL`, except when `capture_output` is set, which requires `callbacks->artifact`.
 
-`lzcc_compile_abi_version()` returns `LZCC_COMPILE_ABI_VERSION`.
+`lzcc_compile_abi_version()` returns `LZCC_COMPILE_ABI_VERSION`. Check that it matches the header's
+version before calling `lzcc_compile`; the request layout is versioned with the ABI.
 
 C++ callers can include `<lzcc/compile.hpp>`, which provides `lzcc::compile(argv)` and returns a
 `CompileResult` containing the status, captured diagnostics and captured stdout:
@@ -80,8 +81,7 @@ int status = lzcc_compile(&request, &callbacks);
 ```
 
 Set `capture_output = 1` to suppress the output file and receive its bytes through
-`callbacks.artifact` instead. This is the basis for compiling to memory or feeding generated
-modules into a JIT. `CompileResult::artifact` exposes the same path in C++:
+`callbacks.artifact` instead. `CompileResult::artifact` exposes the same path in C++:
 
 ```cpp
 lzcc::CompileRequest request;
@@ -89,8 +89,55 @@ request.add_source("main.cpp");
 request.optimization = "-O3";
 request.capture_output = true;
 auto result = lzcc::compile(request);
-// result.artifact holds the executable/module/object bytes
+// result.artifact holds the output bytes for the chosen mode
 ```
+
+The artifact format depends on the output mode: a normal compile returns the executable or module,
+`compile_only` returns an object, and `--native-object`/`--module-object` in `flags` produce ELF
+objects. With `capture_output = 1`, `-E`/`preprocess` output also goes to `artifact` rather than
+`callbacks->output`.
+
+### In-memory sources
+
+For generated code, set `source_text` instead of writing a temporary file. `source_name` is optional
+and is used in diagnostics and for resolving relative includes; it defaults to `"<memory>"`.
+
+```c
+lzcc_compile_request request = {0};
+request.source_text = "double square(double x) { return x * x; }";
+request.source_name = "generated.c";
+request.optimization = "-O3";
+request.capture_output = 1;
+// compile_request(&request, ...) compiles generated.c without touching disk
+```
+
+The C++ wrapper has `request.set_source_text(source, name)`. A `source_text` source is compiled in
+addition to any paths in `sources`.
+
+### Raw functions for JIT
+
+Set `emit_function` to compile one function to a self-contained machine-code buffer. On x86-64 the
+function entry is at offset 0; constant-pool data referenced by RIP-relative operands is appended to
+the buffer after the code and the displacements are patched. Map the whole artifact as executable
+and readable, then cast the base address to the function's signature:
+
+```cpp
+lzcc::CompileRequest request;
+request.set_source_text(
+    "double eval(double x, double y) { return x * x + 3.0 * y - 1.0; }",
+    "calc.c");
+request.set_emit_function("eval");
+request.optimization = "-O3";
+request.capture_output = true;
+auto result = lzcc::compile(request);
+// mmap(result.artifact) and call it as double (*)(double, double)
+```
+
+The function must not need calls, external data, TLS, or assembly relocations. AArch64 currently
+supports only relocation-free functions. `emit_function` can be combined with `freestanding` to skip
+the hosted runtime. This check does not validate ABI compatibility, pointer use, or runtime
+assumptions; the caller supplies the correct signature and keeps the mapped memory alive while the
+function is in use.
 
 For WebAssembly or other targets that take linker exports, use `request.exports` and
 `request.max_memory`; they become `-Wl,--export=...` and `-Wl,--max-memory=...`.

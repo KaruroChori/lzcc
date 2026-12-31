@@ -48,6 +48,9 @@ struct CompileRequest {
     bool preprocess = false;
     bool assembly = false;
     bool capture_output = false;
+    std::string source_text;
+    std::string source_name;
+    std::string emit_function;
 
     CompileRequest& add_source(std::string source) {
         sources.push_back(std::move(source));
@@ -67,6 +70,15 @@ struct CompileRequest {
     }
     CompileRequest& add_link_flag(std::string flag) {
         link_flags.push_back(std::move(flag));
+        return *this;
+    }
+    CompileRequest& set_source_text(std::string text, std::string name = "<memory>") {
+        source_text = std::move(text);
+        source_name = std::move(name);
+        return *this;
+    }
+    CompileRequest& set_emit_function(std::string name) {
+        emit_function = std::move(name);
         return *this;
     }
 };
@@ -155,6 +167,9 @@ inline CompileResult compile(const CompileRequest& request) {
     raw.preprocess = request.preprocess;
     raw.assembly = request.assembly;
     raw.capture_output = request.capture_output;
+    raw.source_text = request.source_text.empty() ? nullptr : request.source_text.c_str();
+    raw.source_name = request.source_name.empty() ? nullptr : request.source_name.c_str();
+    raw.emit_function = request.emit_function.empty() ? nullptr : request.emit_function.c_str();
 
     lzcc_compile_callbacks callbacks = detail::make_callbacks(&result);
     result.status = lzcc_compile(&raw, &callbacks);

@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define LZCC_COMPILE_ABI_VERSION 2u
+#define LZCC_COMPILE_ABI_VERSION 3u
 
 // Receives a chunk of text or output bytes. `data` is only valid for the
 // duration of the call.
@@ -65,6 +65,18 @@ typedef struct lzcc_compile_request {
     int preprocess;
     int assembly;
     int capture_output;  // deliver the main output to callbacks->artifact
+
+    // In-memory source text, compiled in addition to `sources` (if any).
+    // `source_name` is optional and is used in diagnostics and for resolving
+    // relative includes; it defaults to "<memory>". NUL-terminated.
+    const char* source_text;
+    const char* source_name;
+    // Emit the raw machine code of one function instead of a normal output.
+    // On x86-64 the artifact starts with the function at offset 0; constant
+    // pool data referenced by the function is appended and RIP-relative
+    // references are patched. Calls, external data, TLS, and asm relocations
+    // are rejected.
+    const char* emit_function;
 } lzcc_compile_request;
 
 // Returns LZCC_COMPILE_ABI_VERSION.

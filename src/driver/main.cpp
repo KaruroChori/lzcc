@@ -626,8 +626,8 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "\tbuild at -O0 and -O3, run both, compare their\n"
      "\toutput (different output usually means undefined\n"
      "\tbehavior)\n"
-#if defined(FTL_ARCH_A64)
-     "--emit-function=<name>\twrite one function's raw ARM64 code to -o <file>\n"
+#if defined(FTL_ARCH_A64) || defined(FTL_ARCH_X64)
+     "--emit-function=<name>\twrite one function's raw machine code to -o <file>\n"
 #endif
      "--facts=<file>\twrite the optimizer's decisions (inlining,\n"
      "\tvectorizing) to <file> as JSON\n"},
@@ -1411,7 +1411,7 @@ Options parse_args(int argc, char** argv) {
             o.predefs += "#define " + name + " " + val + (val.ends_with('\\') ? "\n\n" : "\n");
         } else if (a == "--time") o.time_phases = true;
         else if (a == "--time=json") o.time_json = true;
-#if defined(FTL_ARCH_A64)
+#if defined(FTL_ARCH_A64) || defined(FTL_ARCH_X64)
         else if (a.starts_with("--emit-function=")) {
             o.emit_function = a.substr(sizeof("--emit-function=") - 1);
             if (o.emit_function.empty()) option_error("--emit-function requires a function name");
@@ -3955,7 +3955,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                 entry = f;
                 break;
             }
-        if (opt.native_object) {
+        if (opt.native_object || !opt.emit_function.empty()) {
             for (Func* f : prog.funcs)
                 if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit
                     && !contains(prog.roots, f))

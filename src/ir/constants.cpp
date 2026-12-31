@@ -505,6 +505,7 @@ void fold_unwritten_globals(Module& m) {
         if (name == "environ" || name == "__ftl_envp" || name == "__ftl_tls_info" || name == "__ftl_dl_dlsym"
             || name == "__ftl_native_fns")
             written[g] = taken[g] = 1;
+        if (glibc_bridge && name == "__ftl_glibc_bridge_dlsym") written[g] = taken[g] = 1;
         if (m.globals[g].imported) written[g] = taken[g] = 1;
         if (m.globals[g].readonly) written[g] = 0;
         if (m.globals[g].external || m.globals[g].exported) written[g] = taken[g] = 1;

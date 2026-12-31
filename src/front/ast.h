@@ -859,6 +859,7 @@ struct Program {
     UnorderedSet<const Func*> by_address;    // Parser::call_by_address
     Func *native_enter = nullptr, *native_leave = nullptr, *native_no_fn = nullptr;
     UnorderedMap<const Func*, u32> asm_names;
+    Vec<Pair<Func*, Func*>> callbacks;
 
     Var* exc_active = nullptr;
     Var* exc_parked = nullptr;

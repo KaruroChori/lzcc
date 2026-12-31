@@ -2968,6 +2968,7 @@ static void mark_reachable(Module& m, const Vec<Vec<Function*>>& callees, const 
         f->reachable = f == m.main || f->name == "__ftl_exit"
             || (!target_start_hook.empty() && f->name == target_start_hook)
             || (stack_protector && (f->name == "__stack_chk_fail" || f->name == "__ftl_ssp_init"))
+            || (glibc_bridge && f->name == "__ftl_glibc_bridge_start")
             || (!m.main && !f->is_runtime && !(f->attrs & FnAttr::Internal))
             || !f->section.empty()
             || (Ftl::external_runtime && !Ftl::runtime_object && !f->is_runtime
@@ -2987,6 +2988,7 @@ static void mark_reachable(Module& m, const Vec<Vec<Function*>>& callees, const 
                     if (f->name == r.func_name) visit(f);
     for (Function* f : m.fn_entries)
         if (f) visit(f);
+    for (const auto& [address, f] : m.callbacks) visit(f);
   again:
     while (!work.empty()) {
         Function* f = take_back(work);

@@ -587,6 +587,12 @@ class Lowerer {
         if (!prog.host_names.empty())
             lower_host_names(prog, mod,
                              [](const Func* f) { return f->lower_node ? LowerShared::node_of(f).irf : nullptr; });
+        for (auto [address, f] : prog.callbacks)
+            if (address->lower_node && f->lower_node)
+                mod.callbacks.push_back({LowerShared::node_of(address).irf, LowerShared::node_of(f).irf});
+        auto elsewhere = [&](const Function* f) {
+            return mod.host_imports.contains(f) || any_of(mod.callbacks, [&](const auto& c) { return c.first == f; });
+        };
         if (prog.large_strings) [[unlikely]]
             for (usize k = 0; k < mod.strings.size(); ++k)
                 if (mod.strings[k].capacity() >= Program::large_string && !mod.string_used[k])
@@ -601,7 +607,7 @@ class Lowerer {
                 irf->undefined = true;
                 continue;
             }
-            if (uncallable.contains(g)) {
+            if (uncallable.contains(g) && !elsewhere(irf)) {
                 trap_body(irf);
                 mod.funcs.push_back(irf);
                 continue;
@@ -616,7 +622,7 @@ class Lowerer {
             constexpr StringView libc = "__ftl_libc_";
             if (native_object && g->runtime && irf->name.starts_with(libc))
                 mod.host_imports[irf].second = irf->name.substr(libc.size());
-            if (mod.host_imports.contains(irf)) continue;
+            if (elsewhere(irf)) continue;
             opts.undefined->push_back({g, u, irf});
         }
         if (Ftl::external_runtime) {
@@ -635,7 +641,7 @@ class Lowerer {
             }
             mod.runtime_exit = ef;
         }
-        if (raw_function_pointers())
+        if (raw_function_pointers() || glibc_bridge)
             lower_jit_names(prog, mod,
                             [](const Func* f) { return f->lower_node ? LowerShared::node_of(f).irf : nullptr; }, undefined);
         erase_if(*opts.undefined, [](const UndefinedUse& u) { return !u.irf->undefined; });
@@ -3709,6 +3715,7 @@ class Lowerer {
                         : a->ty->kind == TypeKind::Float && callee->is_runtime && callee->name == "__ftl_fnptr_raw";
                     if (f32 && v->ty == Ty::F64)
                         v = to_f32(v);
+                    if (raw_call && k && v->ty == Ty::F64 && a->ty->is_float() && a->ty->size == 4) v = to_f32(v);
                     c->ops.push_back(v);
                 }
                 if (c_varargs) {

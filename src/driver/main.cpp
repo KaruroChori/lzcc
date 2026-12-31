@@ -231,6 +231,7 @@ struct LinkFlags {
     bool ssp = false, ssp_strong = false, ssp_all = false;
     bool dlopen = false;
     bool hardened = false;
+    bool glibc_bridge = false;
     bool common = false;
     bool frame_pointer = false;
     bool pie = false;
@@ -342,9 +343,12 @@ struct Options {
     String p1689_file, p1689_target;
     String plugin_out;
     String profile, pgo_train;
+    String explicit_pie;
     int opt_level = 0;
     u32 quote_count = 0;
     u32 system_from = 0;
+    bool explicit_static = false;
+    bool no_glibc_bridge = false;
     bool level_default = false;
     bool level_given = false;
     bool deps_only = false;
@@ -530,9 +534,9 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-MD, -MMD\talso write make dependencies (.d), as gcc does\n"
      "-MF -MT -MQ -MP\tthe dependency file's name, targets, phony rules\n"
      "-l<name>, -L<dir>\tlink lib<name>.a, made by ftlc, from <dir>; -lm,\n"
-     "\t-lpthread, -lstdc++ need nothing\n"
+     "\t-lpthread, -ldl, -lstdc++ need nothing\n"
      "-Wl,<options>\tlinker options: -l, -L and, on Linux, -pie, -no-pie\n"
-     "-static, -s\thave no effect: FTLC's programs are static\n"
+     "-static, -s\thave no effect (static unless -fdlopen)\n"
      "-pie\tload the program at a random address (Linux)\n"
      "--cache\treuse the results of unchanged compiles\n"
      "\t(FTLC_CACHE=1: always)\n"
@@ -678,6 +682,9 @@ String target_topic() {
                "-Wl,--export=<name>\texport the function <name> from the module\n") +
             (Ftl::target_ptr_size == 8 ? "\tthe engine needs memory64, simd128 and (-O3) tail calls\n"
                                        : "\tthe engine needs simd128 and (-O3) tail calls\n"));
+    if (Ftl::target_has_glibc_bridge)
+        t += "-fdlopen\tstart through glibc's loader, so that dlopen works\n"
+             "\t(experimental)\n";
     t += "-fsanitize=undefined\tcheck for undefined behavior while the program\n"
          "\truns (gcc's checks and names)\n"
          "-ftrapv\tsigned overflow ends the program\n"
@@ -1024,6 +1031,7 @@ Options parse_args(int argc, char** argv) {
     bool level_given = false;
     bool ssp_given = false;
     String wl_export;
+    String pie_flag, static_flag;
     String pic_option;
     bool trapv = false;
     i64 cxx_year = 0;
@@ -1204,10 +1212,10 @@ Options parse_args(int argc, char** argv) {
                     if (e > ns) o.dylibs.push_back(a.substr(ns, e - ns));
                     continue;
                 }
-                if (Ftl::target_can_pie && (flag == "-pie" || flag == "--pie" || flag == "-static-pie" || flag == "-pic-executable" || flag == "--pic-executable")) o.link.pie = true;
+                if (Ftl::target_can_pie && (flag == "-pie" || flag == "--pie" || flag == "-static-pie" || flag == "-pic-executable" || flag == "--pic-executable")) o.link.pie = true, pie_flag = a;
                 if (Ftl::target_can_pie && (flag == "-no-pie" || flag == "--no-pie")) o.link.pie = false;
                 if (flag == "-shared" || flag == "--shared" || flag == "-Bshareable")
-                    option_error("'%s': FTLC does not support shared libraries (it writes static executables)", a.c_str());
+                    option_error("'%s': FTLC does not build shared libraries (it writes executables only)", a.c_str());
                 if (Ftl::target_os_windows && (stack_size || flag == "--stack" || flag.starts_with("--stack="))) {
                     String n(stack_size ? flag : flag.substr(min<usize>(8, flag.size())));
                     stack_size = flag == "--stack";
@@ -1290,10 +1298,11 @@ Options parse_args(int argc, char** argv) {
             o.link.ssp_all = a == "-fstack-protector-all";
             if (!Ftl::target_has_stack_protector && a[2] != 'n' && !contains(ignored_hardening, a))
                 ignored_hardening.push_back(a);
-        } else if (a == "-fdlopen" || a == "-fno-dlopen") {
-            o.link.dlopen = a == "-fdlopen";
-            if (o.link.dlopen && !Ftl::target_has_dlopen)
+        } else if (f_switch("dlopen", o.link.glibc_bridge)) {
+            o.no_glibc_bridge = !o.link.glibc_bridge;
+            if (o.link.glibc_bridge && !Ftl::target_has_glibc_bridge && !Ftl::target_loads_libraries)
                 option_error("FTLC does not support '%s' on this target", a.c_str());
+            o.link.glibc_bridge &= Ftl::target_has_glibc_bridge;
         } else if (a == "-fhardened") o.link.hardened = true;
         else if (a.starts_with("-fsanitize") || a.starts_with("-fno-sanitize"))
             sanitize_option(a);
@@ -1373,12 +1382,14 @@ Options parse_args(int argc, char** argv) {
                                             || a == "-mno-avx256-split-unaligned-load"
                                             || a == "-mno-avx256-split-unaligned-store")))
             continue;
-        else if (Ftl::target_can_pie && (a == "-pie" || a == "-static-pie" || a == "-no-pie")) o.link.pie = a[1] != 'n';
+        else if (Ftl::target_can_pie && (a == "-pie" || a == "-static-pie" || a == "-no-pie")) o.link.pie = a[1] != 'n', pie_flag = a;
         else if ((a == "-pie" || a == "-static-pie") && !Ftl::target_os_macos)
             note_no_effect(a + " has no effect: FTLC's executables load at a fixed address");
         else if (a.starts_with("-g") || a == "-pipe" || a.starts_with("-pedantic") || a == "-m64" || a == "-rdynamic"
-                 || a == "-no-pie" || a.starts_with("-static"))
+                 || a == "-no-pie" || a.starts_with("-static")) {
+            if (a == "-static") static_flag = a;
             continue;
+        }
         else if (a.starts_with("-x") && (a.size() > 2 || i + 1 < argc)) {
             String l = a.size() > 2 ? a.substr(2) : String(argv[++i]);
             if (l == "c" || l == "c-header" || l == "cpp-output") o.lang = Options::Lang::C;
@@ -1535,7 +1546,7 @@ Options parse_args(int argc, char** argv) {
         else if (a == "--param" && i + 1 < argc) ++i;
         else if (a.starts_with("--param=")) continue;
         else if (a == "-shared")
-            option_error("'%s': FTLC does not support shared libraries (it writes static executables)",
+            option_error("'%s': FTLC does not build shared libraries (it writes executables only)",
                          a.c_str());
         else if (a == "-pg" || a == "--coverage")
             option_error("'%s': FTLC does not support profiling or coverage",
@@ -1567,6 +1578,12 @@ Options parse_args(int argc, char** argv) {
     if (o.link.wrapv) Ftl::sanitize.checks &= ~(Ftl::SanSignedOverflow | Ftl::SanShiftBase);
     else if (trapv) Ftl::sanitize.checks |= Ftl::SanSignedOverflow, Ftl::sanitize.abort |= Ftl::SanSignedOverflow;
     if (o.link.hardened && !ssp_given) o.link.ssp_strong = true;
+    o.explicit_static = !static_flag.empty();
+    if (o.link.pie) o.explicit_pie = pie_flag;
+    if (o.link.glibc_bridge && o.link.pie)
+        note_no_effect(pie_flag + " has no effect with -fdlopen: the program loads at a fixed address");
+    if (o.link.glibc_bridge && !static_flag.empty())
+        note_no_effect("-static has no effect with -fdlopen: the program is a dynamic executable that glibc's loader starts");
     if (!pic_option.empty() && !o.link.pie && !Ftl::target_os_macos)
         note_no_effect(pic_option + (Ftl::target_can_pie ? " only defines its macros: -pie makes a position-independent executable"
                                                          : " has no effect: FTLC's executables load at a fixed address"));
@@ -1621,7 +1638,7 @@ Options parse_args(int argc, char** argv) {
     if (Ftl::target_os_unix && !o.native_object && !wl_export.empty())
         option_error("'%s' is an option for WebAssembly%s", wl_export.c_str(),
                      Ftl::target_native_object ? " and --native-object" : ": this ftlc does not write WebAssembly");
-    if (o.native_object && o.link.dlopen)
+    if (o.native_object && o.link.glibc_bridge)
         option_error("--native-object cannot be combined with -fdlopen (dlopen is the system's there)");
     if (o.freestanding && !(Ftl::target_os_linux || Ftl::target_os_wasi))
         option_error("freestanding is not implemented for %s yet (supported: x86-64/AArch64 Linux and WebAssembly)", Ftl::target_name().c_str());
@@ -1643,7 +1660,9 @@ Options parse_args(int argc, char** argv) {
         }
 #endif
         if (by_ext && (base.ends_with(".so") || base.contains(".so.") || base.ends_with(".dylib")))
-            Ftl::fatal("'%s': FTLC does not support shared libraries", o.inputs[k]);
+            Ftl::fatal("'%s': FTLC does not link shared libraries%s", o.inputs[k],
+                       Ftl::target_has_glibc_bridge ? "; a program built with -fdlopen can open one with dlopen"
+                       : Ftl::target_loads_libraries ? "; a program can open one with dlopen" : "");
     }
 #if defined(__ftl_windows__)
     if (o.output_set && !o.compile_only && !o.assembly && !o.preprocess && !o.syntax_only
@@ -2315,7 +2334,7 @@ constexpr LinkFlagField link_flag_fields[] = {
     {"uchar", &LinkFlags::unsigned_char, false}, {"debug", &LinkFlags::debug, false},
     {"ssp", &LinkFlags::ssp, false},             {"sspstrong", &LinkFlags::ssp_strong, false},
     {"sspall", &LinkFlags::ssp_all, false},      {"hardened", &LinkFlags::hardened, false},
-    {"common", &LinkFlags::common, false},       {"dlopen", &LinkFlags::dlopen, false},
+    {"common", &LinkFlags::common, false},       {"dlopen", &LinkFlags::dlopen, false},       {"glibcbridge", &LinkFlags::glibc_bridge, false},
     {"fp", &LinkFlags::frame_pointer, false},
 };
 
@@ -2339,6 +2358,7 @@ void code_flags(const Options& opt) {
     Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
     Ftl::rounding_math = l.rounding_math;
     Ftl::dynamic_loading = l.dlopen;
+    Ftl::glibc_bridge = l.glibc_bridge;
     Ftl::fast_math = {l.finite_math, l.associative_math, l.reciprocal_math, l.signed_zeros,
                       l.no_math_errno, l.no_trapping_math, l.fp_contract};
 }
@@ -3579,6 +3599,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                 opt.link.fp_contract = u.link.fp_contract ? max(opt.link.fp_contract, u.link.fp_contract) : 0;
         }
         opt.link.exceptions = opt.link.rtti = true;   // (only macros: each file's own predefs undefine them)
+
+        if (opt.no_glibc_bridge) opt.link.glibc_bridge = false;
         code_flags(opt);
         Ftl::lex_options.cxx26 = any_cxx26;
         Ftl::lex_options.reflection = any_reflection;
@@ -4095,7 +4117,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     co.emit_function = opt.emit_function;
     co.stack_protector = Ftl::stack_protector;
     co.frame_pointer = opt.link.frame_pointer;
-    co.pie = opt.link.pie;
+    co.pie = opt.link.pie && !opt.link.glibc_bridge;
     Backend::Executable exe(co);
     bool inline_notes = opt.opt_level > 0 && warn_on(Warn::Perf);
     if (inline_notes) IR::collect_inline_notes(true);
@@ -4866,6 +4888,13 @@ int compile_main(Options& opt) {
         }
     }
     if (units.empty()) Ftl::fatal("undefined reference to 'main'");
+    if (!opt.link.glibc_bridge && !opt.no_glibc_bridge && !Ftl::diag_no_warnings()
+        && std::any_of(units.begin(), units.end(), [](const Unit& u) { return u.link.glibc_bridge; })) {
+        if (!opt.explicit_pie.empty())
+            Ftl::diag_driver_message(false, opt.explicit_pie + " has no effect with -fdlopen from an input object: the program loads at a fixed address");
+        if (opt.explicit_static)
+            Ftl::diag_driver_message(false, "-static has no effect with -fdlopen from an input object: the program is a dynamic executable that glibc's loader starts");
+    }
     bool all_w = std::all_of(units.begin(), units.end(), [](const Unit& u) { return u.no_warnings; });
     if (!sources || all_w) {
         Ftl::diag_set_no_warnings(true);

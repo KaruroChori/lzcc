@@ -57,7 +57,7 @@ class Pass {
                 if (i->op == Op::Store)
                     n64 += i->mem == Ty::I64 && computed(i->ops[1]), n32 += i->mem == Ty::I32 && computed(i->ops[1]),
                         nf += i->mem == Ty::F32;
-            if (target_has_neon && !ai_ && (floats_ ? nf : n32) >= 4) ai_.emplace(m_, f_);
+            if (!ai_ && (floats_ ? nf : max(n32, n64)) >= 4) ai_.emplace(m_, f_);
             if (floats_) {
                 if (nf >= 4) changed |= block(b, Ty::F32);
                 if (accumulators(b)) changed = true;
@@ -197,7 +197,7 @@ class Pass {
         Addr x = addr_of(i->ops[0]);
         if (!x.same_terms(a)) {
             if (!ai_ || !at) return true;
-            return !ai_->disjoint(i->ops[0], at) && !(target_has_neon && (restrict_apart(x, a) || restrict_apart(a, x)));
+            return !ai_->disjoint(i->ops[0], at) && !restrict_apart(x, a) && !restrict_apart(a, x);
         }
         i64 wx = ty_size(i->mem);
         return x.off < a.off + bytes && a.off < x.off + wx;
@@ -325,8 +325,11 @@ class Pass {
             return add(n);
         }
         bool consts = true, same = true;
-        for (int k = 0; k < lanes_; ++k) consts &= l[k]->is_const() && l[k]->ty == lane_, same &= l[k] == l[0];
-        if (consts && !pairs_) {
+        for (int k = 0; k < lanes_; ++k)
+            consts &= l[k]->op == (floats_ || pairs_ ? Op::FConst : Op::Const)
+                && (floats_ ? is_float_exact(l[k]) : l[k]->ty == lane_),
+                same &= l[k] == l[0];
+        if (consts && !(pairs_ && (same || end))) {
             n.kind = Node::Const;
             return add(n);
         }
@@ -341,7 +344,7 @@ class Pass {
         }
         Op op = l[0]->op;
         bool iso = true;
-        for (int k = 0; k < lanes_; ++k) iso &= at(l[k]) >= 0 && l[k]->op == op && l[k]->ty == st_ && l[k]->block == l[0]->block;
+        for (int k = 0; k < lanes_; ++k) iso &= at(l[k]) >= 0 && l[k]->op == op && (l[k]->ty == st_ || (floats_ && op == Op::FFma)) && l[k]->block == l[0]->block;
         if (int r = pairs_ && target_has_neon ? complex_node(l, depth, iso) : no_node; r != no_node) return r;
         if (!iso || (op == Op::Phi && (!pairs_ || l[0]->block->preds.size() != 2))) return gather(n, l, use);
         Block* blk = l[0]->block;
@@ -384,9 +387,10 @@ class Pass {
             return add(n);
         }
         Inst *x[4], *y[4], *z[4];
-        auto operands = [&](Inst* const* in, bool commutative) {
+        bool third = false;
+        auto operands = [&](Inst* const* in, bool commutative, int first = 0) {
             for (int k = 0; k < lanes_; ++k) {
-                x[k] = in[k]->ops[0], y[k] = in[k]->ops[1];
+                x[k] = in[k]->ops[first], y[k] = in[k]->ops[first + 1];
                 if (k && commutative && score(x[0], y[k]) + score(y[0], x[k]) > score(x[0], x[k]) + score(y[0], y[k]))
                     swap(x[k], y[k]);
             }
@@ -412,16 +416,15 @@ class Pass {
                 break;
             case Op::FSqrt:
             case Op::FAbs:
-            case Op::FNeg:
                 if (!pairs_ || !target_vector_op(op, vt_, lane_)) return gather(n, l, use);
                 for (int k = 0; k < lanes_; ++k) x[k] = l[k]->ops[0];
                 n.kind = Node::Unary;
                 break;
-            case Op::FFma:
-                if (!pairs_ || arch_info.arch != Arch::A64) return gather(n, l, use);   // (x64 has no vector FFma)
-                operands(l, false);
-                for (int k = 0; k < lanes_; ++k) z[k] = l[k]->ops[2];
-                n.kind = Node::Fma;
+            case Op::Select:
+                for (int k = 0; k < 4; ++k)
+                    if (lane_ != Ty::I32 || !select_minmax(l[k]) || select_minmax(l[k]) != select_minmax(l[0])) return gather(n, l, use);
+                operands(l, true, 1);
+                n.kind = Node::Bin;
                 break;
             case Op::Phi:
                 operands(l, false);
@@ -440,9 +443,18 @@ class Pass {
                 n.kind = Node::Bin;
                 break;
             }
+            case Op::Sar:
+                if (lane_ != Ty::I32) return gather(n, l, use);
+                [[fallthrough]];
             case Op::Shl:
             case Op::Shr:
             case Op::Rotl:
+                if (op != Op::Rotl && std::any_of(l, l + 4, [&](const Inst* s) { return !s->ops[1]->is_const(l[0]->ops[1]->imm); })) {
+                    if (std::any_of(l, l + 4, [&](const Inst* s) { return s->ops[1]->ty != lane_; })) return gather(n, l, use);
+                    operands(l, false);
+                    n.kind = Node::Bin;
+                    break;
+                }
                 for (int k = 0; k < 4; ++k) {
                     if (!l[k]->ops[1]->is_const() || l[k]->ops[1]->imm != l[0]->ops[1]->imm) return gather(n, l, use);
                     x[k] = l[k]->ops[0];
@@ -451,9 +463,45 @@ class Pass {
                 if (op != Op::Rotl && n.imm != l[0]->ops[1]->imm) return gather(n, l, use);
                 n.kind = op == Op::Rotl ? Node::Rot : Node::Shift;
                 break;
+            case Op::FExt:
+            case Op::FFma:
+                if (Inst* fma = op == Op::FExt ? l[0]->ops[0] : l[0]; fma->op == Op::FFma) {
+                    if (!target_has_neon && !fma_of(m_.isa, f_)) return gather(n, l, use);
+                    for (int k = 0; k < lanes_; ++k) {
+                        fma = op == Op::FExt ? l[k]->ops[0] : l[k];
+                        if (fma->op != Op::FFma || fma->ty != lane_) return gather(n, l, use);
+                        Inst** to[3] = {&x[k], &y[k], &z[k]};
+                        for (int j = 0; j < 3; ++j) {
+                            Inst* o = fma->ops[j];
+                            if (floats_ && o->op != Op::FTrunc && o->op != Op::FConst && o->op != Op::FFma) return gather(n, l, use);
+                            *to[j] = o->op == Op::FTrunc ? o->ops[0] : o;
+                        }
+                    }
+                    n.kind = Node::Bin, third = true;
+                    break;
+                }
+                [[fallthrough]];
+            case Op::Bitcast:
+                for (int k = 0; k < lanes_; ++k)
+                    if (!(x[k] = abs_source(l[k], floats_))) return gather(n, l, use);
+                n.kind = Node::Shift;
+                break;
+            case Op::Neg:
+            case Op::Not:
+            case Op::Bswap:
+            case Op::FNeg:
+                for (int k = 0; k < lanes_; ++k) x[k] = l[k]->ops[0];
+                n.kind = op == Op::Bswap ? Node::Rot : Node::Shift;
+                n.imm = 8;
+                break;
             case Op::Mul:
                 if (lane_ == Ty::I32) {
                     operands(l, true);
+                    n.kind = Node::Bin;
+                    break;
+                }
+                if (std::all_of(l, l + 4, [](const Inst* s) { return s->ops[1]->is_const() && u64(s->ops[1]->imm) >> 32 == 0; })) {
+                    operands(l, false);
                     n.kind = Node::Bin;
                     break;
                 }
@@ -472,7 +520,7 @@ class Pass {
             default: return gather(n, l, use);
         }
         int id = add_lanes(n);
-        if (op == Op::Mul && lane_ == Ty::I64)
+        if (n.kind == Node::MulLo)
             for (int k = 0; k < 4; ++k) set_member(l[k]->ops[0], -1), set_member(l[k]->ops[1], -1);
         bool phi = op == Op::Phi;
         use_ = blk, end_ = phi ? blk->preds[0] : nullptr;
@@ -486,10 +534,11 @@ class Pass {
             if (ky < 0) return -1;
         }
         int kz = -1;
-        if (kind == Node::Fma) {
+        if (third) {
             use_ = blk, end_ = nullptr;
             kz = build(z, depth + 1);
             if (kz < 0) return -1;
+            nodes_[id].kid[2] = kz;
         }
         nodes_[id].kid[0] = kx;
         nodes_[id].kid[1] = ky;
@@ -622,6 +671,13 @@ class Pass {
         for_each_user(u, [&](Inst* v) { only = v, ++n; });
         return n == 1 && only->op == Op::Store && only->ops[1] == u;
     }
+    bool consumed(const Inst* u) {
+        if (member(u) != 0 || gone(u)) return true;
+        if (!(is_int_compare(u->op) || u->op == Op::Bitcast || u->op == Op::And) || !uses(u)) return false;
+        bool all = true;
+        for_each_user(u, [&](Inst* w) { all &= consumed(w); });
+        return all;
+    }
     bool plan_extracts(Vec<Ext>& ex, int* cost) {
         ex.clear();
         *cost = 0;
@@ -632,8 +688,9 @@ class Pass {
             const Node& n = nodes_[node];
             bool here = false, other = false;
             bool ok = true;
+            if (!uses(s)) return false;
             for_each_user(s, [&](Inst* u) {
-                if (!ok || member(u) != 0) return;
+                if (!ok || consumed(u)) return;
                 if (u->op == Op::Store && seed_[u->id] && u->ops[0] != s) return;
                 if (pairs_ && u->op == Op::Phi) {
                     for (usize k = 0; k < u->ops.size(); ++k)
@@ -712,7 +769,7 @@ class Pass {
         for (auto& [k, c] : vconsts_)
             if (k == g) return c;
         Block* e = f_.blocks[0];
-        Inst* c = make(Op::VConst, vt_, {}, nullptr, e, e == b_ ? 0 : 2);
+        Inst* c = make(Op::VConst, pairs_ ? Ty::V128 : vt_, {}, nullptr, e, e == b_ || pairs_ ? 0 : 2);
         c->imm = g;
         vconsts_.push_back({g, c});
         return c;
@@ -733,12 +790,15 @@ class Pass {
         Node n = n0;
         Inst* a = n.kid[0] >= 0 ? emit(n.kid[0]) : nullptr;
         Inst* c = n.kid[1] >= 0 ? emit(n.kid[1]) : nullptr;
-        Inst* d = n.kid[2] >= 0 ? emit(n.kid[2]) : nullptr;
+        Inst* e = n.kid[2] >= 0 ? emit(n.kid[2]) : nullptr;
         Inst* v = nullptr;
         switch (n.kind) {
             case Node::Const: {
                 u8 bytes[32];
-                for (int k = 0; k < 4; ++k) std::memcpy(bytes + w_ * k, &n.lane[k]->imm, usize(w_));
+                for (int k = 0; k < lanes_; ++k) {
+                    f32 narrow = f32(n.lane[k]->fimm);
+                    std::memcpy(bytes + w_ * k, floats_ ? static_cast<const void*>(&narrow) : &n.lane[k]->imm, usize(w_));
+                }
                 v = vconst(bytes);
                 break;
             }
@@ -795,6 +855,35 @@ class Pass {
                 }
                 break;
             case Node::Bin:
+                if (e) {
+                    v = make(target_has_neon ? Op::FFma : Op::VOp, vt_, {a, c, e}, n.anchor, n.blk);
+                    if (!target_has_neon) v->imm = 0xA8 | 1 << vop_map_shift | vop_dst_src | vop_vex | (pairs_ ? vop_w : 0);
+                    break;
+                }
+                if (Op op = n.lane[0]->op; op == Op::Shl || op == Op::Shr || op == Op::Sar) {
+                    u8 bytes[32];
+                    for (int j = 0; j < 32; ++j) bytes[j] = j % w_ ? 0 : u8(8 * w_ - 1);
+                    bool in_range = std::all_of(n.lane, n.lane + 4, [&](const Inst* s) {
+                        const Inst* k = s->ops[1]->op == Op::And ? s->ops[1]->ops[1] : s->ops[1];
+                        return k->is_const() && u64(k->imm) < u64(8 * w_);
+                    });
+                    v = make(Op::VOp, vt_, {a, in_range ? c : make(Op::And, vt_, {c, vconst(bytes)}, n.anchor)}, n.anchor);
+                    v->imm = (op == Op::Shl ? 0x47 : op == Op::Shr ? 0x45 : 0x46) | 1 << vop_map_shift | (w_ == 8 ? vop_w : 0) | ymm();
+                    break;
+                }
+                if (n.lane[0]->op == Op::Mul && lane_ == Ty::I64) {
+                    Inst* shift = scalar_const(32);
+                    Inst* low = make(Op::VOp, vt_, {a, c}, n.anchor);
+                    Inst* high = make(Op::VOp, vt_, {make(Op::Shr, vt_, {a, shift}, n.anchor), c}, n.anchor);
+                    low->imm = high->imm = 0xF4 | ymm();
+                    v = make(Op::Add, vt_, {low, make(Op::Shl, vt_, {high, shift}, n.anchor)}, n.anchor);
+                    break;
+                }
+                if (int m = select_minmax(n.lane[0])) {
+                    v = make(Op::VOp, vt_, {a, c}, n.anchor);
+                    v->imm = m == 2 || m == -2 ? x86_vop_pmaxminud(m > 0, false) : x86_vop_pmaxminsd(m > 0, false);
+                    break;
+                }
                 v = make(n.lane[0]->op == Op::Mul ? Op::VOp : n.lane[0]->op == Op::FRound32 ? n.lane[0]->ops[0]->op : n.lane[0]->op,
                          vt_, {a, c}, n.anchor, n.blk);
                 if (n.lane[0]->op == Op::Mul) v->imm = x86_vop_pmull(false, false);
@@ -803,9 +892,22 @@ class Pass {
                 v = make(n.lane[0]->op, vt_, {a}, n.anchor, n.blk);
                 break;
             case Node::Fma:
-                v = make(Op::FFma, vt_, {a, c, d}, n.anchor, n.blk);
+                v = make(Op::FFma, vt_, {a, c, e}, n.anchor, n.blk);
                 break;
-            case Node::Shift: v = make(n.lane[0]->op, vt_, {a, scalar_const(n.imm)}, n.anchor); break;
+            case Node::Shift: {
+                Op op = n.lane[0]->op;
+                bool abs = op == Op::FExt || op == Op::Bitcast;
+                if (abs || op == Op::Neg || op == Op::Not || op == Op::FNeg) {
+                    u8 bytes[32];
+                    for (int j = 0; j < 32; ++j) bytes[j] = abs ? (j % w_ == w_ - 1 ? 0x7F : 0xFF) : op == Op::Not ? 0xFF : op == Op::FNeg && j % w_ == w_ - 1 ? 0x80 : 0;
+                    v = op == Op::Neg ? make(Op::Sub, vt_, {vconst(bytes), a}, n.anchor)
+                                      : make(op == Op::Not ? Op::Xor : Op::VOp, vt_, {a, vconst(bytes)}, n.anchor, n.blk);
+                    if (abs || op == Op::FNeg) v->imm = x86_vop_logic_xmm(pairs_, abs ? 0 : 3);
+                    break;
+                }
+                v = make(op, vt_, {a, scalar_const(n.imm)}, n.anchor);
+                break;
+            }
             case Node::MulLo:
                 v = make(Op::VOp, vt_, {a, c}, n.anchor);
                 v->imm = 0xF4 | ymm();
@@ -836,8 +938,9 @@ class Pass {
                     v->imm = 0x70 | vop_unary | vop_has_imm | i64{0xB1} << vop_imm_shift | (ymm() & ~vop_y256);
                 } else if (r % 8 == 0) {
                     u8 mask[32];
+                    bool swap = n.lane[0]->op == Op::Bswap;
                     for (int j = 0; j < 32; ++j)
-                        mask[j] = u8((j % 16) / w_ * w_ + ((j % w_ - r / 8 + w_) % w_));
+                        mask[j] = u8((j % 16) / w_ * w_ + (swap ? w_ - 1 - j % w_ : (j % w_ - r / 8 + w_) % w_));
                     Inst* mk = vconst(mask);
                     v = make(Op::VOp, vt_, {a, mk}, n.anchor);
                     v->imm = 0x00 | 1 << vop_map_shift | ymm();
@@ -1004,6 +1107,7 @@ class Pass {
             set_operand(vphi, 1 - latch, make(Op::Splat, Ty::V128, {to_f32(init, nullptr, pre, 2)}, nullptr, pre, 2));
             rebuild(b, {});
             rebuild(pre, {});
+            if (pre != f_.blocks[0]) rebuild(f_.blocks[0], {});
             b->insert_at(b->count_leading(Op::Phi), vphi);
             number();
             bool live = false;
@@ -1275,7 +1379,7 @@ class Pass {
                 case Node::Shift:
                 case Node::Rot:
                     scalar += 4;
-                    vector += n.kind == Node::Rot ? rot_cost(n.imm) : 1 + (n.lane[0]->op == Op::Mul);
+                    vector += n.kind == Node::Rot ? rot_cost(n.imm) : 1 + (n.lane[0]->op == Op::Mul) * (lane_ == Ty::I64 ? 4 : 1);
                     break;
                 case Node::MulLo: scalar += 12, vector += 1; break;
                 case Node::Const:

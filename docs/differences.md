@@ -8,9 +8,10 @@ does not support gives one error (the few noted below throw at run time instead)
 ## Building
 
 - In the default hosted `ftlc` workflow the output is one executable: static on Linux; on macOS and Windows it
-  links only the system's own libraries. No shared libraries; `dlopen` returns null, except with `-fdlopen` or
-  `--native-object` on x86-64 Linux (see its target page). The fork's `lzcc` and native-object modes add shared
-  libraries, prebuilt objects, and host interoperability; see the [fork guide](fork.md).
+  links only the system's own libraries. No shared libraries at link time; `dlopen` works on macOS and Windows, and on
+  Linux with `-fdlopen` ([shared-libraries.md](shared-libraries.md), experimental), or with `--native-object` on
+  x86-64 Linux. The fork's `lzcc` and native-object modes add shared libraries, prebuilt objects, and host
+  interoperability; see the [fork guide](fork.md).
 - The default `ftlc` workflow links only what it compiles: no prebuilt `.o`, `.a` or `.so`. Put a library's
   sources on the command line. `lzcc` links native objects and system libraries in the usual way.
 - All source files of one command are compiled together; each header is read once.
@@ -46,6 +47,7 @@ does not support gives one error (the few noted below throw at run time instead)
   needed. In a deferred statement `__builtin_frame_address` is that statement's own frame.
 - A narrowing conversion of a value that is not a constant (`int n{u}` with `unsigned u`) is a warning, as in GCC; with
   `-fstrict-std` it is an error, as in Clang.
+- No Objective-C or Objective-C++ yet, and no `-framework`.
 - No decimal floats, nested functions, `.intel_syntax` or `ms_abi`.
 - No `ifunc`, `target` multiversioning, `weakref` or `#pragma weak`.
 - No Clang `ext_vector_type`; GCC's `vector_size` works.

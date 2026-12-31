@@ -140,6 +140,8 @@ inline bool windows_gui = false;
 inline Vec<String> macos_dylibs;
 #endif
 
+inline u64 windows_stack_reserve = 8 << 20;
+
 struct LinkImage {
     u8* code = nullptr;
     usize code_size = 0;
@@ -165,7 +167,7 @@ Vec<Pair<const char*, String>> dwarf_sections(
 );
 
 inline i32 add_tcb_global(IR::Module& m) {
-    if (target_os_unix && !Ftl::external_runtime && !dynamic_loading
+    if (target_os_unix && !Ftl::external_runtime && !dynamic_loading && !glibc_bridge
         && none_of(m.funcs, [](const auto* f) { return f->name == "__ftl_clone"; }))
         for (auto& g : m.globals) g.tls = false;
     IR::Global tcb;
@@ -200,6 +202,7 @@ struct StartFixups {
     [[nodiscard]] u32 image_align(u32 page = os_info.max_page) const { return max(page, align); }
 };
 StartFixups start_fixups(const LinkImage& img, const IR::Module& m);
+usize text_start(const LinkImage& img);
 void write_executable(const char* path, LinkImage& img, IR::Module& m);
 
 String object_file(const String& payload);

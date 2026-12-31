@@ -20,6 +20,7 @@ A compiler that runs on Linux and writes modules is [built from source](../build
 - `-Wl,--max-memory=N` sets the module's memory maximum (a multiple of 64 KiB; at most 4 GiB on wasm32): past it
   `malloc` returns NULL.
 - No `-S`, `ftlc run` or `--diff-opt`; `-g` writes no debug information.
+- No [shared libraries](../shared-libraries.md): `dlopen` returns null.
 
 The compiler can itself be built as a `wasm32-wasi` module using the cross compiler (the same recipe as the other
 targets in [Building](../build.md#other-targets)). In that build the `lzcc` driver is not available, so invoke it as

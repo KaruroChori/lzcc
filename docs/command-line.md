@@ -31,6 +31,7 @@ object). `lzcc -shared` links against a cached `libftlc.so` (`LZCC_RUNTIME_DIR` 
 ```sh
 ftlc -o app main.c util.c   # a static executable (default name: a.out)
 ftlc -pie -o app main.c     # Linux: a static PIE, loaded at a random address
+ftlc -fdlopen -o app main.c # Linux: a program that can open shared libraries (experimental)
 ftlc -c util.c              # an FTLC source-payload object, for a later ftlc link only
 lzcc -c util.c              # a native ELF object for an lzcc/external link
 ftlc -S main.c              # writes main.s, an assembly listing for reading (needs objdump)
@@ -38,9 +39,9 @@ ftlc -E main.c              # preprocess only
 ftlc -MD -MF dep.d main.c   # make dependencies (also -MMD -MT -MP)
 ```
 
-`-lm`, `-lpthread`, `-lstdc++` need nothing with `ftlc`; any other library: add its sources. With
-`lzcc`, standard `-l`/`-L` libraries are passed to the external linker.
-
+`-lm`, `-lpthread`, `-ldl`, `-lstdc++` need nothing with `ftlc`; any other library: add its sources. With
+`lzcc`, standard `-l`/`-L` libraries are passed to the external linker. `-ldl` alone does not make `dlopen` work
+on Linux: that takes `-fdlopen` ([shared-libraries.md](shared-libraries.md)).
 An object file made by `ftlc -c` and an archive of them hold the source text, absolute paths and the
 `-D` definitions: treat them as source; only `ftlc` can link them. `lzcc -c` instead produces native ELF
 objects for the system linker. To share a program without its source, ship the linked executable.

@@ -238,8 +238,6 @@ struct JitResult {
     [[nodiscard]] explicit operator bool() const noexcept { return ok(); }
 };
 
-// Compiles a native in-memory JIT module. Undefined symbols are resolved with
-// `resolve` when non-NULL, then via the default host/runtime lookup.
 inline JitResult jit_compile(const CompileRequest& request,
                              lzcc_jit_symbol_fn resolve = nullptr,
                              void* resolve_user = nullptr) {

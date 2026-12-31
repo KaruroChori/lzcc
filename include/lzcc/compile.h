@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define LZCC_COMPILE_ABI_VERSION 4u
+#define LZCC_COMPILE_ABI_VERSION 2u
 
 // Receives a chunk of text or output bytes. `data` is only valid for the
 // duration of the call.
@@ -66,17 +66,9 @@ typedef struct lzcc_compile_request {
     int assembly;
     int capture_output;  // deliver the main output to callbacks->artifact
 
-    // In-memory source text, compiled in addition to `sources` (if any).
-    // `source_name` is optional and is used in diagnostics and for resolving
-    // relative includes; it defaults to "<memory>". NUL-terminated.
-    const char* source_text;
+    const char* source_text;  // optional in-memory source; uses source_name or "<memory>"
     const char* source_name;
-    // Emit the raw machine code of one function instead of a normal output.
-    // On x86-64 the artifact starts with the function at offset 0; constant
-    // pool data referenced by the function is appended and RIP-relative
-    // references are patched. Calls, external data, TLS, and asm relocations
-    // are rejected.
-    const char* emit_function;
+    const char* emit_function;  // raw self-contained function bytes (x86-64/AArch64)
 } lzcc_compile_request;
 
 // Returns LZCC_COMPILE_ABI_VERSION.
@@ -96,27 +88,9 @@ int lzcc_compile_args(int argc, const char* const* argv, const lzcc_compile_call
 // passed to callbacks->artifact instead.
 int lzcc_compile(const lzcc_compile_request* request, const lzcc_compile_callbacks* callbacks);
 
-// Native in-memory JIT modules (currently x86-64 Linux).
-//
-// Compiles `request` as a relocatable native module, maps its text/rodata/data
-// into executable/readable/writable memory, applies relocations, resolves
-// runtime/host imports, runs module initializers, and stores an owned module in
-// `*image`. The module supports internal helper calls, data and constant pools,
-// globals, module initializers, and runtime symbols such as __ftlc_rt_sin when
-// a runtime is available. Module finalizers are not run yet; callers should
-// keep resources referenced by the module alive until destroy.
-//
-// `request->source_text`, sources, include dirs, defines, flags, optimization
-// and exports are honored. `-fPIC` and `--module-object` are implied. Missing
-// symbols are passed to `resolve` when non-NULL, then looked up with
-// dlsym(RTLD_DEFAULT) and common libftlc.so locations. Diagnostics go to
-// `callbacks->diagnostic` (or stderr when NULL); `callbacks->artifact` is not
-// used.
-//
-// Returns 0 on success, 1 on compile/link errors (including unresolved
-// symbols), 2 for invalid arguments/request, and 4 for internal errors or
-// unsupported hosts/relocations. On failure `*image` is set to NULL. The image
-// must be released with lzcc_jit_destroy and must not be used after that.
+// Compiles and loads a native in-memory module (x86-64 Linux).
+// Undefined symbols use `resolve` when non-NULL, then host/runtime lookup.
+// Returns 0, 1 (compile/link), 2 (invalid request), or 4 (unsupported host).
 typedef void* (*lzcc_jit_symbol_fn)(const char* name, void* user);
 typedef struct lzcc_jit_image lzcc_jit_image;
 
@@ -124,12 +98,7 @@ int lzcc_jit_compile(const lzcc_compile_request* request,
                      lzcc_jit_symbol_fn resolve, void* resolve_user,
                      const lzcc_compile_callbacks* callbacks,
                      lzcc_jit_image** image);
-
-// Looks up an exported function or object by symbol name. Returns NULL when
-// the image or name is NULL, or the symbol is not exported by this image.
 void* lzcc_jit_lookup(const lzcc_jit_image* image, const char* name);
-
-// Unmaps and destroys the image. Returns 0 on success.
 int lzcc_jit_destroy(lzcc_jit_image* image);
 
 #ifdef __cplusplus

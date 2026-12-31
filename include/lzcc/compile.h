@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define LZCC_COMPILE_ABI_VERSION 3u
+#define LZCC_COMPILE_ABI_VERSION 4u
 
 // Receives a chunk of text or output bytes. `data` is only valid for the
 // duration of the call.
@@ -95,6 +95,42 @@ int lzcc_compile_args(int argc, const char* const* argv, const lzcc_compile_call
 // capture_output is nonzero, the main output is not written to disk and is
 // passed to callbacks->artifact instead.
 int lzcc_compile(const lzcc_compile_request* request, const lzcc_compile_callbacks* callbacks);
+
+// Native in-memory JIT modules (currently x86-64 Linux).
+//
+// Compiles `request` as a relocatable native module, maps its text/rodata/data
+// into executable/readable/writable memory, applies relocations, resolves
+// runtime/host imports, runs module initializers, and stores an owned module in
+// `*image`. The module supports internal helper calls, data and constant pools,
+// globals, module initializers, and runtime symbols such as __ftlc_rt_sin when
+// a runtime is available. Module finalizers are not run yet; callers should
+// keep resources referenced by the module alive until destroy.
+//
+// `request->source_text`, sources, include dirs, defines, flags, optimization
+// and exports are honored. `-fPIC` and `--module-object` are implied. Missing
+// symbols are passed to `resolve` when non-NULL, then looked up with
+// dlsym(RTLD_DEFAULT) and common libftlc.so locations. Diagnostics go to
+// `callbacks->diagnostic` (or stderr when NULL); `callbacks->artifact` is not
+// used.
+//
+// Returns 0 on success, 1 on compile/link errors (including unresolved
+// symbols), 2 for invalid arguments/request, and 4 for internal errors or
+// unsupported hosts/relocations. On failure `*image` is set to NULL. The image
+// must be released with lzcc_jit_destroy and must not be used after that.
+typedef void* (*lzcc_jit_symbol_fn)(const char* name, void* user);
+typedef struct lzcc_jit_image lzcc_jit_image;
+
+int lzcc_jit_compile(const lzcc_compile_request* request,
+                     lzcc_jit_symbol_fn resolve, void* resolve_user,
+                     const lzcc_compile_callbacks* callbacks,
+                     lzcc_jit_image** image);
+
+// Looks up an exported function or object by symbol name. Returns NULL when
+// the image or name is NULL, or the symbol is not exported by this image.
+void* lzcc_jit_lookup(const lzcc_jit_image* image, const char* name);
+
+// Unmaps and destroys the image. Returns 0 on success.
+int lzcc_jit_destroy(lzcc_jit_image* image);
 
 #ifdef __cplusplus
 }

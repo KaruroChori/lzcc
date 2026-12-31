@@ -1073,26 +1073,26 @@ Options parse_args(int argc, char** argv) {
         else if (a == "-o" && i + 1 < argc) o.output = argv[++i], o.output_set = true;
         else if (a.starts_with("-o") && a.size() > 2) o.output = a.substr(2), o.output_set = true;
         else if (a == "--native-object") {
-            if (!(Ftl::target_is_x64 && Ftl::target_os_linux))
-                option_error("'%s': native object output is supported only for x86-64 Linux", a.c_str());
+            if (!Ftl::target_native_object)
+                option_error("'%s': native object output is supported only for x86-64/AArch64 Linux", a.c_str());
             o.native_object = true;
         }
         else if (a == "--runtime-object") {
-            if (!(Ftl::target_is_x64 && Ftl::target_os_linux))
-                option_error("'%s': runtime object output is supported only for x86-64 Linux", a.c_str());
+            if (!Ftl::target_native_object)
+                option_error("'%s': runtime object output is supported only for x86-64/AArch64 Linux", a.c_str());
             o.native_object = true;
             o.runtime_object = true;
         }
         else if (a == "--external-runtime") {
-            if (!(Ftl::target_is_x64 && Ftl::target_os_linux))
-                option_error("'%s': external runtime is supported only for x86-64 Linux", a.c_str());
+            if (!Ftl::target_native_object)
+                option_error("'%s': external runtime is supported only for x86-64/AArch64 Linux", a.c_str());
             o.native_object = true;
             o.external_runtime = true;
         }
         else if (a == "--allow-cross-tu-virtual") o.allow_cross_tu_virtual = true;
         else if (a == "--module-object" || a == "--shared-object") {
-            if (!(Ftl::target_is_x64 && Ftl::target_os_linux))
-                option_error("'%s': module object output is supported only for x86-64 Linux", a.c_str());
+            if (!Ftl::target_native_object)
+                option_error("'%s': module object output is supported only for x86-64/AArch64 Linux", a.c_str());
             o.native_object = true;
             o.external_runtime = true;
             o.module_object = true;
@@ -1605,7 +1605,7 @@ Options parse_args(int argc, char** argv) {
         option_error("--native-object requires -o app.o and a whole program");
     if (Ftl::target_os_unix && !o.native_object && !wl_export.empty())
         option_error("'%s' is an option for WebAssembly%s", wl_export.c_str(),
-                     Ftl::target_is_x64 && Ftl::target_os_linux ? " and --native-object" : ": this ftlc does not write WebAssembly");
+                     Ftl::target_native_object ? " and --native-object" : ": this ftlc does not write WebAssembly");
     if (o.native_object && o.link.dlopen)
         option_error("--native-object cannot be combined with -fdlopen (dlopen is the system's there)");
     if (o.freestanding && !(Ftl::target_os_linux || Ftl::target_os_wasi))

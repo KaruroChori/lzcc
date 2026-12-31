@@ -8,7 +8,7 @@
 
 #include <cstring>
 
-#if defined(FTL_ARCH_X64) && defined(FTL_OS_LINUX)
+#if (defined(FTL_ARCH_X64) || defined(FTL_ARCH_A64)) && defined(FTL_OS_LINUX)
 #  include <elf.h>
 #  include <sys/mman.h>
 #  include <unistd.h>
@@ -17,11 +17,12 @@ extern "C" {
 void* dlopen(const char*, int);
 void* dlsym(void*, const char*);
 int dlclose(void*);
+long sysconf(int);
 }
 #endif
 
 struct lzcc_jit_image {
-#if defined(FTL_ARCH_X64) && defined(FTL_OS_LINUX)
+#if (defined(FTL_ARCH_X64) || defined(FTL_ARCH_A64)) && defined(FTL_OS_LINUX)
     void* mapping = nullptr;
     usize mapping_size = 0;
     Vec<Pair<String, void*>> exports;
@@ -40,7 +41,7 @@ struct lzcc_jit_image {
 
 namespace {
 
-#if defined(FTL_ARCH_X64) && defined(FTL_OS_LINUX)
+#if (defined(FTL_ARCH_X64) || defined(FTL_ARCH_A64)) && defined(FTL_OS_LINUX)
 
 constexpr int jit_rtld_now = 2, jit_rtld_local = 0;
 constexpr int jit_map_32bit = 0x40;
@@ -82,7 +83,14 @@ void jit_remove_atexit(const void* base, usize size) {
 }
 
 constexpr usize jit_none = ~usize{0};
-constexpr usize jit_page = 4096;
+constexpr int jit_sc_pagesize = 30;
+usize jit_page_size() {
+    static usize page = [] {
+        long v = sysconf(jit_sc_pagesize);
+        return v > 0 && (v & (v - 1)) == 0 ? usize(v) : 4096;
+    }();
+    return page;
+}
 constexpr int jit_sht_progbits = 1, jit_sht_symtab = 2, jit_sht_strtab = 3, jit_sht_rela = 4,
               jit_sht_nobits = 8, jit_sht_init_array = 14;
 constexpr u64 jit_shf_write = 1, jit_shf_alloc = 2, jit_shf_exec = 4, jit_shf_tls = 0x400;
@@ -94,6 +102,12 @@ constexpr u32 jit_r_none = 0, jit_r_64 = 1, jit_r_pc32 = 2, jit_r_plt32 = 4, jit
                   jit_r_32 = 10, jit_r_32s = 11, jit_r_pc64 = 24;
 constexpr u32 jit_r_tls_first = 16, jit_r_tls_last = 23;
 constexpr u32 jit_r_gotpcrelx = 41, jit_r_rex_gotpcrelx = 42;
+
+constexpr u32 jit_a64_none = 0, jit_a64_abs64 = 257, jit_a64_abs32 = 258, jit_a64_prel32 = 261,
+                  jit_a64_prel64 = 260, jit_a64_adr_page = 275, jit_a64_add_lo12 = 277,
+                  jit_a64_ldst8_lo12 = 278, jit_a64_ldst16_lo12 = 284, jit_a64_ldst32_lo12 = 285,
+                  jit_a64_ldst64_lo12 = 286, jit_a64_ldst128_lo12 = 299, jit_a64_call26 = 283,
+                  jit_a64_jump26 = 282, jit_a64_tls_unsupported = 562;
 
 struct JitRelaList {
     u16 target = 0;
@@ -176,7 +190,11 @@ struct JitLoader {
         if (std::memcmp(eh->e_ident, "\177ELF", 4) != 0) return fail("JIT object is not an ELF file");
         if (eh->e_ident[4] != 2 || eh->e_ident[5] != 1) return fail("JIT object is not 64-bit little-endian ELF");
         if (eh->e_type != ET_REL) return fail("JIT object is not a relocatable ELF object");
+#if defined(FTL_ARCH_A64)
+        if (eh->e_machine != EM_AARCH64) return fail("JIT object is not for AArch64");
+#else
         if (eh->e_machine != EM_X86_64) return fail("JIT object is not for x86-64");
+#endif
         if (eh->e_shentsize != sizeof(Elf64_Shdr) || eh->e_shnum == 0) return fail("invalid ELF section table");
         shnum = eh->e_shnum;
         if (eh->e_shoff > size || shnum > (size - eh->e_shoff) / sizeof(Elf64_Shdr))
@@ -249,14 +267,22 @@ struct JitLoader {
                 const Elf64_Rela& r = list.entries[k];
                 u32 sym = u32(r.r_info >> 32), type = u32(r.r_info);
                 if (sym >= nsyms) return fail("ELF relocation has invalid symbol index");
+#if defined(FTL_ARCH_A64)
+                if (type == jit_a64_tls_unsupported)
+                    return fail("JIT modules with thread-local storage are not supported yet");
+                if ((type == jit_a64_call26 || type == jit_a64_jump26) && syms[sym].st_shndx == jit_shn_undef)
+                    need_tramp[sym] = 1;
+#else
                 if (type >= jit_r_tls_first && type <= jit_r_tls_last)
                     return fail("JIT modules with thread-local storage are not supported yet");
                 if (type == jit_r_gotpcrel || type == jit_r_gotpcrelx || type == jit_r_rex_gotpcrelx)
                     need_got[sym] = 1;
                 if (type == jit_r_plt32 && syms[sym].st_shndx == jit_shn_undef) need_tramp[sym] = 1;
+#endif
             }
         }
 
+        usize page = jit_page_size();
         usize cursor = 0;
         for (usize i = 1; i < shnum; ++i) {
             if (!section_alloc(i) || section_tls(i) || !(sh[i].sh_flags & jit_shf_exec)) continue;
@@ -271,7 +297,7 @@ struct JitLoader {
                 cursor += 16;
             }
         text_end = cursor;
-        ro_base = align_up(text_end, jit_page);
+        ro_base = align_up(text_end, page);
         cursor = ro_base;
         for (usize i = 1; i < shnum; ++i) {
             if (!section_alloc(i) || section_tls(i) || (sh[i].sh_flags & jit_shf_exec)
@@ -282,7 +308,7 @@ struct JitLoader {
             cursor += usize(sh[i].sh_size);
         }
         ro_end = cursor;
-        rw_base = align_up(ro_end, jit_page);
+        rw_base = align_up(ro_end, page);
         cursor = rw_base;
         for (usize i = 1; i < shnum; ++i) {
             if (!section_alloc(i) || section_tls(i) || (sh[i].sh_flags & jit_shf_exec)
@@ -306,17 +332,18 @@ struct JitLoader {
                 cursor += 8;
             }
         rw_end = cursor;
-        mapping_size = align_up(rw_end, jit_page);
-        if (mapping_size == 0) mapping_size = jit_page;
+        mapping_size = align_up(rw_end, page);
+        if (mapping_size == 0) mapping_size = page;
         return true;
     }
 
     bool map_and_copy() {
+#if defined(FTL_ARCH_X64)
         int flags = MAP_PRIVATE | MAP_ANONYMOUS | jit_map_32bit;
         mapping = mmap(nullptr, mapping_size, PROT_READ | PROT_WRITE, flags, -1, 0);
-        if (mapping == MAP_FAILED) {
+        if (mapping == MAP_FAILED)
+#endif
             mapping = mmap(nullptr, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        }
         if (mapping == MAP_FAILED) {
             mapping = nullptr;
             return fail("cannot allocate executable memory for JIT module");
@@ -390,6 +417,99 @@ struct JitLoader {
                 const Elf64_Rela& r = list.entries[k];
                 u32 sym = u32(r.r_info >> 32), type = u32(r.r_info);
                 if (sym >= nsyms) return fail("ELF relocation has invalid symbol index");
+#if defined(FTL_ARCH_A64)
+                if (type == jit_a64_none) continue;
+                if (type == jit_a64_tls_unsupported)
+                    return fail("JIT modules with thread-local storage are not supported yet");
+                usize width = type == jit_a64_abs64 || type == jit_a64_prel64 ? 8 : 4;
+                if (r.r_offset > target.sh_size || width > target.sh_size - r.r_offset)
+                    return fail("ELF relocation offset is out of bounds");
+                u8* at = reinterpret_cast<u8*>(target_base + usize(r.r_offset));
+                uptr P = reinterpret_cast<uptr>(at);
+                uptr S = 0;
+                i64 A = r.r_addend;
+                bool weak = sym < nsyms && u8(syms[sym].st_info >> 4) == jit_stb_weak;
+                if ((type == jit_a64_call26 || type == jit_a64_jump26) && sym < nsyms
+                    && syms[sym].st_shndx == jit_shn_undef && tramp_off[sym] != jit_none) {
+                    S = reinterpret_cast<uptr>(mapping) + tramp_off[sym];
+                } else if (!resolve_symbol(sym, weak, S)) {
+                    return false;
+                }
+                switch (type) {
+                    case jit_a64_abs64: {
+                        u64 v = u64(S) + u64(A);
+                        std::memcpy(at, &v, 8);
+                        break;
+                    }
+                    case jit_a64_abs32: {
+                        i64 v = i64(S) + A;
+                        if (v < 0 || v > 0xffffffffLL) return fail("ELF 32-bit absolute relocation does not fit");
+                        u32 u = u32(v);
+                        std::memcpy(at, &u, 4);
+                        break;
+                    }
+                    case jit_a64_prel32: {
+                        i64 rel = i64(S) + A - i64(P);
+                        if (rel != i32(rel)) return fail("ELF PC-relative relocation is out of range");
+                        i32 v = i32(rel);
+                        std::memcpy(at, &v, 4);
+                        break;
+                    }
+                    case jit_a64_prel64: {
+                        i64 rel = i64(S) + A - i64(P);
+                        std::memcpy(at, &rel, 8);
+                        break;
+                    }
+                    case jit_a64_adr_page: {
+                        u64 t = u64(S) + u64(A);
+                        i64 pages = i64(t >> 12) - i64(u64(P) >> 12);
+                        if (pages < -(i64{1} << 20) || pages >= (i64{1} << 20))
+                            return fail("AArch64 ADRP relocation is out of range");
+                        u32 imm = u32(pages) & 0x1FFFFFu;
+                        u32 w;
+                        std::memcpy(&w, at, 4);
+                        w &= ~((3u << 29) | (0x7FFFFu << 5));
+                        w |= (imm & 3u) << 29 | ((imm >> 2) & 0x7FFFFu) << 5;
+                        std::memcpy(at, &w, 4);
+                        break;
+                    }
+                    case jit_a64_add_lo12:
+                    case jit_a64_ldst8_lo12:
+                    case jit_a64_ldst16_lo12:
+                    case jit_a64_ldst32_lo12:
+                    case jit_a64_ldst64_lo12:
+                    case jit_a64_ldst128_lo12: {
+                        u32 scale = type == jit_a64_add_lo12 || type == jit_a64_ldst8_lo12 ? 0
+                                   : type == jit_a64_ldst16_lo12 ? 1 : type == jit_a64_ldst32_lo12 ? 2
+                                   : type == jit_a64_ldst64_lo12 ? 3 : 4;
+                        u64 t = u64(S) + u64(A);
+                        if (t & ((u64{1} << scale) - 1)) return fail("AArch64 low-12 relocation is misaligned");
+                        u32 imm12 = u32((t & 0xFFF) >> scale);
+                        u32 w;
+                        std::memcpy(&w, at, 4);
+                        w = (w & ~(0xFFFu << 10)) | ((imm12 & 0xFFFu) << 10);
+                        std::memcpy(at, &w, 4);
+                        break;
+                    }
+                    case jit_a64_call26:
+                    case jit_a64_jump26: {
+                        i64 delta = i64(S) + A - i64(P);
+                        if (delta & 3) return fail("AArch64 branch target is misaligned");
+                        if (delta < -(i64{1} << 27) || delta >= (i64{1} << 27))
+                            return fail("AArch64 branch relocation is out of range");
+                        u32 w;
+                        std::memcpy(&w, at, 4);
+                        w = (w & 0xFC000000u) | (u32(delta >> 2) & 0x03FFFFFFu);
+                        std::memcpy(at, &w, 4);
+                        break;
+                    }
+                    default: {
+                        String msg = "unsupported AArch64 JIT relocation type ";
+                        msg += std::to_string(type);
+                        return fail(msg);
+                    }
+                }
+#else
                 if (type == jit_r_none) continue;
                 if (type >= jit_r_tls_first && type <= jit_r_tls_last)
                     return fail("JIT modules with thread-local storage are not supported yet");
@@ -437,8 +557,8 @@ struct JitLoader {
                     case jit_r_32s: {
                         i64 v = i64(S) + A;
                         if (v != i32(v)) return fail("ELF signed 32-bit absolute relocation does not fit");
-                        i32 s = i32(v);
-                        std::memcpy(at, &s, 4);
+                        i32 sv = i32(v);
+                        std::memcpy(at, &sv, 4);
                         break;
                     }
                     case jit_r_pc64: {
@@ -452,6 +572,7 @@ struct JitLoader {
                         return fail(msg);
                     }
                 }
+#endif
             }
         }
         return true;
@@ -463,10 +584,17 @@ struct JitLoader {
                 uptr target = 0;
                 if (!resolve_symbol(u32(i), true, target)) return false;
                 u8* slot = static_cast<u8*>(mapping) + tramp_off[i];
+#if defined(FTL_ARCH_A64)
+                u32 insns[2] = {0x58000050u, 0xD61F0200u};
+                std::memcpy(slot, insns, sizeof insns);
+                u64 addr = u64(target);
+                std::memcpy(slot + 8, &addr, 8);
+#else
                 const u8 code[6] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00};
                 std::memcpy(slot, code, sizeof code);
                 u64 addr = u64(target);
                 std::memcpy(slot + 6, &addr, 8);
+#endif
             }
             if (got_off[i] != jit_none) {
                 uptr target = 0;
@@ -497,6 +625,9 @@ struct JitLoader {
             return fail("cannot make JIT code executable");
         if (rw_base > ro_base && mprotect(static_cast<u8*>(mapping) + ro_base, rw_base - ro_base, PROT_READ) != 0)
             return fail("cannot protect JIT read-only data");
+#if defined(FTL_ARCH_A64)
+        __builtin___clear_cache(static_cast<char*>(mapping), static_cast<char*>(mapping) + mapping_size);
+#endif
         for (void* fn : init_funcs)
             if (fn) reinterpret_cast<void (*)()>(fn)();
         return true;
@@ -548,7 +679,7 @@ struct JitLoader {
     }
 };
 
-#endif  // FTL_ARCH_X64 && FTL_OS_LINUX
+#endif  // (FTL_ARCH_X64 || FTL_ARCH_A64) && FTL_OS_LINUX
 
 void jit_report(const lzcc_compile_callbacks* callbacks, StringView text) {
     if (callbacks && callbacks->diagnostic) {
@@ -595,8 +726,8 @@ extern "C" int LZCC_API_EXPORT("lzcc_jit_compile") lzcc_jit_compile(
         jit_report(callbacks, "lzcc_jit_compile: request cannot combine JIT compilation with compile-only/preprocess/assembly modes\n");
         return 2;
     }
-#if !defined(FTL_ARCH_X64) || !defined(FTL_OS_LINUX)
-    jit_report(callbacks, "lzcc_jit_compile: native JIT modules are only implemented on x86-64 Linux\n");
+#if (!defined(FTL_ARCH_X64) && !defined(FTL_ARCH_A64)) || !defined(FTL_OS_LINUX)
+    jit_report(callbacks, "lzcc_jit_compile: native JIT modules are only implemented on x86-64/AArch64 Linux\n");
     return 4;
 #else
     Vec<const char*> flags;
@@ -646,7 +777,7 @@ extern "C" int LZCC_API_EXPORT("lzcc_jit_compile") lzcc_jit_compile(
 
 extern "C" void* LZCC_API_EXPORT("lzcc_jit_lookup") lzcc_jit_lookup(const lzcc_jit_image* image, const char* name) {
     if (!image || !name) return nullptr;
-#if defined(FTL_ARCH_X64) && defined(FTL_OS_LINUX)
+#if (defined(FTL_ARCH_X64) || defined(FTL_ARCH_A64)) && defined(FTL_OS_LINUX)
     for (const auto& [symbol, address] : image->exports)
         if (symbol == name) return address;
 #else
@@ -658,7 +789,7 @@ extern "C" void* LZCC_API_EXPORT("lzcc_jit_lookup") lzcc_jit_lookup(const lzcc_j
 
 extern "C" int LZCC_API_EXPORT("lzcc_jit_destroy") lzcc_jit_destroy(lzcc_jit_image* image) {
     if (!image) return 0;
-#if defined(FTL_ARCH_X64) && defined(FTL_OS_LINUX)
+#if (defined(FTL_ARCH_X64) || defined(FTL_ARCH_A64)) && defined(FTL_OS_LINUX)
     if (image->mapping) {
         jit_remove_atexit(image->mapping, image->mapping_size);
         munmap(image->mapping, image->mapping_size);

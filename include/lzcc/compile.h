@@ -88,7 +88,7 @@ int lzcc_compile_args(int argc, const char* const* argv, const lzcc_compile_call
 // passed to callbacks->artifact instead.
 int lzcc_compile(const lzcc_compile_request* request, const lzcc_compile_callbacks* callbacks);
 
-// Compiles and loads a native in-memory module (x86-64 Linux).
+// Compiles and loads a native in-memory module (x86-64/AArch64 Linux).
 // Undefined symbols use `resolve` when non-NULL, then host/runtime lookup.
 // Returns 0, 1 (compile/link), 2 (invalid request), or 4 (unsupported host).
 typedef void* (*lzcc_jit_symbol_fn)(const char* name, void* user);

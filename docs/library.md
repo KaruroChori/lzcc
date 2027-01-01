@@ -24,18 +24,9 @@ std::uniform_int_distribution<int> die(1, 6);
 int roll = die(rng);
 ```
 
-`ftl::pcg32` returns 32-bit values, `ftl::pcg64` 64-bit ones.
+`ftl::pcg32` returns 32-bit values, `ftl::pcg64` 64-bit ones. They are for simulations, games and tests, not for secrets:
+keys and tokens come from `ftl::crypto::random_bytes`.
 
-## SHA-256: `<ftl/sha256.h>`
-
-```cpp
-std::array<unsigned char, 32> d = ftl::sha256("abc");
-std::string hex = ftl::sha256_hex("abc");                  // "ba7816bf...f20015ad"
-ftl::sha256_state h;                                       // for data that comes in pieces
-std::array<unsigned char, 32> same = h.update("ab").update("c").finish();
-```
-
-Each takes a `std::string_view` of bytes. After `finish()` the state starts over.
 
 ## `std::string::remove_prefix`, `remove_suffix`
 

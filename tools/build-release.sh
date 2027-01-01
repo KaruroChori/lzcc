@@ -21,6 +21,7 @@ while [ $# -gt 0 ]; do
 done
 
 cd "$(dirname "$0")/.."
+top_abs=$PWD
 test -x "$stage2" || { echo "build-release: stage2 compiler not executable: $stage2" >&2; exit 2; }
 test -x "$mkembed" || { echo "build-release: mkembed not executable: $mkembed" >&2; exit 2; }
 
@@ -47,7 +48,7 @@ EOF
 
 target_defines() {
     case "$1" in
-        x64-linux) echo "-DFTL_ARCH_X64 -DFTL_OS_LINUX" ;;
+        x64-linux|x64-linux-cuda) echo "-DFTL_ARCH_X64 -DFTL_OS_LINUX" ;;
         a64-linux) echo "-DFTL_ARCH_A64 -DFTL_OS_LINUX" ;;
         a64-macos) echo "-DFTL_ARCH_A64 -DFTL_OS_MACOS" ;;
         x64-windows) echo "-DFTL_ARCH_X64 -DFTL_OS_WINDOWS" ;;
@@ -94,14 +95,85 @@ prepare_x64_memo() {
     memo=()
 }
 
-targets=(x64-linux a64-linux a64-macos x64-windows wasm32-wasi wasm64-wasi)
+targets=(x64-linux a64-linux a64-macos x64-windows wasm32-wasi wasm64-wasi x64-linux-cuda)
 assets=()
+
+build_cuda_release() {
+    local gen="$1" normal="$2" plugins="$3"
+    local tdir=build/release/cuda
+    mkdir -p "$tdir" "$gen"
+    local cuda_flags=(-DFTLC_CUDA=1 -include src/cuda/core_includes.h)
+    local defines=(-DFTL_ARCH_X64 -DFTL_OS_LINUX)
+    local mkembed_cuda="$tdir/mkembed-cuda"
+    local mkimage_cuda="$tdir/mkimage-cuda"
+    "$stage2" --driver=ftlc -std=c++23 -O3 "${cuda_flags[@]}" src/tools/mkembed.cpp -o "$mkembed_cuda"
+    "$mkembed_cuda" src "$gen"
+    "$stage2" --driver=ftlc -std=c++23 -O3 "${cuda_flags[@]}" "${defines[@]}" \
+        -Isrc -I"$gen" src/tools/mkimage.cpp -o "$mkimage_cuda"
+    "$mkimage_cuda" "$gen/libimage.bin" "$gen/libimage_embed.cpp"
+    local stage1="$tdir/cuda-stage1"
+    "$stage2" --driver=ftlc "${flags[@]}" "${defines[@]}" "${cuda_flags[@]}" \
+        -Isrc -I"$gen" src/unity.cpp -static -o "$stage1"
+    local img1="$tdir/cuda-0x10000000" img2="$tdir/cuda-0x20000000"
+    "$stage1" -std=c++23 -O3 -Isrc/cuda/rt/include -I"$gen" --cuda-image=0x10000000 src/cuda/rt/image.cpp -o "$img1"
+    "$stage1" -std=c++23 -O3 -Isrc/cuda/rt/include -I"$gen" --cuda-image=0x20000000 src/cuda/rt/image.cpp -o "$img2"
+    "$mkembed_cuda" --cuda "$img1" "$img2" "$gen"
+    local stage1c="$tdir/cuda-stage1c"
+    "$stage1" "${flags[@]}" "${defines[@]}" "${cuda_flags[@]}" -DFTLC_CUDA_PREBUILT \
+        -Isrc -I"$gen" src/unity.cpp -static -o "$stage1c"
+    local rtmemo="$tdir/rtmemo-cuda"
+    rm -rf "$rtmemo"
+    mkdir -p "$rtmemo"
+    local n=0
+    local files=()
+    while IFS= read -r filepath; do files+=("$filepath"); done < <(
+        for pattern in src/tools/train/*.c src/tools/train/*.cpp src/cuda/train/*.cu; do
+            for filepath in $pattern; do [ -f "$filepath" ] && printf '%s\n' "$filepath"; done
+        done | LC_ALL=C sort
+    )
+    for filepath in "${files[@]}"; do
+        for opt in -O0 -O3; do
+            n=$((n + 1))
+            mkdir -p "$rtmemo/$n"
+            (cd "$rtmemo" && FTLC_RTMEMO_RECORD="$PWD/$n" FTLC_NOCACHE=1 "$top_abs/$stage1c" $opt "$top_abs/$filepath" -o /dev/null)
+        done
+    done
+    "$mkembed_cuda" --rtmemo "$rtmemo" "$gen"
+    local memohash
+    memohash=$(sha256sum "$gen/rtmemo.inc" | cut -c1-64)
+    local memo=(-DFTLC_CUDA_PREBUILT "-DFTLC_RTMEMO_IMAGE=$memohash")
+    for variant in normal plugins; do
+        local target_out="$normal" pflags=()
+        if [ "$variant" = plugins ]; then
+            target_out="$plugins"
+            pflags=(-DFTLC_PLUGINS -Iplugins)
+        fi
+        local s2="$tdir/cuda-stage2-$variant" s3="$tdir/cuda-stage3-$variant"
+        "$stage1" "${flags[@]}" "${defines[@]}" "${cuda_flags[@]}" "${memo[@]}" "${pflags[@]}" \
+            -Isrc -I"$gen" src/unity.cpp -static -o "$s2"
+        "$s2" "${flags[@]}" "${defines[@]}" "${cuda_flags[@]}" "${memo[@]}" "${pflags[@]}" \
+            -Isrc -I"$gen" src/unity.cpp -static -o "$s3"
+        cmp "$s2" "$s3"
+        cp "$s2" "$out/$target_out"
+        chmod +x "$out/$target_out"
+    done
+}
 ensure_plugin_manifest
 rm -rf "$out" "$gen_root"
 mkdir -p "$out" "$gen_root" build/release
 
 for target in "${targets[@]}"; do
     echo "==> $target"
+    if [ "$target" = x64-linux-cuda ]; then
+        normal="lzcc-$target"
+        plugins="$normal-plugins"
+        build_cuda_release "$gen_root/$target" "$normal" "$plugins"
+        test -s "$out/$normal"
+        test -s "$out/$plugins"
+        assets+=("$normal" "$plugins")
+        echo "    built $normal and $plugins"
+        continue
+    fi
     read -r -a defines <<< "$(target_defines "$target")"
     read -r -a hosted <<< "$(hosted_flags "$target")"
     ext=$(target_ext "$target")

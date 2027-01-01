@@ -50,6 +50,7 @@ This compiles and runs it; an unchanged file is not compiled again. A file whose
 - [How FTLC differs from GCC and Clang](differences.md): read before porting a project.
 - [Diagnostics, warnings and fixes](diagnostics.md)
 - [Library additions](library.md): FTLC's own headers and names, beyond the standard.
+- [CUDA](cuda.md): the optional `x86_64-linux-gnu-cuda` target compiles for NVIDIA GPUs (experimental, x86-64 Linux).
 - [Shared libraries](shared-libraries.md): `dlopen` (experimental).
 - [Targets](targets.md), [plugins](plugins.md), [install, upgrade, remove](install.md), [build from source](build.md)
 - [For coding agents](agents.md), [changes](changes/)

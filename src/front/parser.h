@@ -18,8 +18,17 @@ struct ParseSetup {
     const Vec<Vec<u32>>* unit_reads = nullptr;
     const Vec<Vec<u32>>* exact_reads = nullptr;
     const Vec<u8>* unit_quoted = nullptr;   // whether each has std::quoted
+#if !FTLC_CUDA
     const Vec<Vec<u32>>* read_after = nullptr;
+#endif
+#if FTLC_CUDA
+    const Vec<Vec<u32>>* read_after = nullptr;
+    const Vec<Vec<String>>* unit_includes = nullptr;
+#endif
     const Vec<u8>* unit_langs = nullptr;
+#if FTLC_CUDA
+    const Vec<u8>* unit_cuda = nullptr;
+#endif
     usize c_lib_begin = 0, c_lib_end = 0;
     bool main_optional = false;
     bool for_object = false;   // other files can use what this one defines

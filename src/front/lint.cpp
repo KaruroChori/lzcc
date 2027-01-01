@@ -77,6 +77,26 @@ void Parser::enum_direct_list(Type* ty, Expr* init) {
 }
 
 Expr* Parser::scalar_list_cast(Type* ty, Expr* list, SrcLoc loc) {
+#if FTLC_CUDA
+    if (list->args().size() > 1 && ty->is_scalar()) fatal(loc, "scalar initializer must have one element");
+    if (Type* b = ty->kind == TypeKind::Ref ? Types::unqual(ty->base) : nullptr;
+        b && (b->is_class() || list->args().empty()) && !is_dependent(b) && b->kind != TypeKind::Array) {
+        Expr* one = list->args().size() == 1 ? list->args()[0] : nullptr;
+        Type* f = one && one->kind != ExprKind::InitList && one->kind != ExprKind::Desig ? Types::unqual(unref(one->ty)) : nullptr;
+        if (!f || (f != b && !same_type(f, b) && !(f->is_class() && b->is_class() && is_base_of(b, f, nullptr)))) {
+            if (!ty->rref && !((ty->pcv | ty->base->cv) & Type::cv_const))
+                fatal(loc, "cannot bind non-const lvalue reference of type '%s' to an rvalue of type '%s'", Types::display(ty).c_str(),
+                      Types::display(b).c_str());
+            Vec<Expr*> args = list->args();
+            Expr* v = b->is_owning() ? nullptr : b->is_class() ? finish_class_cast(b, args, list, false, loc) : scalar_list_cast(b, list, loc);
+            if (v) {
+                v = materialize(v);
+                if (ty->rref) v->xvalue = true;
+                return v;
+            }
+        }
+    }
+#else
     if (list->args().size() > 1 && (ty->is_scalar() || (ty->kind == TypeKind::Ref && ty->base->is_scalar())))
         fatal(loc, "scalar initializer must have one element");
     // T&{list}: a reference to one object of T or of a class derived from it, else to a new T that the list initializes.
@@ -93,6 +113,7 @@ Expr* Parser::scalar_list_cast(Type* ty, Expr* list, SrcLoc loc) {
             return deref(bind_reference(ty, list), loc);
         }
     }
+#endif
     if (list->args().empty()) return explicit_cast(int_lit(0, int_type, loc), ty);
     Expr* x = list->args()[0];
     if (ty->kind == TypeKind::Ref && ty->base->is_scalar())
@@ -142,7 +163,11 @@ void Parser::check_qual_drop(Expr* e, Type* to) {
         && (e->ty->pcv & ~to->pcv & Type::cv_volatile) && same_type(e->ty->base, to->base) && !in_runtime())
         invalid_conversion(e->loc, e->ty, to);
     if (to->kind == TypeKind::Ptr && to->base->kind == TypeKind::Func && to->base->nx && !in_runtime()) {
+#if FTLC_CUDA
+        Type* f = e->kind == ExprKind::FuncRef && !names_several(e) && !template_refs_.contains(e->fn)
+#else
         Type* f = e->kind == ExprKind::FuncRef && !e->fn->next_overload && !template_refs_.contains(e->fn)
+#endif
                 && !target_overload(e, to->base)
             ? ptr(visible_func_type(e->fn))
             : member_fn_overload_for(e, to) ? to : e->ty;
@@ -249,7 +274,11 @@ void Parser::warn_write_strings(const Expr* e, const Type* to) {
     if (in_runtime() || in_template_code() || e->kind == ExprKind::InitList) return;
     Type* ft;
     if (e->kind == ExprKind::FuncRef) {
+#if FTLC_CUDA
+        if (names_several(e) || template_refs_.contains(e->fn)
+#else
         if (e->fn->next_overload || template_refs_.contains(e->fn) || overload_refs_.contains(e)
+#endif
             || mixed_refs_.contains(e) || target_overload(e, to->base))
             return;
         ft = visible_func_type(e->fn);
@@ -553,9 +582,31 @@ bool Parser::paren_array_declarator(usize k) const {
     return peek(k + 1).kind == Tok::RParen || peek(k + 1).kind == Tok::LBrack;
 }
 
+#if FTLC_CUDA
+usize Parser::member_pointer_star(usize k) const {
+    if (peek(k).kind == Tok::ColonColon) ++k;
+    if (peek(k).kind != Tok::Ident) return 0;
+    while (peek(k).kind == Tok::Ident) {
+        ++k;
+        if (peek(k).kind == Tok::Lt) {
+            usize end = angle_end(pos_ + k);
+            if (!end) return 0;
+            k = end - pos_;
+        }
+        if (peek(k).kind != Tok::ColonColon) return 0;
+        ++k;
+    }
+    return peek(k).kind == Tok::Star ? k : 0;
+}
+
+#endif
 bool Parser::nested_declarator() const {
     Tok t1 = peek(1).kind;
+#if FTLC_CUDA
+    if (t1 == Tok::LParen) return peek(2).kind != Tok::RParen && (!is_type_start(2) || member_pointer_star(2));
+#else
     if (t1 == Tok::LParen) return peek(2).kind != Tok::RParen && !is_type_start(2);
+#endif
     if (t1 == Tok::LBrack) return paren_array_declarator(0);
     return t1 == Tok::Ident && (peek(2).kind == Tok::LBrack || (!cxx() && peek(2).kind == Tok::LParen))
         && !is_type_start(1);

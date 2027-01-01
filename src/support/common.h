@@ -239,6 +239,7 @@ template <class T, class... Ts>
     fatal_fmt(nullptr, fmt.text, {FmtArg(a), FmtArg(as)...});
 }
 void write_output_file(const char* path, std::initializer_list<StringView> parts, bool executable);
+void write_output_file(const char* path, Span<const StringView> parts, bool executable);
 String current_dir();
 using OutputSink = bool (*)(const char* path, StringView data, bool executable, void* context);
 extern OutputSink output_sink;
@@ -288,6 +289,9 @@ struct LineMapEntry {
 };
 void set_line_map(const Vec<LineMapEntry>* map);
 const LineMapEntry* line_map_find(const Vec<LineMapEntry>* map, u32 line);
+#if FTLC_CUDA
+const LineMapEntry* line_map_entry(u32 line, u32* end);
+#endif
 struct LineMark {
     u32 from;
     i64 delta;

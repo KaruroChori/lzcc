@@ -20,6 +20,7 @@ struct __ftl_omp_team {
     int arrived, gen, initialized;
     long long turn_next;
     int loop_count;
+    void* bcast;
     struct __ftl_omp_slot loops[32];
 };
 struct __ftl_omp_loop {
@@ -171,7 +172,7 @@ void __ftl_omp_run_team(int requested, void (*fn)(void*), void* ctx) {
     if (actual > requested) actual = requested;
     pthread_mutex_unlock(&p->mu);
     struct __ftl_omp_team team;
-    team.n = actual, team.arrived = 0, team.gen = 0, team.loop_count = 0, team.turn_next = 0;
+    team.n = actual, team.arrived = 0, team.gen = 0, team.loop_count = 0, team.turn_next = 0, team.bcast = 0;
     pthread_mutex_init(&team.mu, 0);
     pthread_cond_init(&team.cv, 0);
     team.initialized = 1;
@@ -369,6 +370,14 @@ static void __ftl_omp_loop_end(struct __ftl_omp_loop* l) {
     if (!l->nowait) __ftl_omp_barrier();
 }
 static void __ftl_omp_flush(void) { __atomic_thread_fence(5); }
+static void __ftl_omp_bcast_set(void* p) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    if (s->team) s->team->bcast = p;
+}
+static void* __ftl_omp_bcast_get(void) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    return s->team ? s->team->bcast : 0;
+}
 static int __ftl_omp_thread_num(void) { return __ftl_omp_state_get()->id; }
 static int __ftl_omp_team_size(void) {
     struct __ftl_omp_state* s = __ftl_omp_state_get();
@@ -574,6 +583,11 @@ struct Reduction {
     String op;
     Vec<String> vars;
 };
+struct DataVar {
+    String name;
+    bool first = false, last = false, linear = false;
+    String step = "1";
+};
 
 enum class Kind : u8 { ParallelFor, Parallel, For, Simd, Barrier, Flush, Critical, Atomic, Single, Master, Ordered, Sections, ParallelSections, Section };
 
@@ -585,6 +599,8 @@ struct Clauses {
     int sched = 0;
     String chunk;
     Vec<Reduction> reductions;
+    Vec<DataVar> data;
+    Vec<String> copyprivate;
     bool nowait = false;
     int collapse = 1;
     bool ordered = false;
@@ -673,6 +689,36 @@ bool parse_reduction(StringView arg, Reduction& r, String& err) {
         return false;
     }
     return true;
+}
+
+bool parse_ident_list(StringView arg, Vec<String>& out, String& err) {
+    Vec<Tok> t = lex(arg);
+    if (t.empty()) { err = "expected a variable name"; return false; }
+    bool need = true;
+    for (const Tok& x : t) {
+        if (need) {
+            if (!is_ident(x.text)) { err = "expected a variable name"; return false; }
+            out.push_back(String(x.text));
+            need = false;
+        } else {
+            if (x.text != ",") { err = "variables must be separated by ','"; return false; }
+            need = true;
+        }
+    }
+    if (need) { err = "expected a variable name after ','"; return false; }
+    return true;
+}
+
+void add_data_var(Clauses& cl, const String& name, bool first, bool last, bool linear, const String& step = "1") {
+    for (DataVar& d : cl.data)
+        if (d.name == name) {
+            d.first |= first, d.last |= last;
+            if (linear) d.linear = true, d.step = step;
+            return;
+        }
+    DataVar d;
+    d.name = name, d.first = first, d.last = last, d.linear = linear, d.step = step;
+    cl.data.push_back(std::move(d));
 }
 
 bool parse_directive(const StatementPragmaIn& in, Out& out, Kind& kind, Clauses& cl, String& directive) {
@@ -856,10 +902,55 @@ bool parse_directive(const StatementPragmaIn& in, Out& out, Kind& kind, Clauses&
             if (kind != Kind::ParallelFor && kind != Kind::For)
                 return error_at(in, out, ct.begin, "ordered is not allowed on '#pragma omp " + directive + "'");
             cl.ordered = true;
+        } else if (name == "shared") {
+            if (!has_arg) return error_at(in, out, ct.begin, "shared needs an argument");
+            Vec<String> vars;
+            if (!parse_ident_list(arg, vars, err)) return error_at(in, out, ct.begin, err);
+        } else if (name == "private" || name == "firstprivate" || name == "lastprivate") {
+            if (!has_arg) return error_at(in, out, ct.begin, String(name) + " needs an argument");
+            if (name == "lastprivate") {
+                if (kind != Kind::ParallelFor && kind != Kind::For && kind != Kind::Sections && kind != Kind::ParallelSections)
+                    return error_at(in, out, ct.begin, "lastprivate is not allowed on '#pragma omp " + directive + "'");
+            } else if (kind != Kind::Parallel && kind != Kind::ParallelFor && kind != Kind::For && kind != Kind::Sections
+                       && kind != Kind::ParallelSections) {
+                return error_at(in, out, ct.begin, String(name) + " is not allowed on '#pragma omp " + directive + "'");
+            }
+            Vec<String> vars;
+            if (!parse_ident_list(arg, vars, err)) return error_at(in, out, ct.begin, err);
+            for (const String& v : vars)
+                add_data_var(cl, v, name == "firstprivate", name == "lastprivate", false);
+        } else if (name == "linear") {
+            if (!has_arg) return error_at(in, out, ct.begin, "linear needs an argument");
+            if (kind != Kind::ParallelFor && kind != Kind::For)
+                return error_at(in, out, ct.begin, "linear is not allowed on '#pragma omp " + directive + "'");
+            Vec<Tok> a = lex(arg);
+            usize colon = SIZE_MAX;
+            int depth = 0;
+            for (usize j = 0; j < a.size(); ++j) {
+                if (a[j].text == "(" || a[j].text == "[" || a[j].text == "{") ++depth;
+                else if (a[j].text == ")" || a[j].text == "]" || a[j].text == "}") --depth;
+                else if (a[j].text == ":" && depth == 0) { colon = j; break; }
+            }
+            StringView names = colon == SIZE_MAX ? arg : arg.substr(0, a[colon].begin);
+            String step = colon == SIZE_MAX ? String("1") : String(trim(arg.substr(a[colon].end, arg.size() - a[colon].end)));
+            if (step.empty()) return error_at(in, out, ct.begin, "linear step is empty");
+            Vec<String> vars;
+            if (!parse_ident_list(names, vars, err)) return error_at(in, out, ct.begin, err);
+            for (const String& v : vars) add_data_var(cl, v, false, true, true, step);
+        } else if (name == "copyprivate") {
+            if (!has_arg) return error_at(in, out, ct.begin, "copyprivate needs an argument");
+            if (kind != Kind::Single) return error_at(in, out, ct.begin, "copyprivate is only allowed on single");
+            Vec<String> vars;
+            if (!parse_ident_list(arg, vars, err)) return error_at(in, out, ct.begin, err);
+            cl.copyprivate.insert(cl.copyprivate.end(), vars.begin(), vars.end());
+        } else if (name == "copyin") {
+            return error_at(in, out, ct.begin, "copyin requires threadprivate, which is not supported yet");
         } else {
             return error_at(in, out, ct.begin, "clause '" + String(name) + "' is not supported on '#pragma omp " + directive + "'");
         }
     }
+    if (cl.collapse > 1 && std::ranges::any_of(cl.data, [](const DataVar& d) { return d.linear; }))
+        return error_at(in, out, 0, "linear is not supported with collapse");
     return true;
 }
 
@@ -1087,6 +1178,74 @@ String combine_stmt(const String& op, const String& var, const String& arr, cons
     return "if (" + var + " < " + src + ") " + var + " = " + src + "; ";
 }
 
+bool data_is_loop_var(const DataVar& d, const LoopInfo* lp) {
+    if (!lp) return false;
+    for (const LoopLevel& lv : lp->levels)
+        if (lv.var == d.name) return true;
+    return false;
+}
+
+String data_outer_decls(const Clauses& cl, const String& id, const LoopInfo* lp) {
+    String code;
+    for (const DataVar& d : cl.data) {
+        String T = type_of(d.name), v = d.name;
+        if (d.first)
+            code += T + " __omp_fp_" + id + "_" + v + " = " + v + "; ";
+        if (d.linear) {
+            (void)lp;
+            code += T + " __omp_lin_orig_" + id + "_" + v + " = " + v + "; ";
+            code += T + "* __omp_lin_ptr_" + id + "_" + v + " = &(" + v + "); ";
+        } else if (d.last) {
+            code += T + "* __omp_last_" + id + "_" + v + " = &(" + v + "); ";
+        }
+    }
+    return code;
+}
+
+String data_thread_shadow(const Clauses& cl, const String& id, const LoopInfo* lp) {
+    String code;
+    for (const DataVar& d : cl.data) {
+        if (d.linear) continue;
+        if (data_is_loop_var(d, lp)) continue;
+        String T = type_of(d.name), v = d.name;
+        if (d.first)
+            code += T + " " + v + " = __omp_fp_" + id + "_" + v + "; ";
+        else
+            code += T + " " + v + "; ";
+    }
+    return code;
+}
+
+String data_inner_linear(const Clauses& cl, const String& id, const LoopInfo* lp) {
+    String code;
+    for (const DataVar& d : cl.data) {
+        if (!d.linear || data_is_loop_var(d, lp)) continue;
+        String T = type_of(d.name), v = d.name;
+        code += T + " " + v + " = (" + T + ")(__omp_lin_orig_" + id + "_" + v + " + (__omp_k_" + id
+            + " * (" + d.step + "))); (void)" + v + "; ";
+    }
+    return code;
+}
+
+String data_last_updates(const Clauses& cl, const String& id, const LoopInfo* lp, const String& last_cond,
+                         const String& total) {
+    String code;
+    for (const DataVar& d : cl.data) {
+        String T = type_of(d.name), v = d.name;
+        if (d.linear) {
+            code += "if (" + last_cond + ") *__omp_lin_ptr_" + id + "_" + v + " = (" + T + ")(__omp_lin_orig_" + id
+                + "_" + v + " + ((" + total + ") * (" + d.step + "))); ";
+        } else if (d.last) {
+            code += "if (" + last_cond + ") *__omp_last_" + id + "_" + v + " = ";
+            if (lp && lp->levels.size() == 1 && lp->levels[0].var == v)
+                code += "(" + T + ")(__omp_first_" + id + "_0 + __omp_count_" + id + "_0 * __omp_step_" + id + "_0); ";
+            else
+                code += v + "; ";
+        }
+    }
+    return code;
+}
+
 String emit_loop_code(const StatementPragmaIn& in, const LoopInfo& lp, const Clauses& cl, bool parallel, Out& out) {
     u64 site = pragma_site(in);
     String id = num(site);
@@ -1119,6 +1278,10 @@ String emit_loop_code(const StatementPragmaIn& in, const LoopInfo& lp, const Cla
     }
     String total = "__omp_count_" + id + "_0";
     for (usize i = 1; i < lp.levels.size(); ++i) total += " * __omp_count_" + id + "_" + num(i);
+    String d_outer = data_outer_decls(cl, id, &lp);
+    String d_shadow = data_thread_shadow(cl, id, &lp);
+    String d_lin = data_inner_linear(cl, id, &lp);
+    String d_last = data_last_updates(cl, id, &lp, "__omp_k_" + id + " == (" + total + ") - 1", total);
     String decls;
     for (usize i = cl.reductions.size(); i-- > 0;)
         for (const String& v : cl.reductions[i].vars)
@@ -1151,14 +1314,18 @@ String emit_loop_code(const StatementPragmaIn& in, const LoopInfo& lp, const Cla
                 + id + "_" + num(j) + " * __omp_step_" + id + "_" + num(j) + "); (void)" + lv.var + "; ";
         }
     }
+    if (!d_lin.empty()) loop_code += d_lin;
     if (cl.ordered) loop_code += "__ftl_omp_iteration(&__omp_l_" + id + ", __omp_k_" + id + "); ";
     loop_code += lp.body + " ";
+    if (!d_last.empty()) loop_code += d_last;
     if (cl.ordered) loop_code += "__ftl_omp_iteration_end(&__omp_l_" + id + "); ";
     loop_code += "} } __ftl_omp_loop_end(&__omp_l_" + id + "); ";
     if (parallel) {
         code += pre;
+        code += d_outer;
         code += auto_kw + " __omp_fn_" + id + " = " + (in.cxx ? "[&]() { " : "[&] { ");
         code += decls;
+        code += d_shadow;
         code += loop_code;
         code += stores;
         code += "}; ";
@@ -1173,6 +1340,8 @@ String emit_loop_code(const StatementPragmaIn& in, const LoopInfo& lp, const Cla
             }
     } else {
         code += pre;
+        code += d_outer;
+        code += d_shadow;
         code += loop_code;
     }
     code += "}";
@@ -1298,6 +1467,10 @@ void emit_sections(const StatementPragmaIn& in, const Vec<String>& bodies, const
     String auto_kw = in.cxx ? "auto" : "__auto_type";
     String nt = cl.has_nt ? cl.nt : String("0");
     String cond = cl.has_if ? cl.cond : String("1");
+    String d_outer = data_outer_decls(cl, id, nullptr);
+    String d_shadow = data_thread_shadow(cl, id, nullptr);
+    String d_last = data_last_updates(cl, id, nullptr, "__omp_k_" + id + " == " + num(bodies.size() - 1),
+                                     num(bodies.size()));
     String inner;
     inner += "long long __omp_tid_" + id + " = __ftl_omp_thread_num(); ";
     inner += "struct __ftl_omp_loop __omp_l_" + id + "; ";
@@ -1307,16 +1480,17 @@ void emit_sections(const StatementPragmaIn& in, const Vec<String>& bodies, const
     inner += "for (long long __omp_k_" + id + " = __omp_l_" + id + ".begin; __omp_k_" + id + " < __omp_l_" + id
         + ".end; ++__omp_k_" + id + ") { switch (__omp_k_" + id + ") { ";
     for (usize i = 0; i < bodies.size(); ++i)
-        inner += "case " + num(i) + ": { " + bodies[i] + " } break; ";
+        inner += "case " + num(i) + ": { " + bodies[i] + " " + d_last + " } break; ";
     inner += "default: break; } } } __ftl_omp_loop_end(&__omp_l_" + id + "); ";
     if (parallel) {
         code += "int __omp_threads_" + id + " = __ftl_omp_resolve_threads((" + nt + "), (" + cond + ")); ";
-        code += auto_kw + " __omp_fn_" + id + " = " + (in.cxx ? "[&]() { " : "[&] { ") + inner + " }; ";
+        code += d_outer;
+        code += auto_kw + " __omp_fn_" + id + " = " + (in.cxx ? "[&]() { " : "[&] { ") + d_shadow + inner + " }; ";
         code += "typedef __typeof__(__omp_fn_" + id + ") __omp_fn_" + id + "_t; ";
         code += "__ftl_omp_run_team(__omp_threads_" + id + ", [](void* __omp_p_" + id + ") { (*((__omp_fn_" + id
             + "_t*)__omp_p_" + id + "))(); }, &__omp_fn_" + id + "); ";
     } else {
-        code += inner;
+        code += d_outer + d_shadow + inner;
     }
     code += "}";
     out.code(code, 0);
@@ -1369,9 +1543,10 @@ void statement_pragma(const StatementPragmaIn& in, Out& out) {
         String cond = cl.has_if ? cl.cond : String("1");
         String auto_kw = in.cxx ? "auto" : "__auto_type";
         String code = "{ int __omp_threads_" + id + " = __ftl_omp_resolve_threads((" + nt + "), (" + cond + ")); ";
+        code += data_outer_decls(cl, id, nullptr);
         code += auto_kw + " __omp_fn_" + id + " = " + (in.cxx ? "[&]() " : "[&] ");
-        if (!stmt.empty() && stmt[0] == '{') code += String(stmt);
-        else code += "{ " + String(stmt) + " }";
+        if (!stmt.empty() && stmt[0] == '{') code += "{ " + data_thread_shadow(cl, id, nullptr) + String(stmt.substr(1));
+        else code += "{ " + data_thread_shadow(cl, id, nullptr) + String(stmt) + " }";
         code += "; typedef __typeof__(__omp_fn_" + id + ") __omp_fn_" + id + "_t; ";
         code += "__ftl_omp_run_team(__omp_threads_" + id + ", [](void* __omp_p_" + id + ") { (*((__omp_fn_" + id
             + "_t*)__omp_p_" + id + "))(); }, &__omp_fn_" + id + "); }";
@@ -1391,10 +1566,18 @@ void statement_pragma(const StatementPragmaIn& in, Out& out) {
         return;
     }
     if (kind == Kind::Single || kind == Kind::Master) {
+        String id = num(pragma_site(in));
         String code = "{ if (__ftl_omp_thread_num() == 0) { " + String(stmt) + " } ";
+        if (kind == Kind::Single)
+            for (const String& v : cl.copyprivate) {
+                code += "if (__ftl_omp_thread_num() == 0) __ftl_omp_bcast_set((void*)&(" + v + ")); ";
+                code += "__ftl_omp_barrier(); ";
+                code += "if (__ftl_omp_thread_num() != 0) " + v + " = *(" + type_of(v) + "*)__ftl_omp_bcast_get(); ";
+                code += "__ftl_omp_barrier(); ";
+            }
         if (kind == Kind::Single && !cl.nowait) code += "__ftl_omp_barrier(); ";
         code += "}";
-        out.code(code, 0);
+        out.code(code, id.empty() ? 0 : 0);
         return;
     }
 }

@@ -111,14 +111,13 @@ for (int i = 0; i < 100000; ++i) sum += i;
 
 Supported clauses are `num_threads`, `if`, `schedule(static|dynamic|guided|auto|runtime[, chunk])`,
 `reduction(op: var, ...)` on `parallel for` (`+`, `-`, `*`, `&`, `|`, `^`, `&&`, `||`, `min`, `max`),
-`default(shared)`, `nowait`, `collapse(n)` on canonical nested loops with independent bounds, and `ordered`
-on loops. Canonical loops declare an integer loop variable in the `for` initializer, use `<`, `<=`, `>`, or
+`default(shared)`, `nowait`, `private`, `firstprivate`, `lastprivate`, `linear`, `copyprivate`,
+`collapse(n)` on canonical nested loops with independent bounds, and `ordered` on loops. Canonical loops declare an integer loop variable in the `for` initializer, use `<`, `<=`, `>`, or
 `>=`, and increment it with `++`, `--`, `+=`, or `-=`. `<omp.h>` provides basic runtime queries and lock
 operations; `OMP_NUM_THREADS`, `OMP_THREAD_LIMIT`, and `OMP_SCHEDULE` are read. With the `lzcc` driver,
 `-fopenmp` is accepted by plugin-enabled builds and defines `_OPENMP`.
 
-This is not full OpenMP: tasking, custom reductions, data clauses beyond reductions (`private`,
-`firstprivate`, `lastprivate`, `linear`, `copyin`, `copyprivate`, `threadprivate`), nested parallel teams,
+This is not full OpenMP: tasking, custom reductions, `copyin`/`threadprivate`, array sections, nested parallel teams,
 and `target`/GPU offload are not implemented; unsupported directives or clauses are errors instead of
 silently serial code. Parallel loop bodies must not `break` out of the loop or `return` from the enclosing
 function. Run the examples:

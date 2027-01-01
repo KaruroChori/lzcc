@@ -61,7 +61,7 @@ By default `lzcc` invokes `cc` for the final link. Override it with `LZCC_LINKER
 LZCC_LINKER=clang lzcc main.c -o app
 ```
 
-`lzcc -shared` builds or reuses a cached `libftlc.so` and links the library against it. The cache directory defaults to `$XDG_CACHE_HOME/lzcc` or `~/.cache/lzcc`. Override it with `LZCC_RUNTIME_DIR`; force a rebuild with `LZCC_REBUILD_RUNTIME=1`.
+`lzcc` looks for runtime files (`libftlc.so`, `libftlc.o`, `libftlc.a`) in the installed `lib/<target-triple>/` next to the compiler. It never creates a cache in your home directory. Set `LZCC_RUNTIME_DIR` to an explicit cache directory to make `lzcc` build and reuse the runtime there; force a rebuild with `LZCC_REBUILD_RUNTIME=1`. If no runtime can be found, install the toolchain with `xmake install` or point `LZCC_RUNTIME_DIR` at a cache directory.
 
 ```sh
 LZCC_RUNTIME_DIR="$PWD/runtime-cache" lzcc -shared -fPIC mod.cpp -o libmod.so
@@ -132,9 +132,9 @@ The object contains the program and its private runtime. Undefined C symbols are
 Build the runtime once and reference it from consumer objects:
 
 ```sh
-ftlc --runtime-object -o runtime.o
+ftlc --runtime-object -o libftlc.o
 ftlc --external-runtime --native-object app.c -o app.o
-cc -no-pie app.o runtime.o -lm -lpthread -ldl -o app
+cc -no-pie app.o libftlc.o -lm -lpthread -ldl -o app
 ```
 
 `lzcc` automates this split for normal builds. Runtime symbols are exported with the `__ftlc_rt_` prefix.
@@ -144,14 +144,14 @@ cc -no-pie app.o runtime.o -lm -lpthread -ldl -o app
 For position-independent objects, build a shared runtime and link modules against it:
 
 ```sh
-ftlc -fPIC --runtime-object -o runtime-pic.o
-cc -shared -Wl,-soname,libftlc.so -o libftlc.so runtime-pic.o -lm -lpthread -ldl
+ftlc -fPIC --runtime-object -o libftlc-pic.o
+cc -shared -Wl,-soname,libftlc.so -o libftlc.so libftlc-pic.o -lm -lpthread -ldl
 
 ftlc --module-object -fPIC mod.c -o mod.o
 cc -shared mod.o -L. -lftlc -Wl,-rpath,'$ORIGIN' -o libmod.so
 ```
 
-`lzcc -shared` performs these steps automatically and caches `libftlc.so` as described above. Module objects can be loaded with `dlopen` without exporting runtime symbols from the main executable.
+`lzcc -shared` uses an installed `libftlc.so` or builds one in an explicit `LZCC_RUNTIME_DIR` cache as described above. Module objects can be loaded with `dlopen` without exporting runtime symbols from the main executable.
 
 ### Host names and C ABI
 

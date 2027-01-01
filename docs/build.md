@@ -50,7 +50,7 @@ equivalent C++23 Clang). It builds one compiler with the default plugins compile
 - `bin/<host-triple>-lzcc` and `bin/<host-triple>-ftlc`;
 - convenience links `bin/lzcc` and `bin/ftlc` when the host target is selected;
 - `include/lzcc/compile.h` and `include/lzcc/compile.hpp`;
-- on x86-64 Linux, `lib/x86_64-linux-gnu/libftlc.so` and `lib/x86_64-linux-gnu/liblzcc.so`;
+- for the native-object Linux target (`x86_64-linux-gnu`), `lib/x86_64-linux-gnu/` contains `libftlc.so`, `libftlc.a`, `libftlc.o`, and `libftlc-pic.o`, plus `liblzcc.so`, `liblzcc.a`, and `lzcc-lib.o`;
 - on Unix hosts, `share/lzcc/lzccd.{service,plist}` and `bin/lzcc-daemon-setup`.
 
 Use `xmake f --plugins=n` for a compiler without plugins. The default plugin set is `data` (JSON, CSV,
@@ -82,10 +82,13 @@ xmake f --lzcc_targets=aarch64-linux-gnu
 xmake build && xmake install -o ~/.local
 ```
 
-If the host target is selected, plain `bin/lzcc` and `bin/ftlc` links are installed as well. Shared
-libraries are installed under `lib/<host-triple>` and daemon templates/setup helper with the host target on
-Unix hosts (shared libraries currently on x86-64 Linux hosts only). Installing one target at a time into the
-same prefix adds that target without removing previously installed ones.
+If the host target is selected, plain `bin/lzcc` and `bin/ftlc` links are installed as well. Public headers
+(`include/lzcc/compile.h`, `compile.hpp`) are installed for every build. Runtime libraries are installed
+under `lib/x86_64-linux-gnu/` on the supported native-object target: shared runtime, static runtime archive,
+runtime object files, and the host compiler library. Other targets currently have no supported
+native-object/shared-runtime backend, so only their compiler and `include/lzcc` headers are installed. Daemon
+templates/setup helper are installed with the host target on Unix hosts. Installing one target at a time into
+the same prefix adds that target without removing previously installed ones.
 
 ## Other targets
 

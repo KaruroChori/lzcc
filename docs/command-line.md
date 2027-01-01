@@ -18,7 +18,7 @@ objects, runtime forwarding, and freestanding builds.
 libraries, `-fPIC`, `-fno-exceptions`, `-fno-rtti`, `-I/-D/-U`, `-L/-l/-Wl`, `-pthread`, dependency and preprocessing flags) and invokes
 the system linker (`cc`, or `LZCC_LINKER`) for final links. It supplies the FTLC runtime automatically;
 objects produced with `lzcc -c` should be linked with `lzcc` (or explicitly with an FTLC runtime
-object). `lzcc -shared` links against a cached `libftlc.so` (`LZCC_RUNTIME_DIR` overrides its location).
+object). `lzcc -shared` links against the installed `libftlc.so` or an explicit `LZCC_RUNTIME_DIR` cache.
 
 ## Runtime symbol forwarding
 

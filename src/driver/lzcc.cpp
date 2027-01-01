@@ -118,8 +118,9 @@ void lzcc_help() {
         "  --allow-cross-tu-virtual  permit cross-TU virtual dispatch in C++ object mode\n"
         "  --forward-symbol=<runtime>[=<host>]  forward a runtime symbol to a host symbol\n\n"
         "Use --driver=ftlc for the standalone static FTLC default, or --driver=cc for this driver.\n"
-        "Linking uses `cc` (override with LZCC_LINKER). -shared links against a cached\n"
-        "libftlc.so (LZCC_RUNTIME_DIR overrides the cache directory). Objects from -c require\n"
+        "Linking uses `cc` (override with LZCC_LINKER). Runtime files are looked up in\n"
+        "lib/<target-triple>/ next to the compiler; set LZCC_RUNTIME_DIR to an explicit\n"
+        "cache directory for libftlc.so, libftlc.o or libftlc.a. Objects from -c require\n"
         "linking through lzcc or an explicit FTLC runtime object.\n";
     std::fwrite(s.data(), 1, s.size(), stdout);
 }
@@ -418,66 +419,124 @@ bool lzcc_mkdir_p(const String& path) {
     return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-bool lzcc_installed_runtime_dir(String& dir) {
+Vec<String> lzcc_installed_runtime_dirs() {
+    Vec<String> dirs;
     String exe = lzcc_self_exe();
     usize slash = exe.rfind('/');
-    if (slash == String::npos) return false;
-    String bindir = exe.substr(0, slash);
-    const String candidates[] = {bindir + "/../lib/" + target_triple(), bindir + "/../lib",
-                                 bindir + "/../" + target_triple() + "/lib", bindir + "/lib", bindir};
-    for (const String& candidate : candidates) {
-        String lib = candidate + "/libftlc.so";
-        if (access(lib.c_str(), R_OK) == 0) {
-            dir = candidate;
+    if (slash == String::npos) return dirs;
+    String bindir = slash == 0 ? String("/") : exe.substr(0, slash);
+    String triple = target_triple();
+    dirs.push_back(bindir + "/../lib/" + triple);
+    dirs.push_back(bindir + "/../lib");
+    dirs.push_back(bindir + "/../" + triple + "/lib");
+    dirs.push_back(bindir + "/lib/" + triple);
+    dirs.push_back(bindir + "/lib");
+    dirs.push_back(bindir);
+    return dirs;
+}
+
+String lzcc_runtime_env_dir() {
+    if (const char* d = std::getenv("LZCC_RUNTIME_DIR"); d && *d) return String(d);
+    return String();
+}
+
+bool lzcc_find_in_dir(const String& dir, const Vec<String>& names, String& path) {
+    for (const String& name : names) {
+        String candidate = dir + "/" + name;
+        if (access(candidate.c_str(), R_OK) == 0) {
+            path = std::move(candidate);
             return true;
         }
     }
     return false;
 }
 
-String lzcc_runtime_dir() {
-    if (const char* d = std::getenv("LZCC_RUNTIME_DIR"); d && *d) return String(d);
-    String base;
-    if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) base = x;
-    else if (const char* h = std::getenv("HOME"); h && *h) base = String(h) + "/.cache";
-    else base = "/tmp/lzcc-" + std::to_string(getuid());
-    return base + "/lzcc";
+bool lzcc_find_runtime(const Vec<String>& names, String& path) {
+    String env = lzcc_runtime_env_dir();
+    if (!env.empty()) return lzcc_find_in_dir(env, names, path);
+    for (const String& dir : lzcc_installed_runtime_dirs())
+        if (lzcc_find_in_dir(dir, names, path)) return true;
+    return false;
 }
 
-bool lzcc_prepare_shared_runtime(LzccTemp& tmp, String* dir_out) {
-    const char* env_dir = std::getenv("LZCC_RUNTIME_DIR");
-    if ((!env_dir || !*env_dir)) {
-        String installed;
-        if (lzcc_installed_runtime_dir(installed)) {
-            *dir_out = installed;
-            return true;
-        }
-    }
-    String dir = lzcc_runtime_dir();
-    if (!lzcc_mkdir_p(dir)) return false;
-    *dir_out = dir;
-    String lib = dir + "/libftlc.so";
-    bool need = std::getenv("LZCC_REBUILD_RUNTIME") && *std::getenv("LZCC_REBUILD_RUNTIME");
+bool lzcc_runtime_fresh(const String& path) {
     struct stat ls{};
-    if (!need && stat(lib.c_str(), &ls) == 0 && ls.st_size > 0) {
-        struct stat es{};
-        if (stat(lzcc_self_exe().c_str(), &es) != 0 || ls.st_mtim.tv_sec >= es.st_mtim.tv_sec) return true;
+    if (stat(path.c_str(), &ls) != 0 || ls.st_size <= 0) return false;
+    struct stat es{};
+    if (stat(lzcc_self_exe().c_str(), &es) != 0) return true;
+    return ls.st_mtim.tv_sec >= es.st_mtim.tv_sec;
+}
+
+[[noreturn]] void lzcc_missing_runtime(const char* what, const String& triple) {
+    String msg = String("lzcc: error: FTLC runtime '") + what + "' for target " + triple + " was not found\n";
+    msg += "  Install the runtime with 'xmake install' when building from source, or set LZCC_RUNTIME_DIR\n";
+    msg += "  to a cache directory where lzcc can create and reuse it.\n";
+    (void)!write(2, msg.data(), msg.size());
+    std::exit(1);
+}
+
+bool lzcc_emit_runtime_object(const String& out, bool pic) {
+    Vec<String> a{program_name(), "--driver=ftlc"};
+    if (pic) a.push_back("-fPIC");
+    a.push_back("--runtime-object");
+    a.push_back("-o");
+    a.push_back(out);
+    return lzcc_run(a) == 0;
+}
+
+String lzcc_shared_runtime_dir(LzccTemp& tmp) {
+    String env = lzcc_runtime_env_dir();
+    if (!env.empty()) {
+        String lib = env + "/libftlc.so";
+        bool rebuild = std::getenv("LZCC_REBUILD_RUNTIME") && *std::getenv("LZCC_REBUILD_RUNTIME");
+        if (!rebuild && lzcc_runtime_fresh(lib)) return env;
+        if (!lzcc_mkdir_p(env)) lzcc_die("cannot create runtime cache directory '%s'", env.c_str());
+        String obj = tmp.file("runtime-pic.o");
+        if (!lzcc_emit_runtime_object(obj, true)) lzcc_die("failed to compile FTLC runtime object");
+        String tmp_lib = env + "/.libftlc.so.tmp." + std::to_string(getpid());
+        String ld = std::getenv("LZCC_LINKER") && *std::getenv("LZCC_LINKER") ? std::getenv("LZCC_LINKER") : String("cc");
+        Vec<String> la{ld, "-shared", "-Wl,-soname,libftlc.so", "-o", tmp_lib, obj, "-lm", "-lpthread", "-ldl"};
+        if (lzcc_run_external(la) != 0) {
+            unlink(tmp_lib.c_str());
+            lzcc_die("failed to link shared FTLC runtime '%s'", lib.c_str());
+        }
+        if (rename(tmp_lib.c_str(), lib.c_str()) != 0) {
+            unlink(tmp_lib.c_str());
+            if (!lzcc_runtime_fresh(lib)) lzcc_die("failed to install shared FTLC runtime '%s'", lib.c_str());
+        }
+        return env;
     }
-    String obj = tmp.file("runtime-pic.o");
-    Vec<String> ca{program_name(), "-fPIC", "--runtime-object", "-o", obj};
-    if (lzcc_run(ca) != 0) return false;
-    String tmp_lib = dir + "/.libftlc.so.tmp." + std::to_string(getpid());
-    String ld = std::getenv("LZCC_LINKER") && *std::getenv("LZCC_LINKER") ? std::getenv("LZCC_LINKER") : String("cc");
-    Vec<String> la{ld, "-shared", "-Wl,-soname,libftlc.so", "-o", tmp_lib, obj, "-lm", "-lpthread", "-ldl"};
-    if (lzcc_run_external(la) != 0) {
-        unlink(tmp_lib.c_str());
-        return false;
+    String found;
+    if (lzcc_find_runtime({"libftlc.so"}, found)) {
+        usize slash = found.rfind('/');
+        return slash == String::npos ? String(".") : slash == 0 ? String("/") : found.substr(0, slash);
     }
-    if (rename(tmp_lib.c_str(), lib.c_str()) != 0) {
-        unlink(tmp_lib.c_str());
-        return access(lib.c_str(), R_OK) == 0;
+    lzcc_missing_runtime("libftlc.so", target_triple());
+}
+
+String lzcc_static_runtime() {
+    String env = lzcc_runtime_env_dir();
+    if (!env.empty()) {
+        bool rebuild = std::getenv("LZCC_REBUILD_RUNTIME") && *std::getenv("LZCC_REBUILD_RUNTIME");
+        String found;
+        if (!rebuild && lzcc_find_in_dir(env, {"libftlc.o", "libftlc.a"}, found) && lzcc_runtime_fresh(found))
+            return found;
+        if (!lzcc_mkdir_p(env)) lzcc_die("cannot create runtime cache directory '%s'", env.c_str());
+        String obj = env + "/libftlc.o";
+        String tmp_obj = env + "/.libftlc.o.tmp." + std::to_string(getpid());
+        if (!lzcc_emit_runtime_object(tmp_obj, false)) {
+            unlink(tmp_obj.c_str());
+            lzcc_die("failed to compile FTLC static runtime object");
+        }
+        if (rename(tmp_obj.c_str(), obj.c_str()) != 0) {
+            unlink(tmp_obj.c_str());
+            if (!lzcc_runtime_fresh(obj)) lzcc_die("failed to install FTLC static runtime object '%s'", obj.c_str());
+        }
+        return obj;
     }
-    return true;
+    String found;
+    if (lzcc_find_runtime({"libftlc.o", "libftlc.a"}, found)) return found;
+    lzcc_missing_runtime("libftlc.o or libftlc.a", target_triple());
 }
 
 }  // namespace
@@ -522,8 +581,7 @@ int lzcc_driver(int argc, char** argv) {
             objs.push_back(obj);
         }
         objs.insert(objs.end(), o.objects.begin(), o.objects.end());
-        String rt_dir;
-        if (!lzcc_prepare_shared_runtime(tmp, &rt_dir)) lzcc_die("failed to prepare shared libftlc runtime");
+        String rt_dir = lzcc_shared_runtime_dir(tmp);
         return lzcc_link(objs, o.lflags, out, true, argc, argv, String(), rt_dir);
     }
 
@@ -541,9 +599,7 @@ int lzcc_driver(int argc, char** argv) {
         for (const String& s : o.sources) a.push_back(s);
         int r = lzcc_run(a);
         if (r != 0) return r;
-        String rt = tmp.file("runtime.o");
-        Vec<String> ra{program_name(), "--runtime-object", "-o", rt};
-        if ((r = lzcc_run(ra)) != 0) return r;
+        String rt = lzcc_static_runtime();
         return lzcc_link({obj}, o.lflags, out, false, argc, argv, rt, String());
     }
 
@@ -555,11 +611,6 @@ int lzcc_driver(int argc, char** argv) {
         objs.push_back(obj);
     }
     objs.insert(objs.end(), o.objects.begin(), o.objects.end());
-    String rt = tmp.file("runtime.o");
-    {
-        Vec<String> a{program_name(), "--runtime-object", "-o", rt};
-        int r = lzcc_run(a);
-        if (r != 0) return r;
-    }
+    String rt = lzcc_static_runtime();
     return lzcc_link(objs, o.lflags, out, false, argc, argv, rt, String());
 }

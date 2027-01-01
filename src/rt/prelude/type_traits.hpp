@@ -23,17 +23,25 @@ struct __ftl_quoted {
   string text;
   char delim, esc;
 };
-struct __ftl_quoted_in : __ftl_quoted {
-  string* target;
+template <class S> struct __ftl_quoted_in : __ftl_quoted {
+  S* target;
 };
 // (Templates, as in the standard: a program's own quoted(const string&) is the better match.)
 template <class S> requires is_base_of_v<string, S> __ftl_quoted quoted(const S& s, char delim = '"', char esc = '\\') {
   return __ftl_quoted{s, delim, esc};
 }
 template <class S> requires(is_base_of_v<string, S> && !is_const_v<S>)
-__ftl_quoted_in quoted(S& s, char delim = '"', char esc = '\\') { return __ftl_quoted_in{{s, delim, esc}, &s}; }
-template <class C> requires(is_same_v<C, char>) __ftl_quoted quoted(const C* s, char delim = '"', char esc = '\\') {
+__ftl_quoted_in<S> quoted(S& s, char delim = '"', char esc = '\\') { return __ftl_quoted_in<S>{{s, delim, esc}, &s}; }
+template <class C> requires(is_same_v<C, char>) __ftl_quoted quoted(const C* s, C delim = '"', C esc = '\\') {
   return __ftl_quoted{s, delim, esc};
+}
+template <class C, class Tr, class A> requires(is_same_v<C, char> && !is_base_of_v<string, basic_string<C, Tr, A>>)
+__ftl_quoted quoted(const basic_string<C, Tr, A>& s, C delim = '"', C esc = '\\') {
+  return __ftl_quoted{string(s.data(), s.size()), delim, esc};
+}
+template <class C, class Tr, class A> requires(is_same_v<C, char> && !is_base_of_v<string, basic_string<C, Tr, A>>)
+__ftl_quoted_in<basic_string<C, Tr, A>> quoted(basic_string<C, Tr, A>& s, C delim = '"', C esc = '\\') {
+  return {{string(s.data(), s.size()), delim, esc}, &s};
 }
 template <class SV> requires(is_same_v<SV, string_view>) __ftl_quoted quoted(SV s, char delim = '"', char esc = '\\') {
   return __ftl_quoted{string(s.data(), s.size()), delim, esc};
@@ -48,11 +56,14 @@ inline ostream& operator<<(ostream& os, const __ftl_quoted& q) {
   r += q.delim;
   return os << r;
 }
+template <class S> ostream& operator<<(ostream& os, const __ftl_quoted_in<S>& q) {
+  return os << __ftl_quoted{string(q.target->data(), q.target->size()), q.delim, q.esc};
+}
 template <class Q> requires is_same_v<Q, __ftl_quoted> istream& operator>>(istream& is, const Q&) {
   static_assert(sizeof(Q) == 0, "std::quoted: reading needs a modifiable std::string, not a const string or a string_view");
   return is;
 }
-inline istream& operator>>(istream& is, const __ftl_quoted_in& q) {
+template <class S> istream& operator>>(istream& is, const __ftl_quoted_in<S>& q) {
   char c;
   if (!(is >> c)) return is;
   if (c != q.delim) {

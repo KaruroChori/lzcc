@@ -35,6 +35,7 @@ local function helpers(os, io, path, hash, option, try, catch)
             short = "x64-linux",
             defines = {"-DFTL_ARCH_X64", "-DFTL_OS_LINUX"},
             unix = true,
+            native = true,
         },
         ["aarch64-linux-gnu"] = {
             short = "a64-linux",
@@ -528,42 +529,97 @@ local function helpers(os, io, path, hash, option, try, catch)
         log("built compiler targeting " .. triple .. " successfully")
     end
 
-    local function build_libraries(host, host_cxx, files)
-        if host ~= "x86_64-linux-gnu" then
+    local function cross_cxx(triple, host, host_cxx)
+        if triple == host then
+            return host_cxx
+        end
+        local key = "LZCC_CROSS_CXX_" .. tostring(triple):gsub("[^%w]", "_"):upper()
+        local value = os.getenv(key)
+        if value and value ~= "" then
+            return value
+        end
+        return nil
+    end
+
+    local function build_libraries(triple, host, host_cxx, files)
+        local meta = targets[triple]
+        if not meta or not meta.native then
+            log("runtime libraries are not supported for " .. triple .. "; installing compiler and headers only")
             return
         end
         local top = projectdir
-        local libdir = absolute(builddir .. "/lib")
+        local libdir = absolute(builddir .. "/lib/" .. triple)
+        local runtime_obj = libdir .. "/libftlc.o"
+        local runtime_pic = libdir .. "/libftlc-pic.o"
         local libftlc = libdir .. "/libftlc.so"
+        local libftlc_a = libdir .. "/libftlc.a"
         local liblzcc = libdir .. "/liblzcc.so"
+        local liblzcc_a = libdir .. "/liblzcc.a"
+        local lib_obj = libdir .. "/lzcc-lib.o"
         local stamp = libdir .. "/libraries.stamp"
+        local shared_cxx = cross_cxx(triple, host, host_cxx)
+        local want_shared = shared_cxx ~= nil
+        local want_lzcc = triple == host
         local plugin_desc = plugin_description(files)
         local signature = tree_signature({"src/**", "plugins/**"},
-            host_signature(host_cxx) .. "\nplugins=" .. plugin_desc)
-        if os.isfile(stamp) and io.readfile(stamp) == signature and os.isfile(libftlc) and os.isfile(liblzcc)
-            and not option.get("rebuild") then
-            log("shared libraries are up to date")
+            host_signature(host_cxx) .. "\ntriple=" .. triple .. "\nhost=" .. host ..
+            "\nshared=" .. tostring(want_shared) .. "\nplugins=" .. plugin_desc)
+        local expected = {runtime_obj, runtime_pic, libftlc_a}
+        if want_shared then expected[#expected + 1] = libftlc end
+        if want_lzcc then
+            expected[#expected + 1] = lib_obj
+            expected[#expected + 1] = liblzcc
+            expected[#expected + 1] = liblzcc_a
+        end
+        local fresh = os.isfile(stamp) and io.readfile(stamp) == signature
+        if fresh then
+            for _, pathname in ipairs(expected) do
+                if not os.isfile(pathname) then
+                    fresh = false
+                    break
+                end
+            end
+        end
+        if fresh and not option.get("rebuild") then
+            log("runtime libraries for " .. triple .. " are up to date")
             return
         end
+        local compiler = absolute(target_artifact(triple, host))
+        if not os.isfile(compiler) then
+            fail("missing compiler " .. compiler .. "; run `xmake build` before building libraries")
+        end
+        os.mkdir(absolute(builddir .. "/lib"))
         os.mkdir(libdir)
-        local stage2 = absolute(builddir .. "/stage2")
-        local runtime_obj = libdir .. "/runtime-pic.o"
-        log("building shared runtime libftlc.so")
-        os.execv(stage2, {"--runtime-object", "-fPIC", "-o", runtime_obj}, {curdir = top})
-        os.execv(host_cxx, {
-            "-shared", "-Wl,-soname,libftlc.so", "-o", libftlc, runtime_obj,
-            "-lm", "-lpthread", "-ldl"
-        }, {curdir = top})
-        log("building compiler library liblzcc.so")
-        local pflags = plugin_flags(files)
-        local lib_obj = libdir .. "/lzcc-lib.o"
-        os.execv(stage2, join_args({"-std=c++23", "-O2", "-fPIC", "-DLZCC_LIBRARY",
-            "-Isrc", "-I" .. builddir .. "/gen"}, pflags,
-            {"--module-object", "--allow-cross-tu-virtual", "-o", lib_obj, "src/unity.cpp"}), {curdir = top})
-        os.execv(host_cxx, {"-shared", "-o", liblzcc, lib_obj, "-L" .. libdir, "-lftlc",
-            "-Wl,-rpath,$ORIGIN", "-ldl", "-lm", "-lpthread"}, {curdir = top})
+        local ar = os.getenv("AR")
+        if not ar or ar == "" then ar = "ar" end
+        log("building runtime libraries for " .. triple)
+        os.execv(compiler, {"--driver=ftlc", "--runtime-object", "-o", runtime_obj}, {curdir = top})
+        os.execv(compiler, {"--driver=ftlc", "-fPIC", "--runtime-object", "-o", runtime_pic}, {curdir = top})
+        os.execv(ar, {"rcs", libftlc_a, runtime_obj}, {curdir = top})
+        if want_shared then
+            log("building shared runtime " .. libftlc)
+            os.execv(shared_cxx, {
+                "-shared", "-Wl,-soname,libftlc.so", "-o", libftlc, runtime_pic,
+                "-lm", "-lpthread", "-ldl"
+            }, {curdir = top})
+        else
+            log("shared runtime for cross target " .. triple ..
+                " is skipped (set LZCC_CROSS_CXX_" .. tostring(triple):gsub("[^%w]", "_"):upper() ..
+                " to a target linker driver to build it)")
+        end
+        if want_lzcc then
+            local stage2 = absolute(builddir .. "/stage2")
+            local pflags = plugin_flags(files)
+            log("building compiler libraries for " .. triple)
+            os.execv(stage2, join_args({"-std=c++23", "-O2", "-fPIC", "-DLZCC_LIBRARY",
+                "-Isrc", "-I" .. builddir .. "/gen"}, pflags,
+                {"--module-object", "--allow-cross-tu-virtual", "-o", lib_obj, "src/unity.cpp"}), {curdir = top})
+            os.execv(ar, {"rcs", liblzcc_a, lib_obj}, {curdir = top})
+            os.execv(host_cxx, {"-shared", "-o", liblzcc, lib_obj, "-L" .. libdir, "-lftlc",
+                "-Wl,-rpath,$ORIGIN", "-ldl", "-lm", "-lpthread"}, {curdir = top})
+        end
         io.writefile(stamp, signature)
-        log("built shared libraries successfully")
+        log("built runtime libraries for " .. triple .. " successfully")
     end
 
     local function install_file(source, destination)
@@ -582,6 +638,17 @@ local function helpers(os, io, path, hash, option, try, catch)
         end
     end
 
+    local function install_hardlink_or_copy(bindir, alias_name, target_name)
+        local source = path.join(bindir, target_name)
+        local destination = path.join(bindir, alias_name)
+        os.tryrm(destination)
+        if host_is_windows() then
+            os.cp(source, destination)
+        else
+            os.execv("ln", {"-f", source, destination})
+        end
+    end
+
     local function install_tool(target, triple, host, source)
         local bindir = target:installdir("bin")
         os.mkdir(bindir)
@@ -591,7 +658,7 @@ local function helpers(os, io, path, hash, option, try, catch)
             local lzcc_name = triple .. "-lzcc" .. ext
             local destination = path.join(bindir, lzcc_name)
             install_file(source, destination)
-            install_alias(bindir, ftlc_name, lzcc_name)
+            install_hardlink_or_copy(bindir, ftlc_name, lzcc_name)
             log("installed " .. destination)
         else
             local destination = path.join(bindir, ftlc_name)
@@ -642,15 +709,21 @@ local function helpers(os, io, path, hash, option, try, catch)
         local include_dir = target:installdir("include")
         install_tree("include/lzcc", path.join(include_dir, "lzcc"), "*.h*")
 
-        if host_selected and host == "x86_64-linux-gnu" then
-            local libdir = path.join(target:installdir("lib"), host)
-            for _, lib in ipairs({"libftlc.so", "liblzcc.so"}) do
-                local pathname = absolute(builddir .. "/lib/" .. lib)
-                if not os.isfile(pathname) then
-                    fail("missing " .. pathname .. "; run `xmake build` before `xmake install`")
+        for _, triple in ipairs(list) do
+            if targets[triple] and targets[triple].native then
+                local src_dir = absolute(builddir .. "/lib/" .. triple)
+                if not os.isfile(path.join(src_dir, "libftlc.o")) or not os.isfile(path.join(src_dir, "libftlc.a")) then
+                    fail("missing runtime libraries for " .. triple .. "; run `xmake build` before `xmake install`")
                 end
-                install_file(pathname, path.join(libdir, lib))
-                log("installed " .. path.join(libdir, lib))
+                local libdir = path.join(target:installdir("lib"), triple)
+                for _, lib in ipairs({"libftlc.so", "libftlc.a", "libftlc.o", "libftlc-pic.o",
+                                      "liblzcc.so", "liblzcc.a", "lzcc-lib.o"}) do
+                    local pathname = path.join(src_dir, lib)
+                    if os.isfile(pathname) then
+                        install_file(pathname, path.join(libdir, lib))
+                        log("installed " .. path.join(libdir, lib))
+                    end
+                end
             end
         end
 
@@ -686,16 +759,13 @@ local function helpers(os, io, path, hash, option, try, catch)
                 write_plugin_manifest(files)
             end
             build_host_stage(target, host_cxx, host, files)
-            local host_selected = false
             for _, triple in ipairs(list) do
-                if triple == host then
-                    host_selected = true
-                else
+                if triple ~= host then
                     build_cross_target(triple, host, host_cxx, files)
                 end
             end
-            if host_selected then
-                build_libraries(host, host_cxx, files)
+            for _, triple in ipairs(list) do
+                build_libraries(triple, host, host_cxx, files)
             end
         end,
         install_all = install_all

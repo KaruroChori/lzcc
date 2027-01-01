@@ -37,6 +37,12 @@ local function helpers(os, io, path, hash, option, try, catch)
             unix = true,
             native = true,
         },
+        ["x86_64-linux-gnu-cuda"] = {
+            short = "x64-linux-cuda",
+            defines = {"-DFTL_ARCH_X64", "-DFTL_OS_LINUX"},
+            unix = true,
+            cuda = true,
+        },
         ["aarch64-linux-gnu"] = {
             short = "a64-linux",
             defines = {"-DFTL_ARCH_A64", "-DFTL_OS_LINUX"},
@@ -62,12 +68,14 @@ local function helpers(os, io, path, hash, option, try, catch)
             wasm = true,
         },
     }
-    local target_order = {"x86_64-linux-gnu", "aarch64-linux-gnu", "arm64-apple-darwin",
+    local target_order = {"x86_64-linux-gnu", "x86_64-linux-gnu-cuda", "aarch64-linux-gnu", "arm64-apple-darwin",
                           "x86_64-w64-mingw32", "wasm32-wasi", "wasm64-wasi"}
     -- Legacy short target names are accepted for now; they will be deprecated shortly.
     local target_aliases = {
         ["x64-linux"] = "x86_64-linux-gnu",
         ["x86_64-linux"] = "x86_64-linux-gnu",
+        ["x64-linux-cuda"] = "x86_64-linux-gnu-cuda",
+        ["x86_64-linux-cuda"] = "x86_64-linux-gnu-cuda",
         ["a64-linux"] = "aarch64-linux-gnu",
         ["aarch64-linux"] = "aarch64-linux-gnu",
         ["a64-macos"] = "arm64-apple-darwin",
@@ -529,6 +537,95 @@ local function helpers(os, io, path, hash, option, try, catch)
         log("built compiler targeting " .. triple .. " successfully")
     end
 
+    local function build_cuda_target(triple, host, host_cxx, files)
+        local meta = targets[triple]
+        local top = projectdir
+        local stage2 = absolute(builddir .. "/stage2")
+        if not os.isfile(stage2) then
+            fail("missing host stage2 compiler; build the host compiler first")
+        end
+        local output = absolute(builddir .. "/targets/" .. triple .. "/lzcc")
+        local tdir = absolute(builddir .. "/targets/" .. triple)
+        local gen = tdir .. "/gen"
+        local stamp = absolute(tdir .. "/build.stamp")
+        local plugin_desc = plugin_description(files)
+        local signature = tree_signature({"src/**", "plugins/**"},
+            host_signature(host_cxx) .. "\ntarget=" .. triple .. "\nplugins=" .. plugin_desc .. "\ncuda=1")
+        if os.isfile(stamp) and io.readfile(stamp) == signature and os.isfile(output) and not option.get("rebuild") then
+            log("compiler for " .. triple .. " is up to date")
+            return
+        end
+        log("building CUDA compiler for " .. triple)
+        os.mkdir(tdir)
+        os.mkdir(gen)
+        local cuda_flags = {"-DFTLC_CUDA=1", "-include", "src/cuda/core_includes.h"}
+        local flags = {"-std=c++23", "-O3", "-Wall", "-Wextra", "-Wno-unused-parameter"}
+        local defines = meta.defines
+        local pflags = plugin_flags(files)
+        local mkembed = tdir .. "/mkembed-cuda"
+        local mkimage = tdir .. "/mkimage-cuda"
+        os.execv(stage2, join_args({"--driver=ftlc", "-std=c++23", "-O3"}, cuda_flags,
+            {"src/tools/mkembed.cpp", "-o", mkembed}), {curdir = top})
+        os.execv(mkembed, {"src", gen}, {curdir = top})
+        os.execv(stage2, join_args({"--driver=ftlc", "-std=c++23", "-O3"}, cuda_flags, defines,
+            {"-Isrc", "-I" .. gen, "src/tools/mkimage.cpp", "-o", mkimage}), {curdir = top})
+        os.execv(mkimage, {gen .. "/libimage.bin", gen .. "/libimage_embed.cpp"}, {curdir = top})
+        local cuda_stage1 = tdir .. "/cuda-stage1"
+        local cuda_stage1c = tdir .. "/cuda-stage1c"
+        os.execv(stage2, join_args({"--driver=ftlc"}, flags, defines, cuda_flags, pflags,
+            {"-Isrc", "-I" .. gen, "src/unity.cpp", "-static", "-o", cuda_stage1}), {curdir = top})
+        local imgs = {}
+        for _, at in ipairs({"0x10000000", "0x20000000"}) do
+            local img = tdir .. "/cuda-" .. at
+            os.execv(cuda_stage1, join_args({"-std=c++23", "-O3", "-Isrc/cuda/rt/include", "-I" .. gen,
+                "--cuda-image=" .. at, "src/cuda/rt/image.cpp", "-o", img}), {curdir = top})
+            imgs[#imgs + 1] = img
+        end
+        os.execv(mkembed, {"--cuda", imgs[1], imgs[2], gen}, {curdir = top})
+        os.execv(cuda_stage1, join_args(flags, defines, cuda_flags, {"-DFTLC_CUDA_PREBUILT"}, pflags,
+            {"-Isrc", "-I" .. gen, "src/unity.cpp", "-static", "-o", cuda_stage1c}), {curdir = top})
+        log("recording CUDA runtime memo")
+        local rtmemo = tdir .. "/rtmemo-cuda"
+        os.tryrm(rtmemo)
+        os.mkdir(rtmemo)
+        local train = {}
+        for _, pattern in ipairs({"src/tools/train/*.c", "src/tools/train/*.cpp", "src/cuda/train/*.cu"}) do
+            local matched = os.files(pattern) or {}
+            table.sort(matched)
+            for _, filepath in ipairs(matched) do
+                train[#train + 1] = filepath
+            end
+        end
+        local n = 0
+        for _, filepath in ipairs(train) do
+            for _, optimization in ipairs({"-O0", "-O3"}) do
+                n = n + 1
+                local recorddir = path.join(rtmemo, tostring(n))
+                os.mkdir(recorddir)
+                os.execv(cuda_stage1c, {optimization, absolute(filepath), "-o", os.nuldev()}, {
+                    curdir = rtmemo,
+                    envs = {FTLC_RTMEMO_RECORD = recorddir, FTLC_NOCACHE = "1"}
+                })
+            end
+        end
+        os.execv(mkembed, {"--rtmemo", rtmemo, gen}, {curdir = top})
+        local memo = {"-DFTLC_CUDA_PREBUILT",
+            "-DFTLC_RTMEMO_IMAGE=" .. hash.sha256(absolute(gen .. "/rtmemo.inc"))}
+        local cuda_stage2 = tdir .. "/cuda-stage2"
+        local cuda_stage3 = tdir .. "/cuda-stage3"
+        local self_flags = join_args(flags, defines, cuda_flags, memo, pflags,
+            {"-Isrc", "-I" .. gen, "src/unity.cpp", "-static"})
+        os.execv(cuda_stage1, join_args(self_flags, {"-o", cuda_stage2}), {curdir = top})
+        os.execv(cuda_stage2, join_args(self_flags, {"-o", cuda_stage3}), {curdir = top})
+        if hash.sha256(cuda_stage2) ~= hash.sha256(cuda_stage3) then
+            fail("CUDA stage2 and stage3 binaries differ; the compiler build is not reproducible")
+        end
+        os.tryrm(output)
+        os.cp(cuda_stage2, output)
+        io.writefile(stamp, signature)
+        log("built CUDA compiler successfully")
+    end
+
     local function cross_cxx(triple, host, host_cxx)
         if triple == host then
             return host_cxx
@@ -761,11 +858,17 @@ local function helpers(os, io, path, hash, option, try, catch)
             build_host_stage(target, host_cxx, host, files)
             for _, triple in ipairs(list) do
                 if triple ~= host then
-                    build_cross_target(triple, host, host_cxx, files)
+                    if targets[triple] and targets[triple].cuda then
+                        build_cuda_target(triple, host, host_cxx, files)
+                    else
+                        build_cross_target(triple, host, host_cxx, files)
+                    end
                 end
             end
             for _, triple in ipairs(list) do
-                build_libraries(triple, host, host_cxx, files)
+                if not (targets[triple] and targets[triple].cuda) then
+                    build_libraries(triple, host, host_cxx, files)
+                end
             end
         end,
         install_all = install_all

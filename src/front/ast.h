@@ -438,6 +438,9 @@ struct Var {
     static constexpr u8 pointee_const = 2;
     static constexpr u8 obj_vol = 4;
     static constexpr u8 closure_const = 8;
+#if FTLC_CUDA
+    static constexpr u8 grid_constant = 16;
+#endif
     bool global = false;
     bool internal = false;
     bool runtime = false;
@@ -575,10 +578,18 @@ struct Expr {
     union {
         bool in_union = false;
         bool op_by_name;
+#if FTLC_CUDA
+        bool braced;
+#endif
     };
     bool moved = false;
     bool vec_elem : 1 = false;
+#if FTLC_CUDA
     bool eager_select : 1 = false;
+    bool own_stream : 1 = false;
+#else
+    bool eager_select : 1 = false;
+#endif
     SrcLoc loc;
     Type* ty;
     union {
@@ -620,7 +631,9 @@ struct Expr {
         return ((kind == ExprKind::Var || kind == ExprKind::Deref) && !lv_comma) || kind == ExprKind::Member;
     }
     u8 vph() const { return kind == ExprKind::Int && (bit_offset & 0xF0) == 0xF0 ? bit_offset & 0xF : 0; }
+#if !FTLC_CUDA
     bool is_vph() const { return vph() == 1; }
+#endif
     bool is_fn_addr() const { return kind == ExprKind::Int && bit_offset == 0x80 && fn; }
     Var* folded_var() const { return kind == ExprKind::Int && !is_fn_addr() ? var : nullptr; }
     bool direct_list() const { return kind == ExprKind::InitList && bit_offset == 1; }
@@ -653,6 +666,9 @@ struct Stmt {
     bool in_library = false;   // (loc is then a line of the library, not of the program)
     SrcLoc loc;
     u8 ce_scope = 0;
+#if FTLC_CUDA
+    u16 tries_left = 0;
+#endif
     Expr* expr = nullptr;
     Stmt* init = nullptr;
     Stmt* body = nullptr;
@@ -697,7 +713,14 @@ struct Func {
     u32 ns = 0;
     u32 method = 0;
     i32 id = -1;
+#if !FTLC_CUDA
     u8 hidden = 0;
+#endif
+#if FTLC_CUDA
+    u32 ptx_label = 0;
+    u8 cuda_side = 0;
+    u8 hidden = 0;
+#endif
     u8 access : 4 = 0, ref_qual : 2 = 0, constexpr_kind : 2 = 0;
     u8 ret_cv = 0;
     u8 c_linkage = 0;
@@ -709,7 +732,12 @@ struct Func {
     bool may_throw = false, exc_checks = false;
     bool runtime : 1 = false, user_def : 1 = false, c_runtime : 1 = false, hides_rt : 1 = false;
     bool referenced : 1 = false, extern_c : 1 = false, body_errors : 1 = false, own_entry : 1 = false;
+#if !FTLC_CUDA
     bool view_kept : 1 = false, view_exact : 1 = false, exact_older : 1 = false, probe_from : 1 = false;
+#endif
+#if FTLC_CUDA
+    bool view_kept : 1 = false, view_exact : 1 = false, exact_older : 1 = false, probe_from : 1 = false;
+#endif
     bool gated : 1 = false, is_static : 1 = false, is_virtual : 1 = false, is_pure : 1 = false;
     bool is_ctor : 1 = false, is_explicit : 1 = false, is_override : 1 = false, is_final : 1 = false;
     bool xobj : 1 = false, ret_by_auto : 1 = false, const_method : 1 = false, vol_method : 1 = false;
@@ -717,6 +745,9 @@ struct Func {
     bool req_unsat : 1 = false, ineligible : 1 = false, implicit : 1 = false, tmpl_inst : 1 = false;
     bool on_placeholders : 1 = false, spec_declared : 1 = false, ce_plain : 1 = false;
     bool is_noexcept : 1 = false, strict_noexcept : 1 = false, noexcept_false : 1 = false;
+#if FTLC_CUDA
+    bool elsewhere : 1 = false;
+#endif
     bool queued : 1 = false, body_use : 1 = false, declared_inline : 1 = false, inline_out_of_class : 1 = false;
     bool inline_friend : 1 = false;
     bool in_class : 1 = false, dispatcher : 1 = false, fp_thunk : 1 = false, vol_locals : 1 = false;
@@ -798,7 +829,9 @@ struct Func {
     }
 };
 
+#if !FTLC_CUDA
 static_assert(sizeof(void*) != 8 || sizeof(Func) == 352);
+#endif
 
 inline MethodList::AllIter& MethodList::AllIter::operator++() {
     for (m = m ? m->next_overload : nullptr; !m && !(++it == End{});) m = *it;
@@ -811,7 +844,12 @@ inline MethodList::AllIter MethodList::All::begin() const {
 
 inline bool const_lref_obj(const Func* f) { return f->const_method && !f->vol_method; }
 
+#if FTLC_CUDA
+#include "cuda/front/program.h"
+struct Program : CudaProgram {
+#else
 struct Program {
+#endif
     Vec<Func*> funcs;
     Vec<Var*> globals;
     Vec<Var*> global_aliases;

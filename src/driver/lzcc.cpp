@@ -542,6 +542,27 @@ String lzcc_static_runtime() {
 }  // namespace
 
 int lzcc_driver(int argc, char** argv) {
+#if FTLC_CUDA
+    for (int i = 1; i < argc; ++i) {
+        StringView a(argv[i]);
+        if (a.ends_with(".cu") || a.ends_with(".cuh") || a == "-x cu" || a == "--cuda" ||
+            a.starts_with("-arch") || a.starts_with("--gpu-architecture") || a.starts_with("-gencode") ||
+            a.starts_with("-code") || a.starts_with("-rdc") || a.starts_with("-cudart") ||
+            a.starts_with("-Xcompiler") || a.starts_with("-Xptxas") || a.starts_with("-Xnvlink") ||
+            a.starts_with("--cuda-")) {
+            Vec<String> a;
+            a.push_back(program_name());
+            for (int j = 1; j < argc; ++j) a.push_back(argv[j]);
+            return lzcc_run(a);
+        }
+        if (a == "-x" && i + 1 < argc && (StringView(argv[i + 1]) == "cu" || StringView(argv[i + 1]) == "cuda")) {
+            Vec<String> a;
+            a.push_back(program_name());
+            for (int j = 1; j < argc; ++j) a.push_back(argv[j]);
+            return lzcc_run(a);
+        }
+    }
+#endif
     LzccOpts o = lzcc_parse(argc, argv);
     if (o.help) { lzcc_help(); return 0; }
     if (o.version) { print_version(stdout); return 0; }

@@ -851,9 +851,17 @@ static int open_file_number(StringView path) {
     return -1;
 }
 void write_output_file(const char* path, InitList<StringView> parts, bool executable) {
+#if FTLC_CUDA
+    write_output_file(path, Span<const StringView>(parts.begin(), parts.size()), executable);
+}
+void write_output_file(const char* path, Span<const StringView> parts, bool executable) {
+    const Span<const StringView>& view = parts;
+#else
+    Span<const StringView> view(parts.begin(), parts.size());
+#endif
     if (output_sink) {
         bool handled = true;
-        for (StringView p : parts)
+        for (StringView p : view)
             if (!output_sink(path, p, executable, output_sink_context)) {
                 handled = false;
                 break;
@@ -861,9 +869,9 @@ void write_output_file(const char* path, InitList<StringView> parts, bool execut
         if (handled) return;
     }
     if (output_copy)
-        for (StringView p : parts) output_copy->append(p);
+        for (StringView p : view) output_copy->append(p);
     auto put_all = [&](int fd) {
-        for (StringView p : parts)
+        for (StringView p : view)
             if (int e = write_all(fd, p)) return e;
         return 0;
     };

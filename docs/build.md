@@ -90,9 +90,32 @@ native-object/shared-runtime backend, so only their compiler and `include/lzcc` 
 templates/setup helper are installed with the host target on Unix hosts. Installing one target at a time into
 the same prefix adds that target without removing previously installed ones.
 
+
+## CUDA
+
+CUDA is an optional x86-64 Linux target, selected like any other xmake target with the
+`x86_64-linux-gnu-cuda` triple:
+
+```sh
+xmake f --lzcc_targets=x86_64-linux-gnu-cuda
+xmake build
+```
+
+It builds the compiler with `FTLC_CUDA=1` and `src/cuda/`, including its GPU runtime and runtime memory cache.
+The result is `build/xmake/targets/x86_64-linux-gnu-cuda/lzcc`; `xmake install` installs it as
+`bin/x86_64-linux-gnu-cuda-ftlc`. Source programs are compiled with the usual CUDA nvcc options (for example
+`-arch=sm_70`, `-gencode`, `-Xcompiler`). The CUDA target uses the same fork driver and plugins as other targets;
+OpenMP is provided by the `omp` plugin, not by a separate upstream OpenMP runtime.
+
+The manual bootstrap sequence is the standard one with `-DFTLC_CUDA=1 -include src/cuda/core_includes.h`:
+build `mkembed`/`mkimage` with that define, run `mkembed src build/gen/cuda`, build `cuda-stage1`, build the two
+GPU runtime images with `--cuda-image=0x10000000`/`0x20000000`, run `mkembed --cuda`, build the prebuilt stage1c,
+record the runtime memo from `src/tools/train/*` and `src/cuda/train/*.cu`, then build and compare stages 2 and 3.
+The FTL libraries and TypeScript tooling are intentionally not part of the fork.
+
 ## Other targets
 
-Targets: `x64-linux`, `a64-linux`, `a64-macos`, `x64-windows`, `wasm64-wasi`, `wasm32-wasi`. For example
+Targets: `x64-linux`, `x64-linux-cuda`, `a64-linux`, `a64-macos`, `x64-windows`, `wasm64-wasi`, `wasm32-wasi`. For example
 `a64-linux`:
 
 ```sh
@@ -130,6 +153,6 @@ through `tools/build-release.sh`:
 bash tools/build-release.sh --stage2 build/stage2 --mkembed build/mkembed --out dist
 ```
 
-It produces `lzcc-<target>` and `lzcc-<target>-plugins` desktop binaries, `lzcc-x64-windows*.exe` for Windows, and
+It produces `lzcc-<target>` and `lzcc-<target>-plugins` desktop binaries (including `lzcc-x64-linux-cuda*`), `lzcc-x64-windows*.exe` for Windows, and
 `ftlc-wasm32-wasi*.wasm` / `ftlc-wasm64-wasi*.wasm` for WASI, plus `latest.txt` and a generated `checksums.txt`.
 The WASI-hosted binaries are named `ftlc-*` because the `lzcc` driver is not available in WebAssembly-hosted builds.

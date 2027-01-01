@@ -18,14 +18,14 @@ int main() {
     int values[2] = {3, 4};
 
     // Default serializer: std::format.
-    auto text = interp`Hello ${world}, this is an expression ${2 + 2 * pos + 1.0f}`;
+    auto text = fmt`Hello ${world}, this is an expression ${2 + 2 * pos + 1.0f}`;
 
     // Nested interpolation and nested C++ braces inside a hole.
-    auto nested = interp`outer ${ interp`inner ${values[0]}` } ${[&]{ return values[1]; }()}`;
+    auto nested = fmt`outer ${ fmt`inner ${values[0]}` } ${[&]{ return values[1]; }()}`;
 
     // Optional template argument selects the serializer.
-    auto custom = interp<custom_fmt>`Hello ${world}`;
-    auto direct = interp<custom_fmt::format>`Hello ${world}`;
+    auto custom = fmt<custom_fmt>`Hello ${world}`;
+    auto direct = fmt<custom_fmt::format>`Hello ${world}`;
 
     // Untagged template strings are built into the compiler and are useful when a
     // plugin or code generator composes C++ source text.

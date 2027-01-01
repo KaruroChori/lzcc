@@ -29,7 +29,7 @@ There is a testsuite inherited from a different fork and further developed at [K
 | **JIT** | Just in time generation on linux for arm64 and amd64! |
 | **Daemonized service** | Share a `lzcc` server in the background to speed up jobs on small files considerably |
 | **Support of pragmas in plugin** | Plugins can claim `#pragma` / `_Pragma` names; the default plugin build includes a serial OpenMP stub. |
-| **Support for writing code in plugins** | Plugins can generate code. Check the [interpolate](./plugins/interp/example.cpp) to see what is possible. |
+| **Support for writing code in plugins** | Plugins can generate code. Check the [`fmt` interpolation example](./plugins/interp/example.cpp) to see what is possible. |
 | **Git includes (plugin)** | Fetch headers directly from git repositories: `#include <git:repo@ref#include/path.hpp>` with local caching; built as a plugin on the include-prefix hook. |
 | **C/C++ extensions** | C `defer` (ISO/IEC TS 25755), `constexpr` array elements in C static initializers |
 
@@ -53,9 +53,9 @@ xmake
 xmake install -o ~/.local
 ```
 
-This installs `lzcc`, the `ftlc` compatibility symlink, and their plugin-enabled variants
-(`lzcc-plugins`, `ftlc-plugins`). See [docs/build.md](docs/build.md) for the manual staged bootstrap and
-cross-compiler builds.
+This installs `lzcc` with the default plugins, the `ftlc` compatibility symlink, the public headers, the
+shared runtime/compiler libraries, and the daemon service setup helper. See [docs/build.md](docs/build.md)
+for the manual staged bootstrap and cross-compiler builds.
 
 ## Quick examples
 

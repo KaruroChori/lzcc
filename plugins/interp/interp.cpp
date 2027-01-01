@@ -48,5 +48,5 @@ void literal(const LiteralIn& in, Out& out) {
 }
 }
 
-FTLC_PLUGIN({.name = "interp", .literals = {"interp"}, .holes = Ftl::Plugin::Holes::Dollar,
+FTLC_PLUGIN({.name = "interp", .literals = {"fmt"}, .holes = Ftl::Plugin::Holes::Dollar,
              .literal = Ftl::Plugins::Interp::literal, .support_headers = {"format", "string"}});

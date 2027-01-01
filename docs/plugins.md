@@ -9,9 +9,9 @@ the build, and what is left goes through the same optimizer as the rest of your 
 (``re`[a-z]+` ``), load a file as typed constants (`__load("config.toml")`), import a file as code
 (`__import("schema.sql")`) or act on an attribute (`[[soa::layout]]`).
 
-The `ftlc` you install has no plugins. `plugins/` in this repository has eleven: data (JSON, CSV, TOML), sql,
-regex, si, soa, layout, an OpenMP pragma stub, a git include helper, and string interpolation. Plugins are
-experimental: how they are written may change between releases.
+The default `ftlc` has no plugins. `plugins/` has data (JSON, CSV, TOML), regex, omp, git, interp, layout,
+sql, si, and soa. The default build includes data, regex, omp, git, interp, and layout; sql, si, and soa are
+opt-in. Plugins are experimental: how they are written may change between releases.
 
 ## Build a compiler with plugins
 
@@ -27,11 +27,13 @@ is used like `ftlc`, and is as fast; it can also be copied or symlinked as `lzcc
 runtime code that the second one carries, as in [build from source](build.md). Set `FTLC` to build with an
 `ftlc` that is not on the `PATH`.
 
-Building with xmake also produces plugin-enabled compilers by default and installs them as `lzcc-plugins` and
-`ftlc-plugins`; use `xmake f --plugins=n` to skip them. See [build from source](build.md#with-xmake).
+Building with xmake installs one `lzcc`/`ftlc` with the default plugins compiled in; use
+`xmake f --plugins=n` to disable plugins, `xmake f --plugin_set=all` for every plugin, or
+`xmake f --plugin_set=data,regex,...` for an explicit list. See [build from source](build.md#with-xmake).
 
-`plugins/ftlc_plugins.inc` lists the plugins to build in. Both build paths write it with all eleven (json, csv,
-toml, sql, re, si, soa, layout, omp, git, interp) when it is missing: leave some out, or add your own, and rebuild.
+For the manual plugin build, `plugins/ftlc_plugins.inc` lists the plugins to build in. It is written with the
+default set (json, csv, toml, re, omp, git, layout, interp) when missing: leave some out, or add your own, and
+rebuild.
 
 ## data: JSON, CSV and TOML
 
@@ -203,6 +205,13 @@ hatched. Like every file a plugin writes, it goes in `<output>.out/` (`example.o
 `-o example`), or in the directory `--plugin-out` names. Run the example:
 `./ftlc-plugins plugins/layout/example.cpp -o example && ./example`
 
+## interp: string interpolation (`fmt`)
+
+``fmt`Hello ${name}, ${2 + 2}` `` expands to a `std::format` call at compile time. A template argument selects
+another serializer: ``fmt<my_format>`...` ``. Braces inside `${...}` stay ordinary C++ syntax, and nested
+interpolations work. Run the example:
+`./ftlc-plugins plugins/interp/example.cpp -o example && ./example`
+
 ## Write a plugin
 
 A plugin is one C++ file that includes `plugin/plugin.h` and registers with `FTLC_PLUGIN`. This one turns
@@ -276,7 +285,7 @@ restriction on derive attributes.
 
 Full examples: `plugins/regex/re.cpp` (a literal), `plugins/sql/sql.cpp` (an import), `plugins/data/json.cpp` (a
 loader), `plugins/si/si.cpp` (a literal with support code and an explainer), `plugins/soa/soa.cpp` (a derive),
-`plugins/layout/layout.cpp` (a check and an emitter) and `plugins/interp/interp.cpp` (string interpolation).
+`plugins/layout/layout.cpp` (a check and an emitter) and `plugins/interp/interp.cpp` (the `fmt` interpolation literal).
 
 ## Highlighting in VS Code
 

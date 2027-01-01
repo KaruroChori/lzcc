@@ -418,6 +418,23 @@ bool lzcc_mkdir_p(const String& path) {
     return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+bool lzcc_installed_runtime_dir(String& dir) {
+    String exe = lzcc_self_exe();
+    usize slash = exe.rfind('/');
+    if (slash == String::npos) return false;
+    String bindir = exe.substr(0, slash);
+    const String candidates[] = {bindir + "/../lib/" + target_triple(), bindir + "/../lib",
+                                 bindir + "/../" + target_triple() + "/lib", bindir + "/lib", bindir};
+    for (const String& candidate : candidates) {
+        String lib = candidate + "/libftlc.so";
+        if (access(lib.c_str(), R_OK) == 0) {
+            dir = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
 String lzcc_runtime_dir() {
     if (const char* d = std::getenv("LZCC_RUNTIME_DIR"); d && *d) return String(d);
     String base;
@@ -428,6 +445,14 @@ String lzcc_runtime_dir() {
 }
 
 bool lzcc_prepare_shared_runtime(LzccTemp& tmp, String* dir_out) {
+    const char* env_dir = std::getenv("LZCC_RUNTIME_DIR");
+    if ((!env_dir || !*env_dir)) {
+        String installed;
+        if (lzcc_installed_runtime_dir(installed)) {
+            *dir_out = installed;
+            return true;
+        }
+    }
     String dir = lzcc_runtime_dir();
     if (!lzcc_mkdir_p(dir)) return false;
     *dir_out = dir;

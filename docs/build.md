@@ -42,16 +42,50 @@ xmake
 xmake install -o ~/.local
 ```
 
-The script uses xmake's configured host C++ compiler for the bridge build (GCC 14+ or an equivalent C++23
-Clang), then performs the staged self-hosted build, records the runtime memo, and checks that stages 2 and 3 are
-identical. It builds the normal and plugin-enabled variants by default and installs:
+The script performs the staged self-hosted build, records the runtime memo, and checks that stages 2 and 3 are
+identical. It reuses an existing `build/xmake/stage2` or `LZCC`/`FTLC` compiler as the bootstrap seed when one
+is available; only a fresh checkout without a seed falls back to the host C++ compiler (GCC 14+ or an
+equivalent C++23 Clang). It builds one compiler with the default plugins compiled in and installs:
 
-- `bin/lzcc` and the compatibility symlink `bin/ftlc`;
-- `bin/lzcc-plugins` and the compatibility symlink `bin/ftlc-plugins`.
+- `bin/<host-triple>-lzcc` and `bin/<host-triple>-ftlc`;
+- convenience links `bin/lzcc` and `bin/ftlc` when the host target is selected;
+- `include/lzcc/compile.h` and `include/lzcc/compile.hpp`;
+- on x86-64 Linux, `lib/x86_64-linux-gnu/libftlc.so` and `lib/x86_64-linux-gnu/liblzcc.so`;
+- on Unix hosts, `share/lzcc/lzccd.{service,plist}` and `bin/lzcc-daemon-setup`.
 
-Use `xmake f --plugins=n` to skip building the plugin variants, `xmake -r` to force a full rebuild, and
-`xmake clean` to remove the generated `build/xmake` tree. Existing builds are skipped when the sources and host
-compiler are unchanged.
+Use `xmake f --plugins=n` for a compiler without plugins. The default plugin set is `data` (JSON, CSV,
+TOML), `regex`, `omp`, `git`, `interp`, and `layout`; `xmake f --plugin_set=all` includes `sql`, `si`, and
+`soa`, and `--plugin_set=data,regex,...` selects an explicit list. `xmake -r` forces a full rebuild and
+`xmake clean` removes `build/xmake`. Existing builds are skipped when the sources, host compiler, target, and
+plugin selection are unchanged.
+
+### Cross targets with xmake
+
+Select one or more targets with `xmake f --lzcc_targets=<list>`; the default is `host`, and `all` selects
+every target. Target names are GCC triples: `x86_64-linux-gnu`, `aarch64-linux-gnu`, `arm64-apple-darwin`,
+`x86_64-w64-mingw32`, `wasm32-wasi`, and `wasm64-wasi`. Legacy short aliases such as `x64-linux` and
+`a64-linux` are accepted for now, but will be deprecated shortly.
+
+For each selected target, `xmake build` builds a compiler that runs on the build host and emits code for that
+target. `xmake install -o <prefix>` installs the host target as `bin/<host-triple>-lzcc` plus a
+`bin/<host-triple>-ftlc` link; non-host targets install as `bin/<triple>-ftlc` (the standalone compiler, which
+emits complete target programs/modules without a target linker), and WASI targets follow the same rule. The
+selected targets can be installed in one invocation or one at a time into the same prefix:
+
+```sh
+xmake f --lzcc_targets=x86_64-linux-gnu,aarch64-linux-gnu,wasm32-wasi
+xmake build
+xmake install -o ~/.local
+
+# or one target at a time
+xmake f --lzcc_targets=aarch64-linux-gnu
+xmake build && xmake install -o ~/.local
+```
+
+If the host target is selected, plain `bin/lzcc` and `bin/ftlc` links are installed as well. Shared
+libraries are installed under `lib/<host-triple>` and daemon templates/setup helper with the host target on
+Unix hosts (shared libraries currently on x86-64 Linux hosts only). Installing one target at a time into the
+same prefix adds that target without removing previously installed ones.
 
 ## Other targets
 

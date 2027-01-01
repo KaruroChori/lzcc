@@ -265,3 +265,7 @@ time (the library API is not reentrant), executes each job in the client's worki
 writes output files there. `--jobs N` sets `FTLC_JOBS` for the daemon. Stop it with
 `SIGINT`/`SIGTERM`; the socket is removed on clean shutdown.
 
+The installed `lzcc-daemon-setup` helper wires the daemon into the systemd user manager on Linux or
+launchd on macOS (`lzcc-daemon-setup uninstall` removes it). It uses the service templates installed under
+`share/lzcc/` and leaves process management to the platform service manager.
+

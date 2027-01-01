@@ -131,7 +131,7 @@ void Parser::run_collectors() {
         if (tu_main_lines_ && first) {
             Vec<Token> part;
             Vec<String> strs;
-            plugin_support_tokens(pl, part, strs);
+            plugin_support_tokens(pl, part, strs, lex_options.cxx);
             add_tokens(part, strs, *first);
         }
         for (usize i = 0; i < std::size(pl->collects) && pl->collects[i]; ++i) {

@@ -4318,7 +4318,7 @@ Expr* Parser::primary_full() {
                 Expr* raw = splice_expr(loc);
                 return resolve_expression_splice(loc, raw);
             }
-            if (cxx()) return lambda(loc);
+            if (cxx() || lx_.openmp) return lambda(loc);
             break;
         case Tok::LParen: return paren_primary(loc);
         case Tok::ColonColon: break;

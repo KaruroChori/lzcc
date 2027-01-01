@@ -1994,6 +1994,7 @@ static bool expand_plugin_pragma(StringView text, SrcLoc at, LexResult& lx, Vec<
             std::fprintf(stderr, "%s:%u: plugin %s: statement pragma %.*s\n", diag_where(at).c_str(), at.col,
                          pl->name, int(name.size()), name.data());
         emit_statement_pragma(text, at, lx, dst);
+        if (name == "omp") lx.openmp = true;
         Vec<const Plugin::Plugin*> used{pl};
         Plugin::add_uses(used);
         for (const Plugin::Plugin* p : used)

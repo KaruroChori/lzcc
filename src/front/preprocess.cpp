@@ -6299,12 +6299,14 @@ struct Preprocessor {
         const Macro* m = macros.find(sym);
         return m ? m->serial : 0;
     }
+#if !FTLC_CUDA
     bool value_holds(const Dep& d, u32 n) const {
         String v = d.sym == builtin_syms[BCounter] ? std::to_string(next_counter) : value_of(d.sym);
         StringView want = StringView(d.value).substr(d.value.starts_with('\x06'));
         if (want == "\x03") return v == "\x01" || v == first_value(n, d.sym);
         return v == want || (want == "\x02" && v != "\x01");
     }
+#endif
     bool deps_hold(const Vec<Dep>& deps, u32 n) const {
 #if !FTLC_CUDA
         return std::ranges::all_of(deps, [&](const Dep& d) {

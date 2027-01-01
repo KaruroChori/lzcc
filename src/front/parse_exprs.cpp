@@ -5612,7 +5612,7 @@ Expr* Parser::primary_full() {
         const u32 found_in = behind_directives && table_[id.sym].size() > 1 ? shown_in(e->ns) : UINT32_MAX;
         auto sibling = [&](const Entry& o) {
 #else
-        auto sibling = [e](const Entry& o) {
+        auto sibling = [&, e](const Entry& o) {
 #endif
             return (o.kind == EntryKind::Func || (o.kind == EntryKind::Template && !static_cast<TemplateDef*>(o.p)->is_class))
 #if FTLC_CUDA

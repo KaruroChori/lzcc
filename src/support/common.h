@@ -362,7 +362,7 @@ struct FastMathOptions {
     bool signed_zeros = true;
     bool no_math_errno = false;
     bool no_trapping = false;
-    u8 fp_contract = 1;
+    u8 fp_contract = 0;
 };
 inline FastMathOptions fast_math;
 inline bool popcnt_insn = false;

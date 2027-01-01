@@ -17,7 +17,7 @@ enum class LaneOp : u8 {
     Eq, Gt, Le, GtU, LeU, MinS, MaxS, MinU, MaxU, Abs, AbsDiff, AddSat, SubSat, AddSatU, SubSatU, Avg,
     MulHi, MulHiU, MulHiRound, MulHiRoundSat, SQuot, MulHi32, MulHi32U, Quot, Bswap, Bitrev, Popcnt, Clz, Ctz, Member,
     Lookup, Gather,
-    FAdd, FSub, FMul, FDiv, FMin, FMax, FSqrt, FAbs, FNeg, FRound, FCmp, FSelect, IntToF, WordToF, LongToF, ULongToF,
+    FAdd, FSub, FMul, FDiv, FFma, FMin, FMax, FSqrt, FAbs, FNeg, FRound, FCmp, FSelect, IntToF, WordToF, LongToF, ULongToF,
     FToInt, FExtend, FNarrow, ToBits, FromBits
 };
 
@@ -568,9 +568,9 @@ class LanesVectorizer : public LoopDriver<LanesVectorizer> {
         return ranged(LaneOp::Member, 4, x, -1, -1, 0, set->imm, i32(-off));
     }
 
-    i32 fnode(LaneOp op, int w, i32 a, i32 b = -1, i64 imm = 0) {
+    i32 fnode(LaneOp op, int w, i32 a, i32 b = -1, i64 imm = 0, i32 c = -1) {
         Lane l;
-        l.op = op, l.fp = true, l.w = l.scalar = u8(w), l.a = a, l.b = b, l.imm = imm;
+        l.op = op, l.fp = true, l.w = l.scalar = u8(w), l.a = a, l.b = b, l.c = c, l.imm = imm;
         auto r32 = [&](f64 v) { return w == 4 ? f64(f32(v)) : v; };
         if (a >= 0 && at(a).fp) {
             const Lane &x = at(a), &y = at(b >= 0 ? b : a);
@@ -586,6 +586,11 @@ class LanesVectorizer : public LoopDriver<LanesVectorizer> {
     i32 to_float(i32 x) {
         const Lane l = at(x);
         if (l.w == 4) return x;
+        if (l.op == LaneOp::FFma && single(l.a) && single(l.b) && single(l.c)) {
+            i32 n = fnode(LaneOp::FFma, 4, l.a, l.b, l.imm, l.c);
+            at(n).imm = l.imm;
+            return n;
+        }
         if (l.op >= LaneOp::FAdd && l.op <= LaneOp::FDiv && single(l.a) && single(l.b)) return fnode(l.op, 4, l.a, l.b);
         if (l.op == LaneOp::FSqrt && single(l.a)) return fnode(l.op, 4, l.a);
         if (l.op == LaneOp::IntToF) return fnode(l.op, 4, l.a);
@@ -701,8 +706,15 @@ class LanesVectorizer : public LoopDriver<LanesVectorizer> {
         if (i->ops.size() > 3 || i->ops.empty()) return -1;
         if (i->op == Op::Ne)
             if (i32 m = bit_test(i); m >= 0) return boolean(m);
-        for (usize k = 0; k < i->ops.size(); ++k)
-            if ((o[k] = value(i->ops[k])) < 0) return -1;
+        u8 fma_sign = 0;
+        for (usize k = 0; k < i->ops.size(); ++k) {
+            Inst* operand = i->ops[k];
+            if (i->op == Op::FFma && operand->op == Op::FNeg && operand->ty == i->ty) {
+                operand = operand->ops[0];
+                fma_sign |= u8(1u << k);
+            }
+            if ((o[k] = value(operand)) < 0) return -1;
+        }
         const int scalar = i->ty == Ty::I64 ? 8 : 4;
         const bool narrow_int = i->ty == Ty::I32 || i->ty == Ty::I64;
         auto count = [&] { return is_const(o[1]) ? int(at(o[1]).imm & (8 * scalar - 1)) : -1; };
@@ -789,6 +801,15 @@ class LanesVectorizer : public LoopDriver<LanesVectorizer> {
             case Op::FSub: return fnode(LaneOp::FSub, i->ty == Ty::F32 ? 4 : 8, o[0], o[1]);
             case Op::FMul: return fnode(LaneOp::FMul, i->ty == Ty::F32 ? 4 : 8, o[0], o[1]);
             case Op::FDiv: return fnode(LaneOp::FDiv, i->ty == Ty::F32 ? 4 : 8, o[0], o[1]);
+            case Op::FFma:
+                if (i->ops.size() != 3 || !fma_of(m_ ? m_->isa : 0, f_) || !at(o[0]).fp || !at(o[1]).fp
+                    || !at(o[2]).fp)
+                    return -1;
+                {
+                    i32 n = fnode(LaneOp::FFma, i->ty == Ty::F32 ? 4 : 8, o[0], o[1], fma_sign, o[2]);
+                    at(n).imm = fma_sign;
+                    return n;
+                }
             case Op::FSqrt: return fnode(LaneOp::FSqrt, i->ty == Ty::F32 ? 4 : 8, o[0]);
             case Op::FMin: return fnode(LaneOp::FMin, both(), o[0], o[1]);
             case Op::FMax: return fnode(LaneOp::FMax, both(), o[0], o[1]);
@@ -1987,11 +2008,19 @@ class LanesVectorizer : public LoopDriver<LanesVectorizer> {
         const i64 pp = w == 4 ? ps : 0;
         auto x = [&] { return get(l.a, w)[k]; };
         auto y = [&] { return get(l.b, w)[k]; };
+        auto z = [&] { return get(l.c, w)[k]; };
         switch (l.op) {
             case LaneOp::FAdd: return fmake(Op::FAdd, w, {x(), y()});
             case LaneOp::FSub: return fmake(Op::FSub, w, {x(), y()});
             case LaneOp::FMul: return fmake(Op::FMul, w, {x(), y()});
             case LaneOp::FDiv: return fmake(Op::FDiv, w, {x(), y()});
+            case LaneOp::FFma: {
+                const u8 signs = u8(l.imm);
+                i64 enc = 0xA8 | 1 << vop_map_shift | vop_dst_src | vop_vex | ymm | (w == 8 ? vop_w : 0);
+                if (((signs & 1) != 0) != ((signs & 2) != 0)) enc += 4;
+                if ((signs & 4) != 0) enc += 2;
+                return vop(enc, {x(), y(), z()});
+            }
             case LaneOp::FMin: return fmake(Op::FMin, w, {x(), y()});
             case LaneOp::FMax: return fmake(Op::FMax, w, {x(), y()});
             case LaneOp::FSqrt: return xmm_ ? one(0x51 | pp, x()) : fmake(Op::FSqrt, w, {x()});

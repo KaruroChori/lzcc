@@ -988,6 +988,15 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
             ValueMap copy;
             auto get = [&](Inst* x) -> Inst* { Inst* l = copy.find(x); return l ? l : vec_of(x); };
             auto put = [&](Inst* x, Inst* n) { copy.set(x, n); };
+            auto folded_neg = [&](Inst* n) {
+                if constexpr (!target_has_x86_vector_ops) return false;
+                else {
+                    if (!n || n->op != Op::FNeg || n->ty != Ty::F64 || vt_ == Ty::V512 || uses_in(f_, n) != 1) return false;
+                    for (Inst* user : b->insts)
+                        if (user->op == Op::FFma && user->ty == n->ty && contains(user->ops, n)) return true;
+                    return false;
+                }
+            };
             constexpr i64 ymm3 = vop_l256 | vop_d256 | vop_x256 | vop_y256;
             auto cmp_mask = [&](Inst* cd, bool negated) {
                 Inst* mk = vec(v, Op::VOp, {get(cd->ops[0]), get(cd->ops[1])});
@@ -1265,8 +1274,23 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
                 } else if (target_has_neon && i->op == Op::FFma) {
                     put(i, vec(v, Op::FFma, {get(i->ops[0]), get(i->ops[1]), get(i->ops[2])}));
                 } else if (i->op == Op::FFma) {
-                    Inst* x = vec(v, Op::VOp, {get(i->ops[0]), get(i->ops[1]), get(i->ops[2])});
-                    x->imm = 0xA8 | 1 << vop_map_shift | vop_dst_src | vop_vex | ymm3 | (f32_ ? 0 : vop_w);
+                    Inst* ops[3] = {i->ops[0], i->ops[1], i->ops[2]};
+                    u8 signs = 0;
+                    if constexpr (target_has_x86_vector_ops) {
+                        if (vt_ != Ty::V512)
+                            for (int k = 0; k < 3; ++k) {
+                                Inst* o = ops[k];
+                                if (o->op == Op::FNeg && o->ty == i->ty && uses_in(f_, o) == 1) {
+                                    ops[k] = o->ops[0];
+                                    signs |= u8(1u << k);
+                                }
+                            }
+                    }
+                    Inst* x = vec(v, Op::VOp, {get(ops[0]), get(ops[1]), get(ops[2])});
+                    i64 enc = 0xA8 | 1 << vop_map_shift | vop_dst_src | vop_vex | ymm3 | (f32_ ? 0 : vop_w);
+                    if (((signs & 1) != 0) != ((signs & 2) != 0)) enc += 4;
+                    if ((signs & 4) != 0) enc += 2;
+                    x->imm = enc;
                     put(i, x);
                 } else if (i->op == Op::FTrunc || (i->op == Op::FExt && i->ops[0]->op == Op::FFma)) {
                     put(i, get(i->ops[0]));
@@ -1287,6 +1311,7 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
                 } else if (arch_info.arch == Arch::A64 && (i->op == Op::FAbs || i->op == Op::FNeg)) {
                     put(i, vec(v, i->op, {get(i->ops[0])}));
                 } else if (i->op == Op::FNeg) {
+                    if (folded_neg(i)) continue;
                     Inst* nz = negative_zero();
                     Inst* x = vec(v, Op::VOp, {get(i->ops[0]), vec_of(nz)});
                     x->imm = vt_ == Ty::V512

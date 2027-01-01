@@ -498,17 +498,26 @@ class Pass {
             case Op::FFma:
                 if (Inst* fma = op == Op::FExt ? l[0]->ops[0] : l[0]; fma->op == Op::FFma) {
                     if (!target_has_neon && !fma_of(m_.isa, f_)) return gather(n, l, use);
+                    u8 signs = 0;
                     for (int k = 0; k < lanes_; ++k) {
                         fma = op == Op::FExt ? l[k]->ops[0] : l[k];
                         if (fma->op != Op::FFma || fma->ty != lane_) return gather(n, l, use);
                         Inst** to[3] = {&x[k], &y[k], &z[k]};
                         for (int j = 0; j < 3; ++j) {
                             Inst* o = fma->ops[j];
+                            bool neg = false;
+                            if constexpr (target_has_x86_vector_ops)
+                                if (o->op == Op::FNeg && o->ty == lane_) o = o->ops[0], neg = true;
+                            if (k == 0) {
+                                if (neg) signs |= u8(1u << j);
+                            } else if (((signs >> j) & 1) != (neg ? 1u : 0u)) {
+                                return gather(n, l, use);
+                            }
                             if (floats_ && o->op != Op::FTrunc && o->op != Op::FConst && o->op != Op::FFma) return gather(n, l, use);
                             *to[j] = o->op == Op::FTrunc ? o->ops[0] : o;
                         }
                     }
-                    n.kind = Node::Bin, third = true;
+                    n.kind = Node::Bin, third = true, n.imm = signs;
                     break;
                 }
                 [[fallthrough]];
@@ -900,7 +909,13 @@ class Pass {
             case Node::Bin:
                 if (e) {
                     v = make(target_has_neon ? Op::FFma : Op::VOp, vt_, {a, c, e}, n.anchor, n.blk);
-                    if (!target_has_neon) v->imm = 0xA8 | 1 << vop_map_shift | vop_dst_src | vop_vex | (pairs_ ? vop_w : 0);
+                    if (!target_has_neon) {
+                        const u8 signs = u8(n.imm);
+                        i64 enc = 0xA8 | 1 << vop_map_shift | vop_dst_src | vop_vex | (pairs_ ? vop_w : 0);
+                        if (((signs & 1) != 0) != ((signs & 2) != 0)) enc += 4;
+                        if ((signs & 4) != 0) enc += 2;
+                        v->imm = enc;
+                    }
                     break;
                 }
                 if (Op op = n.lane[0]->op; op == Op::Shl || op == Op::Shr || op == Op::Sar) {

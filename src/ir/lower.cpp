@@ -520,6 +520,16 @@ class Lowerer {
                 gl.size = gl.align = u32(target_ptr_size);
                 gl.data.assign(gl.size, 0);
             }
+            if (Ftl::native_object && !Ftl::freestanding && (Ftl::external_runtime || Ftl::runtime_object)
+                && (g->runtime || g->undefined || g->weak_undef) && (gl.name == "errno" || gl.name == "environ")) {
+                const bool tls = gl.name == "errno";
+                gl.link_name = tls ? String("errno") : String("__environ");
+                gl.tls = tls;
+                gl.external = true, gl.imported = false, gl.exported = false;
+                gl.weak = false, gl.internal = false, gl.common = false;
+                gl.zero = gl.readonly = false;
+                gl.data.clear();
+            }
             for (auto& r : g->crelocs()) {
                 if (r.target && r.target->weak_undef) [[unlikely]] {
                     u64 v = u64(r.addend);
@@ -1158,7 +1168,8 @@ class Lowerer {
         return c;
     }
     Inst* global_addr(i64 id) {
-        if (Ftl::pic && id >= 0 && usize(id) < sh_.mod.globals.size() && sh_.mod.globals[id].tls)
+        if (id >= 0 && usize(id) < sh_.mod.globals.size() && sh_.mod.globals[id].tls
+            && (Ftl::pic || (sh_.mod.globals[id].external && sh_.mod.globals[id].link_name == "errno")))
             return tls_addr_call(i32(id));
         names_addr_ = true;
         Inst* g = emit(Op::GlobalAddr, ptr_ty);

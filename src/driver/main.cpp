@@ -1747,7 +1747,9 @@ Options parse_args(int argc, char** argv) {
     if (o.contracts_on == Options::Tri::Off || (o.contracts_on == Options::Tri::Default && !o.cxx26)) o.contracts = 0;
     if (o.reflection && !o.cxx26) option_error("'-freflection' only supported with '-std=c++26' or '-std=gnu++26'");
     if (o.reflection && o.cxx26) o.predefs.insert(0, "#define __cpp_impl_reflection 202603L\n");
-    if (o.openmp) o.predefs.insert(0, "#define _OPENMP 201511\n");
+    if (o.openmp)
+        o.predefs.insert(0, "#include <pthread.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n"
+                             "#include <sched.h>\n#include <time.h>\n#define _OPENMP 201511\n");
     for (usize k = 0; k < o.inputs.size(); ++k)
         if (const char* in = o.inputs[k]; in[0] == '-' && !in[1] && o.input_langs[k] == Options::Lang::ByExtension) {
             if (!o.preprocess) usage("-x c or -x c++ is required when the input is standard input ('-')", nullptr);
@@ -2191,8 +2193,8 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
     if (!sel.all && dunder_import)
         for (const Ftl::Plugin::Plugin* p : Ftl::Plugin::all())
             if (p->providers[0])
-                for (const char* h : p->support_headers)
-                    if (h && seen.insert(h).second) sel.headers.push_back(h);
+                for (const char* const* hs = Ftl::Plugin::support_headers_of(p, cxx); *hs; ++hs)
+                    if (*hs && seen.insert(*hs).second) sel.headers.push_back(*hs);
     i8 attrs = -1;
     for (const Ftl::Plugin::Plugin* p : Ftl::Plugin::all()) {
         if (sel.all || !(p->support_headers[0] || p->collects[0] || p->uses[0])) continue;
@@ -2206,8 +2208,8 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
         Vec<const Ftl::Plugin::Plugin*> with{p};
         Ftl::Plugin::add_uses(with);
         for (const Ftl::Plugin::Plugin* q : with)
-            for (const char* h : q->support_headers)
-                if (h && seen.insert(h).second) sel.headers.push_back(h);
+            for (const char* const* hs = Ftl::Plugin::support_headers_of(q, cxx); *hs; ++hs)
+                if (*hs && seen.insert(*hs).second) sel.headers.push_back(*hs);
         if (p->collects[0] && seen.insert("span").second) sel.headers.push_back("span");
     }
     if (!cxx) return sel;

@@ -23,15 +23,16 @@ struct LexedSupport {
     Vec<String> strs;
     Vec<Token> tables;
 };
-const LexedSupport* support_of(const Plugin::Plugin* pl) {
+const LexedSupport* support_of(const Plugin::Plugin* pl, bool cxx = true) {
     static Mutex mu;
-    static UnorderedMap<const Plugin::Plugin*, Unique<LexedSupport>> cache;
+    static UnorderedMap<const Plugin::Plugin*, Unique<LexedSupport>> cache[2];
     Guard lock(mu);
-    Unique<LexedSupport>& slot = cache[pl];
+    Unique<LexedSupport>& slot = cache[cxx ? 1 : 0][pl];
     if (!slot) {
         slot = std::make_unique<LexedSupport>();
-        if (pl->support && *pl->support && !image_plugin_support(pl->name, pl->support, slot->toks, slot->strs))
-            lex_plugin_support(pl->support, slot->toks, slot->strs);
+        const char* text = Plugin::support_text(pl, cxx);
+        if (text && *text && !image_plugin_support(pl->name, text, slot->toks, slot->strs))
+            lex_plugin_support(text, slot->toks, slot->strs);
         String tables;
         for (usize i = 0; i < std::size(pl->collects) && pl->collects[i] && pl->collect; ++i)
             tables += "extern const ::std::span<const " + String(pl->entries[i] ? pl->entries[i] : "void") + "> "
@@ -45,8 +46,8 @@ const LexedSupport* support_of(const Plugin::Plugin* pl) {
 }
 }
 
-void plugin_support_tokens(const Plugin::Plugin* pl, Vec<Token>& toks, Vec<String>& strs) {
-    const LexedSupport* lx = support_of(pl);
+void plugin_support_tokens(const Plugin::Plugin* pl, Vec<Token>& toks, Vec<String>& strs, bool cxx) {
+    const LexedSupport* lx = support_of(pl, cxx);
     toks.assign(lx->toks.begin(), lx->toks.end());
     strs.assign(lx->strs.begin(), lx->strs.end());
 }
@@ -60,8 +61,9 @@ static Token support_token(Token x, SrcLoc at, u32 base) {
 }
 
 void provider_support_tokens(const Plugin::Plugin* pl, SrcLoc at, LexResult& out, Vec<Token>& toks) {
-    if (!pl->support || !*pl->support) return;
-    const LexedSupport* lx = support_of(pl);
+    const char* text = Plugin::support_text(pl, lex_options.cxx);
+    if (!text || !*text) return;
+    const LexedSupport* lx = support_of(pl, lex_options.cxx);
     u32 base = u32(out.strings.size());
     out.strings.insert(out.strings.end(), lx->strs.begin(), lx->strs.end());
     bool directive = false;
@@ -170,12 +172,16 @@ static void prepend_support(LexResult& out, Vec<Token>& raw) {
         Plugin::add_uses(used);
         for (const Plugin::Plugin* pl : used)
             if (!contains(out.plugins_used, pl)) out.plugins_used.push_back(pl);
+        bool cxx_block = starts.size() == 1
+            ? lex_options.cxx
+            : (lex_options.unit_langs && s < lex_options.unit_langs->size() ? bool((*lex_options.unit_langs)[s]) : true);
         Vec<Token> sup;
         for (const Plugin::Plugin* pl : used) {
             out.support_given.push_back({static_cast<u32>(s), pl});
             bool tables = contains(collected, pl);
-            if ((!pl->support || !*pl->support) && !tables) continue;
-            const LexedSupport* lx = support_of(pl);
+            const char* stext = Plugin::support_text(pl, cxx_block);
+            if ((!stext || !*stext) && !tables) continue;
+            const LexedSupport* lx = support_of(pl, cxx_block);
             u32 base = u32(out.strings.size());
             out.strings.insert(out.strings.end(), lx->strs.begin(), lx->strs.end());
             for (const Token& x : lx->toks) {

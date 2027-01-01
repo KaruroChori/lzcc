@@ -87,12 +87,12 @@ Run the example: `./ftlc-plugins plugins/regex/example.cpp -o example && ./examp
 
 ## OpenMP (`omp`)
 
-`plugins/omp/omp.cpp` implements a practical subset of OpenMP for C++: `parallel for` and `for` worksharing
-loops, `parallel` regions, `simd` (accepted as a serial hint), `barrier`, `flush`, `critical`, `atomic`,
-`single`, and `master`. It uses a small persistent thread team from the standard library runtime and keeps
-a serial fallback when only one thread is available (including WASI).
+`plugins/omp/omp.cpp` implements a practical CPU OpenMP subset for C and C++: `parallel for`, `parallel`
+regions, worksharing `for` and `sections`/`section`, `simd` (accepted as a hint), `barrier`, `flush`,
+`critical` (with named locks), `atomic`, `single`, `master`, and `ordered`. It uses a persistent pthread-based
+team with a serial fallback when only one thread is available (including WASI), and does not offload to GPUs.
 
-```cpp
+```c
 long long sum = 0;
 #pragma omp parallel for schedule(static) reduction(+:sum)
 for (int i = 0; i < 100000; ++i) sum += i;
@@ -100,10 +100,10 @@ for (int i = 0; i < 100000; ++i) sum += i;
 #pragma omp parallel num_threads(4)
 {
     #pragma omp single
-    std::printf("team size: %d\n", omp_get_num_threads());
+    printf("team size: %d\n", omp_get_num_threads());
     #pragma omp for schedule(dynamic, 64)
     for (int i = 0; i < 10000; ++i) {
-        #pragma omp critical
+        #pragma omp atomic
         total += i;
     }
 }
@@ -111,19 +111,19 @@ for (int i = 0; i < 100000; ++i) sum += i;
 
 Supported clauses are `num_threads`, `if`, `schedule(static|dynamic|guided|auto|runtime[, chunk])`,
 `reduction(op: var, ...)` on `parallel for` (`+`, `-`, `*`, `&`, `|`, `^`, `&&`, `||`, `min`, `max`),
-`default(shared)`, and `nowait` where it applies. Canonical loops declare an integer loop variable in the
-`for` initializer, use `<`, `<=`, `>`, or `>=`, and increment it with `++`, `--`, `+=`, or `-=`.
-`<omp.h>` (or the global `omp_get_thread_num`, `omp_get_num_threads`, `omp_get_max_threads`,
-`omp_set_num_threads`, `omp_get_num_procs`, `omp_in_parallel`, `omp_get_wtime`, and `omp_get_wtick`
-functions) is provided; `OMP_NUM_THREADS` sets the default team size. With the `lzcc` driver, `-fopenmp`
-is accepted by plugin-enabled builds and defines `_OPENMP`.
+`default(shared)`, `nowait`, `collapse(n)` on canonical nested loops with independent bounds, and `ordered`
+on loops. Canonical loops declare an integer loop variable in the `for` initializer, use `<`, `<=`, `>`, or
+`>=`, and increment it with `++`, `--`, `+=`, or `-=`. `<omp.h>` provides basic runtime queries and lock
+operations; `OMP_NUM_THREADS`, `OMP_THREAD_LIMIT`, and `OMP_SCHEDULE` are read. With the `lzcc` driver,
+`-fopenmp` is accepted by plugin-enabled builds and defines `_OPENMP`.
 
-This is not full OpenMP: tasking, `sections`, `collapse`, `ordered`, custom reductions, `teams`/`target`,
-and nested parallel teams are not implemented, and unsupported directives or clauses are errors instead of
-silently serial code. `critical` names share one runtime lock, reductions on a standalone `for` worksharing
-construct are not supported (use `parallel for`), and a parallel loop body must not `break` out of the loop
-or `return` from the enclosing function. Run the example:
-`./ftlc-plugins plugins/omp/example.cpp -o example && ./example`
+This is not full OpenMP: tasking, custom reductions, data clauses beyond reductions (`private`,
+`firstprivate`, `lastprivate`, `linear`, `copyin`, `copyprivate`, `threadprivate`), nested parallel teams,
+and `target`/GPU offload are not implemented; unsupported directives or clauses are errors instead of
+silently serial code. Parallel loop bodies must not `break` out of the loop or `return` from the enclosing
+function. Run the examples:
+`./ftlc-plugins -fopenmp plugins/omp/example.cpp -o example && ./example` and
+`./ftlc-plugins -fopenmp plugins/omp/example.c -o example-c && ./example-c`
 
 ## Pragmas: `#pragma` and `_Pragma` hooks
 

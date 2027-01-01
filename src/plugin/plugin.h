@@ -335,6 +335,7 @@ struct Files : Diags {
 struct Plugin {
     const char* name = nullptr;
     const char* support = nullptr;
+    const char* support_c = nullptr;
     const char* literals[4] = {};
     const char* grammar = nullptr;
     const char* language = nullptr;
@@ -363,6 +364,7 @@ struct Plugin {
     void (*emit)(const Program&, Files&) = nullptr;
     void (*explain)(const Diag&, Explain&) = nullptr;
     const char* support_headers[16] = {};
+    const char* support_headers_c[16] = {};
     const char* attributes[8] = {};
     const char* collects[8] = {};
     const char* entries[8] = {};
@@ -397,6 +399,10 @@ struct List {
 };
 
 inline List all() { return {registry, registry_count}; }
+inline const char* support_text(const Plugin* p, bool cxx) { return !cxx && p && p->support_c ? p->support_c : (p ? p->support : nullptr); }
+inline const char* const* support_headers_of(const Plugin* p, bool cxx) {
+    return p && !cxx && p->support_headers_c[0] ? p->support_headers_c : (p ? p->support_headers : nullptr);
+}
 inline bool statement_pragma_name(const Plugin* p, StringView name) {
     if (!p || !p->statement_pragma) return false;
     for (const char* n : p->statement_pragmas)

@@ -9,350 +9,428 @@ using Ftl::Plugin::Out;
 using Ftl::Plugin::StatementPragmaIn;
 
 inline constexpr const char* support = R"OMP(
-namespace omp {
-namespace detail {
-struct WSSlot {
+struct __ftl_omp_slot {
     unsigned long long id;
-    long long next;
+    long long count, next, turn;
 };
-struct Team {
+struct __ftl_omp_team {
     int n;
-    std::mutex mu;
-    std::condition_variable cv;
-    long long arrived = 0, generation = 0;
-    std::vector<WSSlot> slots;
-    explicit Team(int count) : n(count) {}
-    void barrier() {
-        if (n <= 1) return;
-        std::unique_lock<std::mutex> lk(mu);
-        long long g = generation;
-        if (++arrived == n) {
-            arrived = 0;
-            ++generation;
-            cv.notify_all();
-        } else {
-            cv.wait(lk, [&]() { return generation != g; });
-        }
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int arrived, gen, initialized;
+    long long turn_next;
+    int loop_count;
+    struct __ftl_omp_slot loops[32];
+};
+struct __ftl_omp_loop {
+    long long count, begin, end, chunk;
+    int kind, ordered, nowait, started;
+    unsigned long long site;
+    struct __ftl_omp_slot* slot;
+    struct __ftl_omp_team* team;
+    long long ordered_at;
+};
+struct __ftl_omp_state {
+    struct __ftl_omp_team* team;
+    struct __ftl_omp_loop* loop;
+    int id, size, depth;
+    int req_threads, dyn, kind;
+    long long chunk;
+};
+static pthread_key_t __ftl_omp_key;
+static pthread_once_t __ftl_omp_once = PTHREAD_ONCE_INIT;
+static void __ftl_omp_state_free(void* p) { free(p); }
+static void __ftl_omp_key_init(void) { pthread_key_create(&__ftl_omp_key, __ftl_omp_state_free); }
+static struct __ftl_omp_state* __ftl_omp_state_get(void) {
+    struct __ftl_omp_state* s;
+    pthread_once(&__ftl_omp_once, __ftl_omp_key_init);
+    s = (struct __ftl_omp_state*)pthread_getspecific(__ftl_omp_key);
+    if (!s) {
+        s = (struct __ftl_omp_state*)calloc(1, sizeof(*s));
+        pthread_setspecific(__ftl_omp_key, s);
     }
-};
-inline thread_local Team* tls_team = nullptr;
-inline thread_local int tls_tid = 0;
-inline thread_local int tls_depth = 0;
-inline thread_local int tls_requested_threads = 0;
-
-struct Pool {
-    std::mutex mu;
-    std::condition_variable start_cv, done_cv;
-    std::vector<std::thread> workers;
-    unsigned long long gen = 0, done = 0, need = 0;
-    void (*fn)(void*, long) = nullptr;
-    void* ctx = nullptr;
-    bool stop = false;
-};
-inline Pool& pool() {
-    static Pool* p = new Pool();
-    return *p;
+    return s;
 }
-inline std::mutex& run_mutex() {
-    static std::mutex m;
-    return m;
+static int __ftl_omp_hw_threads(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1) n = 1;
+    if (n > 256) n = 256;
+    return (int)n;
 }
-inline void pool_worker(Pool* p, long long id, unsigned long long seen) {
+static int __ftl_omp_env_int(const char* name) {
+    const char* v = getenv(name);
+    if (!v || !*v) return 0;
+    long n = strtol(v, 0, 10);
+    if (n < 1) return 0;
+    if (n > 256) n = 256;
+    return (int)n;
+}
+static int __ftl_omp_resolve_threads(int nt, int cond) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    int limit = __ftl_omp_env_int("OMP_THREAD_LIMIT");
+    if (limit <= 0) limit = 256;
+    if (!cond) return 1;
+    if (nt <= 0) nt = s->req_threads;
+    if (nt <= 0) nt = __ftl_omp_env_int("OMP_NUM_THREADS");
+    if (nt <= 0) nt = __ftl_omp_hw_threads();
+    if (nt < 1) nt = 1;
+    if (nt > limit) nt = limit;
+    if (nt > 256) nt = 256;
+    return nt;
+}
+void __ftl_omp_schedule_env(int* kind, long long* chunk) {
+    const char* v = getenv("OMP_SCHEDULE");
+    if (!v || !*v) return;
+    if (!strncmp(v, "dynamic", 7)) *kind = 1;
+    else if (!strncmp(v, "guided", 6)) *kind = 2;
+    else if (!strncmp(v, "static", 6)) *kind = 0;
+    else return;
+    const char* c = strchr(v, ',');
+    if (c) {
+        long long n = (long long)strtol(c + 1, 0, 10);
+        if (n > 0) *chunk = n;
+    }
+}
+struct __ftl_omp_run_ctx {
+    void (*fn)(void*);
+    void* ctx;
+    struct __ftl_omp_team* team;
+};
+struct __ftl_omp_pool {
+    pthread_mutex_t mu;
+    pthread_cond_t start_cv, done_cv;
+    pthread_t workers[255];
+    int nworkers;
+    unsigned long long gen, done, need;
+    void (*fn)(void*, int, int);
+    void* ctx;
+    int stop;
+};
+static struct __ftl_omp_pool __ftl_omp_pool = {
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, {0}, 0, 0, 0, 0, 0, 0, 0
+};
+static pthread_mutex_t __ftl_omp_run_lock = PTHREAD_MUTEX_INITIALIZER;
+static void __ftl_omp_trampoline(void* p, int id, int size) {
+    struct __ftl_omp_run_ctx* rc = (struct __ftl_omp_run_ctx*)p;
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    struct __ftl_omp_team* old_team = s->team;
+    int old_id = s->id, old_size = s->size;
+    s->team = rc->team, s->id = id, s->size = size;
+    rc->fn(rc->ctx);
+    s->team = old_team, s->id = old_id, s->size = old_size;
+}
+static void* __ftl_omp_worker(void* arg) {
+    int id = (int)(long)arg;
+    struct __ftl_omp_pool* p = &__ftl_omp_pool;
+    unsigned long long seen = 0;
     for (;;) {
-        void (*fn)(void*, long) = nullptr;
-        void* ctx = nullptr;
-        unsigned long long need = 0;
-        {
-            std::unique_lock<std::mutex> lk(p->mu);
-            p->start_cv.wait(lk, [&]() { return p->stop || p->gen != seen; });
-            if (p->stop) return;
-            seen = p->gen;
-            fn = p->fn;
-            ctx = p->ctx;
-            need = p->need;
+        pthread_mutex_lock(&p->mu);
+        while (!p->stop && p->gen == seen) pthread_cond_wait(&p->start_cv, &p->mu);
+        if (p->stop) {
+            pthread_mutex_unlock(&p->mu);
+            return 0;
         }
-        if ((unsigned long long)id <= need && fn) fn(ctx, (long)id);
-        {
-            std::unique_lock<std::mutex> lk(p->mu);
+        seen = p->gen;
+        void (*fn)(void*, int, int) = p->fn;
+        void* ctx = p->ctx;
+        unsigned long long need = p->need;
+        pthread_mutex_unlock(&p->mu);
+        if ((unsigned long long)id <= need) {
+            fn(ctx, id, (int)need + 1);
+            pthread_mutex_lock(&p->mu);
             if ((unsigned long long)id <= need) {
-                ++p->done;
-                if (p->done == p->need) p->done_cv.notify_one();
+                p->done++;
+                if (p->done == p->need) pthread_cond_signal(&p->done_cv);
             }
+            pthread_mutex_unlock(&p->mu);
         }
     }
 }
-inline int prepare_team(int want) {
-    if (want < 1) want = 1;
-    if (want > 256) want = 256;
-    Pool& p = pool();
-    std::lock_guard<std::mutex> lk(p.mu);
-    while ((int)p.workers.size() < want - 1) {
-        unsigned long long seen = p.gen;
-        long long id = (long long)p.workers.size() + 1;
-        p.workers.emplace_back(pool_worker, &p, id, seen);
-    }
-    int actual = (int)p.workers.size() + 1;
-    return actual < want ? actual : want;
-}
-template <class F> inline void run_team(int requested, F& body) {
+void __ftl_omp_run_team(int requested, void (*fn)(void*), void* ctx) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
     if (requested < 1) requested = 1;
-    if (tls_depth > 0 || requested <= 1) {
-        Team local(1);
-        Team* old_team = tls_team;
-        int old_tid = tls_tid;
-        tls_team = &local;
-        tls_tid = 0;
-        ++tls_depth;
-        body(0, 1);
-        --tls_depth;
-        tls_team = old_team;
-        tls_tid = old_tid;
+    if (s->team || requested <= 1) {
+        struct __ftl_omp_team one;
+        struct __ftl_omp_team* old_team = s->team;
+        int old_id = s->id, old_size = s->size;
+        one.n = 1;
+        s->team = &one, s->id = 0, s->size = 1;
+        fn(ctx);
+        s->team = old_team, s->id = old_id, s->size = old_size;
         return;
     }
-    std::lock_guard<std::mutex> run(run_mutex());
-    int actual = prepare_team(requested);
-    Team team(actual);
-    struct Ctx {
-        F* fn;
-        Team* team;
-        int n;
-    } ctx{&body, &team, actual};
-    auto thunk = [](void* p, long tid) {
-        Ctx* c = (Ctx*)p;
-        Team* old_team = tls_team;
-        int old_tid = tls_tid;
-        tls_team = c->team;
-        tls_tid = (int)tid;
-        ++tls_depth;
-        (*c->fn)((int)tid, c->n);
-        --tls_depth;
-        tls_team = old_team;
-        tls_tid = old_tid;
-    };
-    if (actual > 1) {
-        Pool& p = pool();
-        {
-            std::lock_guard<std::mutex> lk(p.mu);
-            p.fn = thunk;
-            p.ctx = &ctx;
-            p.need = (unsigned long long)(actual - 1);
-            p.done = 0;
-            ++p.gen;
-        }
-        p.start_cv.notify_all();
+    pthread_mutex_lock(&__ftl_omp_run_lock);
+    struct __ftl_omp_pool* p = &__ftl_omp_pool;
+    pthread_mutex_lock(&p->mu);
+    while (p->nworkers < requested - 1) {
+        int id = p->nworkers + 1;
+        if (pthread_create(&p->workers[p->nworkers], 0, __ftl_omp_worker, (void*)(long)id) != 0) break;
+        p->nworkers++;
     }
-    thunk(&ctx, 0);
+    int actual = p->nworkers + 1;
+    if (actual > requested) actual = requested;
+    pthread_mutex_unlock(&p->mu);
+    struct __ftl_omp_team team;
+    team.n = actual, team.arrived = 0, team.gen = 0, team.loop_count = 0, team.turn_next = 0;
+    pthread_mutex_init(&team.mu, 0);
+    pthread_cond_init(&team.cv, 0);
+    team.initialized = 1;
+    struct __ftl_omp_run_ctx rc; rc.fn = fn; rc.ctx = ctx; rc.team = &team;
     if (actual > 1) {
-        Pool& p = pool();
-        std::unique_lock<std::mutex> lk(p.mu);
-        p.done_cv.wait(lk, [&]() { return p.done == p.need; });
-        p.fn = nullptr;
-        p.ctx = nullptr;
+        pthread_mutex_lock(&p->mu);
+        p->fn = __ftl_omp_trampoline;
+        p->ctx = &rc;
+        p->need = (unsigned long long)(actual - 1);
+        p->done = 0;
+        p->gen++;
+        pthread_cond_broadcast(&p->start_cv);
+        pthread_mutex_unlock(&p->mu);
     }
+    struct __ftl_omp_team* old_team = s->team;
+    int old_id = s->id, old_size = s->size;
+    s->team = &team, s->id = 0, s->size = actual;
+    fn(ctx);
+    s->team = old_team, s->id = old_id, s->size = old_size;
+    if (actual > 1) {
+        pthread_mutex_lock(&p->mu);
+        while (p->done < p->need) pthread_cond_wait(&p->done_cv, &p->mu);
+        p->fn = 0, p->ctx = 0;
+        pthread_mutex_unlock(&p->mu);
+    }
+    pthread_cond_destroy(&team.cv);
+    pthread_mutex_destroy(&team.mu);
+    pthread_mutex_unlock(&__ftl_omp_run_lock);
 }
-inline long long loop_count(long long first, long long limit, long long step, int cmp, bool inclusive) {
+static void __ftl_omp_barrier(void) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    struct __ftl_omp_team* t = s->team;
+    if (!t || t->n <= 1) return;
+    pthread_mutex_lock(&t->mu);
+    int g = t->gen;
+    if (++t->arrived >= t->n) {
+        t->arrived = 0;
+        t->gen++;
+        pthread_cond_broadcast(&t->cv);
+    } else {
+        while (t->gen == g) pthread_cond_wait(&t->cv, &t->mu);
+    }
+    pthread_mutex_unlock(&t->mu);
+}
+static long long __ftl_omp_iterations(long long first, long long limit, long long step, int cmp, int inclusive) {
     if (step > 0) {
         if (cmp > 1) return 0;
         if (first > limit || (first == limit && !inclusive)) return 0;
         long long diff = limit - first;
-        if (!inclusive) {
-            if (diff <= 0) return 0;
-            return (diff - 1) / step + 1;
-        }
+        if (!inclusive) return (diff - 1) / step + 1;
         return diff / step + 1;
     }
     if (step < 0) {
         if (cmp < 2) return 0;
         if (first < limit || (first == limit && !inclusive)) return 0;
-        long long diff = first - limit;
-        long long s = -step;
-        if (!inclusive) {
-            if (diff <= 0) return 0;
-            return (diff - 1) / s + 1;
-        }
+        long long diff = first - limit, s = -step;
+        if (!inclusive) return (diff - 1) / s + 1;
         return diff / s + 1;
     }
     return 0;
 }
-template <class F>
-inline void workshare_impl(long long n, unsigned long long site, int sched, long long chunk, bool nowait, F& body) {
-    Team* t = tls_team;
-    int tid = tls_tid;
-    int team_n = t && t->n > 1 ? t->n : 1;
-    if (team_n <= 1) {
-        if (n > 0) body(tid, 0LL, n);
+static void __ftl_omp_loop_schedule(struct __ftl_omp_loop* l, unsigned long long site, int kind, long long chunk, int ordered, int nowait) {
+    l->count = 0, l->begin = 0, l->end = 0, l->started = 0;
+    l->kind = kind, l->ordered = ordered, l->nowait = nowait;
+    l->site = site, l->chunk = chunk;
+    l->slot = 0, l->team = 0, l->ordered_at = 0;
+    if (kind == 3) {
+        l->kind = 0;
+        __ftl_omp_schedule_env(&l->kind, &l->chunk);
+    } else if (kind == 4) {
+        l->kind = 0;
+    }
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    if (!s->team || s->team->n <= 1) l->kind = -1;
+    if (l->kind == 1 || l->kind == 2) {
+        if (l->chunk <= 0) l->chunk = 1;
+    }
+}
+static void __ftl_omp_loop_start(struct __ftl_omp_loop* l, long long count) {
+    l->count = count, l->started = 0;
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    struct __ftl_omp_team* t = s->team;
+    if (!t || t->n <= 1) return;
+    unsigned long long site = l->site;
+    l->team = t;
+    if (l->kind == 0 && l->chunk <= 0 && !l->ordered) {
+        l->slot = 0;
         return;
     }
-    if (n <= 0) {
-        if (!nowait) t->barrier();
-        return;
+    __ftl_omp_barrier();
+    if (s->id == 0) {
+        pthread_mutex_lock(&t->mu);
+        int i;
+        for (i = 0; i < t->loop_count; ++i)
+            if (t->loops[i].id == site) break;
+        if (i == t->loop_count && t->loop_count < 32) t->loop_count++;
+        struct __ftl_omp_slot* slot = &t->loops[i];
+        slot->id = site;
+        slot->count = count;
+        slot->next = 0;
+        slot->turn = 0;
+        pthread_mutex_unlock(&t->mu);
     }
-    if (sched == 0) {
-        if (chunk <= 0) {
-            long long lo = n * tid / team_n;
-            long long hi = n * (tid + 1) / team_n;
-            if (lo < hi) body(tid, lo, hi);
-        } else {
-            long long chunks = (n + chunk - 1) / chunk;
-            for (long long c = tid; c < chunks; c += team_n) {
-                long long lo = c * chunk;
-                long long hi = lo + chunk;
-                if (hi > n) hi = n;
-                body(tid, lo, hi);
-            }
+    __ftl_omp_barrier();
+    pthread_mutex_lock(&t->mu);
+    l->slot = 0;
+    for (int i = 0; i < t->loop_count; ++i)
+        if (t->loops[i].id == site) {
+            l->slot = &t->loops[i];
+            break;
         }
-        if (!nowait) t->barrier();
-        return;
+    pthread_mutex_unlock(&t->mu);
+}
+static int __ftl_omp_loop_next(struct __ftl_omp_loop* l) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    struct __ftl_omp_team* t = s->team;
+    if (!t || t->n <= 1 || l->kind < 0) {
+        if (l->started) return 0;
+        l->started = 1;
+        l->begin = 0;
+        l->end = l->count;
+        return l->end > 0;
     }
-    t->barrier();
-    {
-        std::lock_guard<std::mutex> lk(t->mu);
-        if (tid == 0) {
-            bool found = false;
-            for (std::size_t i = 0; i < t->slots.size(); ++i)
-                if (t->slots[i].id == site) {
-                    t->slots[i].next = 0;
-                    found = true;
-                    break;
-                }
-            if (!found) t->slots.push_back({site, 0});
+    if (l->kind == 0) {
+        if (l->chunk <= 0) {
+            long long n = l->count, each = n / t->n, more = n % t->n;
+            if (l->started) return 0;
+            l->started = 1;
+            l->begin = s->id * each + (s->id < more ? s->id : more);
+            l->end = l->begin + each + (s->id < more ? 1 : 0);
+            return l->begin < l->end;
         }
+        long long chunk = l->chunk;
+        l->begin = l->started ? l->begin + (long long)t->n * chunk : (long long)s->id * chunk;
+        l->started = 1;
+        l->end = l->begin + chunk;
+        if (l->end > l->count) l->end = l->count;
+        return l->begin < l->end;
     }
-    t->barrier();
-    long long slot = -1;
-    {
-        std::lock_guard<std::mutex> lk(t->mu);
-        for (std::size_t i = 0; i < t->slots.size(); ++i)
-            if (t->slots[i].id == site) {
-                slot = (long long)i;
-                break;
-            }
+    if (!l->slot) return 0;
+    pthread_mutex_lock(&t->mu);
+    long long cur = l->slot->next;
+    if (cur >= l->count) {
+        pthread_mutex_unlock(&t->mu);
+        return 0;
     }
-    if (slot < 0) return;
-    for (;;) {
-        long long lo = -1, hi = -1;
-        {
-            std::lock_guard<std::mutex> lk(t->mu);
-            WSSlot& s = t->slots[(std::size_t)slot];
-            long long cur = s.next;
-            if (cur >= n) break;
-            long long c;
-            if (sched == 1) {
-                c = chunk > 0 ? chunk : 1;
-            } else {
-                long long remaining = n - cur;
-                c = remaining / (team_n * 2);
-                if (c < 1) c = 1;
-                if (chunk > 0 && c < chunk) c = chunk;
-                if (c > remaining) c = remaining;
-            }
-            lo = cur;
-            hi = cur + c;
-            if (hi > n) hi = n;
-            s.next = hi;
+    long long chunk;
+    if (l->kind == 1) chunk = l->chunk;
+    else {
+        long long left = l->count - cur;
+        chunk = left / ((long long)t->n * 2);
+        if (chunk < l->chunk) chunk = l->chunk;
+        if (chunk > left) chunk = left;
+    }
+    long long hi = cur + chunk;
+    if (hi > l->count) hi = l->count;
+    l->slot->next = hi;
+    pthread_mutex_unlock(&t->mu);
+    l->begin = cur;
+    l->end = hi;
+    l->started = 1;
+    return l->begin < l->end;
+}
+static void __ftl_omp_ordered(void) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    struct __ftl_omp_loop* l = s->loop;
+    struct __ftl_omp_team* t = s->team;
+    if (!l || !l->slot || !t || t->n <= 1) return;
+    pthread_mutex_lock(&t->mu);
+    while (l->slot->turn != l->ordered_at) pthread_cond_wait(&t->cv, &t->mu);
+    pthread_mutex_unlock(&t->mu);
+}
+static void __ftl_omp_iteration(struct __ftl_omp_loop* l, long long k) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    s->loop = l;
+    l->ordered_at = k;
+}
+static void __ftl_omp_iteration_end(struct __ftl_omp_loop* l) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    struct __ftl_omp_team* t = s->team;
+    if (l->slot && t && t->n > 1) {
+        __ftl_omp_ordered();
+        pthread_mutex_lock(&t->mu);
+        if (l->slot->turn == l->ordered_at) {
+            l->slot->turn = l->ordered_at + 1;
+            pthread_cond_broadcast(&t->cv);
         }
-        body(tid, lo, hi);
+        pthread_mutex_unlock(&t->mu);
     }
-    if (!nowait) t->barrier();
+    if (s->loop == l) s->loop = 0;
 }
+static void __ftl_omp_loop_end(struct __ftl_omp_loop* l) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    if (s->loop == l) s->loop = 0;
+    if (!l->nowait) __ftl_omp_barrier();
 }
-
-inline std::recursive_mutex& critical_mutex() {
-    static std::recursive_mutex m;
-    return m;
+static void __ftl_omp_flush(void) { __atomic_thread_fence(5); }
+static int __ftl_omp_thread_num(void) { return __ftl_omp_state_get()->id; }
+static int __ftl_omp_team_size(void) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    return s->team && s->team->n > 1 ? s->team->n : 1;
 }
-inline std::recursive_mutex& atomic_mutex() {
-    static std::recursive_mutex m;
-    return m;
+static int __ftl_omp_in_parallel(void) { return __ftl_omp_state_get()->team != 0; }
+static int __ftl_omp_max_threads(void) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    if (s->req_threads > 0) return s->req_threads;
+    int n = __ftl_omp_env_int("OMP_NUM_THREADS");
+    return n > 0 ? n : __ftl_omp_hw_threads();
 }
-
-inline int default_threads() {
-    const char* e = std::getenv("OMP_NUM_THREADS");
-    int n = e ? std::atoi(e) : 0;
-    unsigned hw = std::thread::hardware_concurrency();
-    if (hw == 0) hw = 1;
-    if (n <= 0) n = (int)hw;
-    if (n > 256) n = 256;
-    return n;
+static void __ftl_omp_set_num_threads(int n) { __ftl_omp_state_get()->req_threads = n > 0 ? n : 1; }
+static int __ftl_omp_num_procs(void) { return __ftl_omp_hw_threads(); }
+static int __ftl_omp_thread_limit(void) {
+    int n = __ftl_omp_env_int("OMP_THREAD_LIMIT");
+    return n > 0 ? n : 256;
 }
-inline int resolve_threads(int nt, bool cond) {
-    if (!cond) return 1;
-    if (nt <= 0) nt = detail::tls_requested_threads > 0 ? detail::tls_requested_threads : default_threads();
-    if (nt < 1) nt = 1;
-    if (nt > 256) nt = 256;
-    return nt;
+static int __ftl_omp_get_level(void) { return __ftl_omp_in_parallel() ? 1 : 0; }
+static int __ftl_omp_get_active_level(void) { return __ftl_omp_in_parallel(); }
+static double __ftl_omp_wtime(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
 }
-inline long long loop_count(long long first, long long limit, long long step, int cmp, bool inclusive) {
-    return detail::loop_count(first, limit, step, cmp, inclusive);
+static double __ftl_omp_wtick(void) { return 1e-9; }
+struct __ftl_omp_named_lock {
+    const char* name;
+    pthread_mutex_t mu;
+    struct __ftl_omp_named_lock* next;
+};
+static pthread_mutex_t __ftl_omp_named_guard = PTHREAD_MUTEX_INITIALIZER;
+static struct __ftl_omp_named_lock* __ftl_omp_named_locks = 0;
+static void* __ftl_omp_critical_lock(const char* name) {
+    pthread_mutex_lock(&__ftl_omp_named_guard);
+    for (struct __ftl_omp_named_lock* n = __ftl_omp_named_locks; n; n = n->next)
+        if (!strcmp(n->name, name)) {
+            pthread_mutex_unlock(&__ftl_omp_named_guard);
+            return &n->mu;
+        }
+    struct __ftl_omp_named_lock* n = (struct __ftl_omp_named_lock*)malloc(sizeof(*n));
+    n->name = name;
+    pthread_mutex_init(&n->mu, 0);
+    n->next = __ftl_omp_named_locks;
+    __ftl_omp_named_locks = n;
+    pthread_mutex_unlock(&__ftl_omp_named_guard);
+    return &n->mu;
 }
-inline int thread_num() { return detail::tls_tid; }
-inline int team_size() {
-    detail::Team* t = detail::tls_team;
-    return t ? t->n : 1;
+static void __ftl_omp_mutex_lock(void* p) { pthread_mutex_lock((pthread_mutex_t*)p); }
+static void __ftl_omp_mutex_unlock(void* p) { pthread_mutex_unlock((pthread_mutex_t*)p); }
+static void __ftl_omp_init_lock(int* l) { *l = 0; }
+static void __ftl_omp_spin_lock(int* l) {
+    while (__atomic_exchange_n(l, 1, 2)) sched_yield();
 }
-inline int in_parallel() { return detail::tls_team != nullptr; }
-inline int get_max_threads() { return detail::tls_requested_threads > 0 ? detail::tls_requested_threads : default_threads(); }
-inline void set_num_threads(int n) { detail::tls_requested_threads = n > 0 ? n : 1; }
-inline int get_num_procs() {
-    unsigned hw = std::thread::hardware_concurrency();
-    return hw ? (int)hw : 1;
+static void __ftl_omp_spin_unlock(int* l) { __atomic_store_n(l, 0, 3); }
+static int __ftl_omp_spin_trylock(int* l) { return !__atomic_exchange_n(l, 1, 2); }
+static void __ftl_omp_critical_enter(const char* name) {
+    __ftl_omp_mutex_lock(__ftl_omp_critical_lock(name));
 }
-inline void barrier() {
-    detail::Team* t = detail::tls_team;
-    if (t) t->barrier();
+static void __ftl_omp_critical_leave(const char* name) {
+    __ftl_omp_mutex_unlock(__ftl_omp_critical_lock(name));
 }
-inline void flush() { std::atomic_thread_fence(std::memory_order_seq_cst); }
-inline double get_wtime() {
-    std::chrono::duration<double> d = std::chrono::steady_clock::now().time_since_epoch();
-    return d.count();
-}
-inline double get_wtick() { return 1e-9; }
-
-template <class F> inline void parallel_region(int requested, F&& body) {
-    F* bp = &body;
-    auto work = [&](int, int) { (*bp)(); };
-    detail::run_team(requested, work);
-}
-template <class F> inline void parallel_for(long long n, int requested, int sched, long long chunk, F&& body) {
-    F* bp = &body;
-    auto work = [&](int, int) { detail::workshare_impl(n, 0ull, sched, chunk, false, *bp); };
-    detail::run_team(requested, work);
-}
-template <class F>
-inline void workshare_for(unsigned long long site, long long n, int sched, long long chunk, bool nowait, F&& body) {
-    F* bp = &body;
-    detail::workshare_impl(n, site, sched, chunk, nowait, *bp);
-}
-
-template <class T> inline T identity_add() { return T{}; }
-template <class T> inline T identity_sub() { return T{}; }
-template <class T> inline T identity_mul() { return T(1); }
-template <class T> inline T identity_and() { return ~T{}; }
-template <class T> inline T identity_or() { return T{}; }
-template <class T> inline T identity_xor() { return T{}; }
-template <class T> inline T identity_land() { return T(true); }
-template <class T> inline T identity_lor() { return T(false); }
-template <class T> inline T identity_min() { return std::numeric_limits<T>::max(); }
-template <class T> inline T identity_max() { return std::numeric_limits<T>::lowest(); }
-template <class T> inline T combine_add(T a, T b) { return a + b; }
-template <class T> inline T combine_sub(T a, T b) { return a - b; }
-template <class T> inline T combine_mul(T a, T b) { return a * b; }
-template <class T> inline T combine_and(T a, T b) { return a & b; }
-template <class T> inline T combine_or(T a, T b) { return a | b; }
-template <class T> inline T combine_xor(T a, T b) { return a ^ b; }
-template <class T> inline T combine_land(T a, T b) { return T(a && b); }
-template <class T> inline T combine_lor(T a, T b) { return T(a || b); }
-template <class T> inline T combine_min(T a, T b) { return b < a ? b : a; }
-template <class T> inline T combine_max(T a, T b) { return a < b ? b : a; }
-}
-inline int omp_get_thread_num() { return ::omp::thread_num(); }
-inline int omp_get_num_threads() { return ::omp::team_size(); }
-inline int omp_get_max_threads() { return ::omp::get_max_threads(); }
-inline void omp_set_num_threads(int n) { ::omp::set_num_threads(n); }
-inline int omp_get_num_procs() { return ::omp::get_num_procs(); }
-inline int omp_in_parallel() { return ::omp::in_parallel(); }
-inline double omp_get_wtime() { return ::omp::get_wtime(); }
-inline double omp_get_wtick() { return ::omp::get_wtick(); }
 )OMP";
 
 namespace {
@@ -497,7 +575,7 @@ struct Reduction {
     Vec<String> vars;
 };
 
-enum class Kind : u8 { ParallelFor, Parallel, For, Simd, Barrier, Flush, Critical, Atomic, Single, Master };
+enum class Kind : u8 { ParallelFor, Parallel, For, Simd, Barrier, Flush, Critical, Atomic, Single, Master, Ordered, Sections, ParallelSections, Section };
 
 struct Clauses {
     bool has_nt = false;
@@ -508,6 +586,9 @@ struct Clauses {
     String chunk;
     Vec<Reduction> reductions;
     bool nowait = false;
+    int collapse = 1;
+    bool ordered = false;
+    int atom_mode = 0;
     String critical_name;
 };
 
@@ -521,7 +602,8 @@ bool parse_schedule(StringView arg, int& sched, String& chunk, String& err) {
     if (k == "static") sched = 0;
     else if (k == "dynamic") sched = 1;
     else if (k == "guided") sched = 2;
-    else if (k == "auto" || k == "runtime") sched = 0;
+    else if (k == "runtime") sched = 3;
+    else if (k == "auto") sched = 4;
     else {
         err = "unknown schedule kind '" + String(k) + "'";
         return false;
@@ -542,7 +624,7 @@ bool parse_schedule(StringView arg, int& sched, String& chunk, String& err) {
         }
         chunk = String(c);
     } else {
-        chunk = sched == 1 ? "1" : "0";
+        chunk = sched == 1 || sched == 2 ? "1" : "0";
     }
     return true;
 }
@@ -607,6 +689,10 @@ bool parse_directive(const StatementPragmaIn& in, Out& out, Kind& kind, Clauses&
             kind = Kind::ParallelFor;
             directive = "parallel for";
             ++i;
+        } else if (i < toks.size() && toks[i].text == "sections") {
+            kind = Kind::ParallelSections;
+            directive = "parallel sections";
+            ++i;
         } else {
             kind = Kind::Parallel;
             directive = "parallel";
@@ -614,6 +700,12 @@ bool parse_directive(const StatementPragmaIn& in, Out& out, Kind& kind, Clauses&
     } else if (d == "for") {
         kind = Kind::For;
         directive = "for";
+    } else if (d == "sections") {
+        kind = Kind::Sections;
+        directive = "sections";
+    } else if (d == "section") {
+        kind = Kind::Section;
+        directive = "section";
     } else if (d == "simd") {
         kind = Kind::Simd;
         directive = "simd";
@@ -635,47 +727,70 @@ bool parse_directive(const StatementPragmaIn& in, Out& out, Kind& kind, Clauses&
     } else if (d == "master") {
         kind = Kind::Master;
         directive = "master";
+    } else if (d == "ordered") {
+        kind = Kind::Ordered;
+        directive = "ordered";
     } else {
         error_at(in, out, toks[0].begin,
                  "OpenMP directive '" + String(d) +
-                     "' is not supported by the omp plugin (supported: parallel for, parallel, for, simd, barrier, "
-                     "flush, critical, atomic, single, master)");
+                     "' is not supported by the omp plugin (supported: parallel, parallel for, parallel sections, for, "
+                     "sections, section, simd, barrier, flush, critical, atomic, single, master, ordered)");
         return false;
     }
     if (kind == Kind::Critical && i < toks.size() && toks[i].text == "(") {
         StringView arg;
         String err;
-        if (!parse_paren_arg(in.text, toks, i, arg, err)) {
-            error_at(in, out, toks[i].begin, err);
-            return false;
-        }
+        if (!parse_paren_arg(in.text, toks, i, arg, err)) return error_at(in, out, toks[i].begin, err);
         StringView n = trim(arg);
-        if (!is_ident(n)) {
-            error_at(in, out, toks[i - 1].begin, "critical name must be an identifier");
-            return false;
-        }
+        if (!is_ident(n)) return error_at(in, out, toks[i - 1].begin, "critical name must be an identifier");
         cl.critical_name = String(n);
     }
-    if (kind == Kind::Flush && i < toks.size() && toks[i].text == "(") {
-        StringView arg;
-        String err;
-        if (!parse_paren_arg(in.text, toks, i, arg, err)) {
-            error_at(in, out, toks[i].begin, err);
-            return false;
+    if (kind == Kind::Atomic) {
+        if (i < toks.size() && toks[i].text == "(") {
+            StringView arg;
+            String err;
+            if (!parse_paren_arg(in.text, toks, i, arg, err)) return error_at(in, out, toks[i].begin, err);
         }
+        while (i < toks.size()) {
+            StringView a = toks[i].text;
+            if (a == "read") cl.atom_mode = 1;
+            else if (a == "write") cl.atom_mode = 2;
+            else if (a == "update" || a == "seq_cst") {}
+            else if (a == "capture") return error_at(in, out, toks[i].begin, "'#pragma omp atomic capture' is not supported yet");
+            else return error_at(in, out, toks[i].begin, "unexpected token '" + String(a) + "' in '#pragma omp atomic'");
+            ++i;
+        }
+        return true;
+    }
+    if (kind == Kind::Barrier) {
+        if (i < toks.size()) return error_at(in, out, toks[i].begin, "barrier takes no argument");
+        return true;
+    }
+    if (kind == Kind::Flush) {
+        if (i < toks.size() && toks[i].text == "(") {
+            StringView arg;
+            String err;
+            if (!parse_paren_arg(in.text, toks, i, arg, err)) return error_at(in, out, toks[i].begin, err);
+        }
+        if (i < toks.size()) return error_at(in, out, toks[i].begin, "unexpected token '" + String(toks[i].text) + "'");
+        return true;
+    }
+    if (kind == Kind::Critical) {
+        if (i < toks.size()) return error_at(in, out, toks[i].begin, "unexpected clause '" + String(toks[i].text) + "' on critical");
+        return true;
+    }
+    if (kind == Kind::Section || kind == Kind::Ordered) {
+        if (i < toks.size()) return error_at(in, out, toks[i].begin, "unexpected token '" + String(toks[i].text) + "'");
+        return true;
     }
     if (kind == Kind::Simd) {
         while (i < toks.size()) {
             if (toks[i].text == "(") {
                 StringView arg;
                 String err;
-                if (!parse_paren_arg(in.text, toks, i, arg, err)) {
-                    error_at(in, out, toks[i].begin, err);
-                    return false;
-                }
+                if (!parse_paren_arg(in.text, toks, i, arg, err)) return error_at(in, out, toks[i].begin, err);
             } else if (toks[i].text == ")" || toks[i].text == ",") {
-                error_at(in, out, toks[i].begin, "unexpected token '" + String(toks[i].text) + "'");
-                return false;
+                return error_at(in, out, toks[i].begin, "unexpected token '" + String(toks[i].text) + "'");
             } else {
                 ++i;
             }
@@ -684,98 +799,83 @@ bool parse_directive(const StatementPragmaIn& in, Out& out, Kind& kind, Clauses&
     }
     while (i < toks.size()) {
         Tok ct = toks[i++];
-        if (ct.text == "(" || ct.text == ")" || ct.text == ",") {
-            error_at(in, out, ct.begin, "unexpected token '" + String(ct.text) + "' in '#pragma omp " + directive + "'");
-            return false;
-        }
+        if (ct.text == "(" || ct.text == ")" || ct.text == ",")
+            return error_at(in, out, ct.begin, "unexpected token '" + String(ct.text) + "' in '#pragma omp " + directive + "'");
         bool has_arg = i < toks.size() && toks[i].text == "(";
         StringView arg;
         String err;
-        if (has_arg && !parse_paren_arg(in.text, toks, i, arg, err)) {
-            error_at(in, out, ct.begin, err);
-            return false;
-        }
+        if (has_arg && !parse_paren_arg(in.text, toks, i, arg, err)) return error_at(in, out, ct.begin, err);
         StringView name = ct.text;
-        bool ok = true;
         if (name == "num_threads") {
-            if (!has_arg) ok = error_at(in, out, ct.begin, "num_threads needs an argument"), false;
-            else if (kind != Kind::ParallelFor && kind != Kind::Parallel)
-                ok = error_at(in, out, ct.begin, "num_threads is not allowed on '#pragma omp " + directive + "'"), false;
-            else if (cl.has_nt) ok = error_at(in, out, ct.begin, "duplicate num_threads clause"), false;
-            else if (trim(arg).empty()) ok = error_at(in, out, ct.begin, "empty num_threads expression"), false;
-            else {
-                cl.has_nt = true;
-                cl.nt = String(trim(arg));
-            }
+            if (!has_arg) return error_at(in, out, ct.begin, "num_threads needs an argument");
+            if (kind != Kind::ParallelFor && kind != Kind::Parallel && kind != Kind::ParallelSections)
+                return error_at(in, out, ct.begin, "num_threads is not allowed on '#pragma omp " + directive + "'");
+            if (cl.has_nt) return error_at(in, out, ct.begin, "duplicate num_threads clause");
+            if (trim(arg).empty()) return error_at(in, out, ct.begin, "empty num_threads expression");
+            cl.has_nt = true, cl.nt = String(trim(arg));
         } else if (name == "if") {
-            if (!has_arg) ok = error_at(in, out, ct.begin, "if needs an argument"), false;
-            else if (kind != Kind::ParallelFor && kind != Kind::Parallel)
-                ok = error_at(in, out, ct.begin, "if is not allowed on '#pragma omp " + directive + "'"), false;
-            else if (cl.has_if) ok = error_at(in, out, ct.begin, "duplicate if clause"), false;
-            else if (trim(arg).empty()) ok = error_at(in, out, ct.begin, "empty if expression"), false;
-            else {
-                cl.has_if = true;
-                cl.cond = String(trim(arg));
-            }
+            if (!has_arg) return error_at(in, out, ct.begin, "if needs an argument");
+            if (kind != Kind::ParallelFor && kind != Kind::Parallel && kind != Kind::ParallelSections)
+                return error_at(in, out, ct.begin, "if is not allowed on '#pragma omp " + directive + "'");
+            if (cl.has_if) return error_at(in, out, ct.begin, "duplicate if clause");
+            if (trim(arg).empty()) return error_at(in, out, ct.begin, "empty if expression");
+            cl.has_if = true, cl.cond = String(trim(arg));
         } else if (name == "schedule") {
-            if (!has_arg) ok = error_at(in, out, ct.begin, "schedule needs an argument"), false;
-            else if (kind != Kind::ParallelFor && kind != Kind::For)
-                ok = error_at(in, out, ct.begin, "schedule is not allowed on '#pragma omp " + directive + "'"), false;
-            else {
-                String err2;
-                if (!parse_schedule(arg, cl.sched, cl.chunk, err2)) ok = error_at(in, out, ct.begin, err2), false;
-            }
+            if (!has_arg) return error_at(in, out, ct.begin, "schedule needs an argument");
+            if (kind != Kind::ParallelFor && kind != Kind::For)
+                return error_at(in, out, ct.begin, "schedule is not allowed on '#pragma omp " + directive + "'");
+            if (!parse_schedule(arg, cl.sched, cl.chunk, err)) return error_at(in, out, ct.begin, err);
         } else if (name == "reduction") {
-            if (!has_arg) ok = error_at(in, out, ct.begin, "reduction needs an argument"), false;
-            else if (kind == Kind::For)
-                ok = error_at(in, out, ct.begin,
-                              "reduction on '#pragma omp for' is not supported yet: use '#pragma omp parallel for'"),
-                false;
-            else if (kind != Kind::ParallelFor)
-                ok = error_at(in, out, ct.begin, "reduction is not supported on '#pragma omp " + directive + "'"), false;
-            else {
-                String err2;
-                Reduction r;
-                if (!parse_reduction(arg, r, err2)) ok = error_at(in, out, ct.begin, err2), false;
-                else cl.reductions.push_back(std::move(r));
-            }
+            if (!has_arg) return error_at(in, out, ct.begin, "reduction needs an argument");
+            if (kind != Kind::ParallelFor)
+                return error_at(in, out, ct.begin, "reduction is not supported on '#pragma omp " + directive + "': use '#pragma omp parallel for'");
+            Reduction r;
+            if (!parse_reduction(arg, r, err)) return error_at(in, out, ct.begin, err);
+            cl.reductions.push_back(std::move(r));
         } else if (name == "nowait") {
-            if (has_arg) ok = error_at(in, out, ct.begin, "nowait takes no argument"), false;
-            else if (kind != Kind::ParallelFor && kind != Kind::For && kind != Kind::Single)
-                ok = error_at(in, out, ct.begin, "nowait is not allowed here"), false;
-            else cl.nowait = true;
+            if (has_arg) return error_at(in, out, ct.begin, "nowait takes no argument");
+            if (kind != Kind::ParallelFor && kind != Kind::For && kind != Kind::Single && kind != Kind::Sections)
+                return error_at(in, out, ct.begin, "nowait is not allowed here");
+            cl.nowait = true;
         } else if (name == "default") {
-            if (!has_arg) ok = error_at(in, out, ct.begin, "default needs an argument"), false;
-            else if (kind != Kind::Parallel)
-                ok = error_at(in, out, ct.begin, "default is only allowed on parallel"), false;
-            else if (trim(arg) != "shared")
-                ok = error_at(in, out, ct.begin, "only 'default(shared)' is supported"), false;
-        } else if (kind == Kind::Atomic && (name == "read" || name == "write" || name == "update" || name == "capture"
-                                            || name == "seq_cst")) {
-            if (has_arg) ok = error_at(in, out, ct.begin, String(name) + " takes no argument"), false;
-        } else if (kind == Kind::Critical || kind == Kind::Barrier || kind == Kind::Flush) {
-            ok = false;
-            error_at(in, out, ct.begin, "unexpected clause '" + String(name) + "'");
+            if (!has_arg) return error_at(in, out, ct.begin, "default needs an argument");
+            if (kind != Kind::Parallel && kind != Kind::ParallelSections)
+                return error_at(in, out, ct.begin, "default is only allowed on parallel");
+            if (trim(arg) != "shared") return error_at(in, out, ct.begin, "only 'default(shared)' is supported");
+        } else if (name == "collapse") {
+            if (!has_arg) return error_at(in, out, ct.begin, "collapse needs an argument");
+            if (kind != Kind::ParallelFor && kind != Kind::For)
+                return error_at(in, out, ct.begin, "collapse is not allowed on '#pragma omp " + directive + "'");
+            Vec<Tok> a = lex(arg);
+            if (a.size() != 1 || !is_digit(a[0].text[0])) return error_at(in, out, ct.begin, "collapse needs a positive integer");
+            long long n = atoll(String(a[0].text).c_str());
+            if (n < 1 || n > 8) return error_at(in, out, ct.begin, "collapse needs an integer from 1 to 8");
+            cl.collapse = int(n);
+        } else if (name == "ordered") {
+            if (has_arg) return error_at(in, out, ct.begin, "ordered takes no argument");
+            if (kind != Kind::ParallelFor && kind != Kind::For)
+                return error_at(in, out, ct.begin, "ordered is not allowed on '#pragma omp " + directive + "'");
+            cl.ordered = true;
         } else {
-            ok = false;
-            error_at(in, out, ct.begin,
-                     "clause '" + String(name) + "' is not supported on '#pragma omp " + directive + "'");
+            return error_at(in, out, ct.begin, "clause '" + String(name) + "' is not supported on '#pragma omp " + directive + "'");
         }
-        if (!ok) return false;
     }
     return true;
 }
 
-struct LoopInfo {
-    String type, var, start, limit, step, body;
+struct LoopLevel {
+    String type, var, start, limit, step;
     int cmp = 0;
     bool inclusive = false;
 };
+struct LoopInfo {
+    Vec<LoopLevel> levels;
+    String body;
+};
 
-bool parse_for(const StatementPragmaIn& in, Out& out, LoopInfo& lp) {
-    StringView s = trim(in.statement);
+bool parse_one_loop(StringView s, LoopLevel& lp, StringView& rest, String& out_err) {
     auto fail = [&](const String& msg) {
-        error_at(in, out, 0, msg);
+        out_err = msg;
         return false;
     };
     if (!s.starts_with("for") || (s.size() > 3 && is_alnum(s[3]))) return fail("expected a 'for' loop after '#pragma omp'");
@@ -809,8 +909,8 @@ bool parse_for(const StatementPragmaIn& in, Out& out, LoopInfo& lp) {
     }
     if (close == SIZE_MAX) return fail("missing ')' in 'for' header");
     StringView header = s.substr(open + 1, close - open - 1);
-    StringView body = trim(s.substr(close + 1));
-    if (body.empty()) return fail("missing loop body after '#pragma omp'");
+    rest = trim(s.substr(close + 1));
+    if (rest.empty()) return fail("missing loop body after '#pragma omp'");
     StringView parts[3];
     usize part_start = 0;
     int part = 0;
@@ -840,7 +940,6 @@ bool parse_for(const StatementPragmaIn& in, Out& out, LoopInfo& lp) {
     }
     if (part != 2) return fail("'for' header needs three clauses");
     parts[part] = trim(header.substr(part_start));
-
     Vec<Tok> init = lex(parts[0]);
     usize eq = SIZE_MAX;
     depth = 0;
@@ -866,28 +965,16 @@ bool parse_for(const StatementPragmaIn& in, Out& out, LoopInfo& lp) {
         if (c == '*' || c == '&' || c == '[' || c == ']' || c == '(' || c == ')' || c == ',' || c == '=' || c == ';')
             return fail("unsupported loop variable type '" + lp.type + "'");
     lp.start = String(trim(parts[0].substr(init[eq + 1].begin, init.back().end - init[eq + 1].begin)));
-
     Vec<Tok> cond = lex(parts[1]);
     if (cond.size() < 3 || cond[0].text != lp.var)
         return fail("canonical loop condition must start with '" + lp.var + "'");
     StringView op = cond[1].text;
-    if (op == "<") {
-        lp.cmp = 0;
-        lp.inclusive = false;
-    } else if (op == "<=") {
-        lp.cmp = 1;
-        lp.inclusive = true;
-    } else if (op == ">") {
-        lp.cmp = 2;
-        lp.inclusive = false;
-    } else if (op == ">=") {
-        lp.cmp = 3;
-        lp.inclusive = true;
-    } else {
-        return fail("canonical loop condition must use <, <=, > or >=");
-    }
+    if (op == "<") lp.cmp = 0, lp.inclusive = false;
+    else if (op == "<=") lp.cmp = 1, lp.inclusive = true;
+    else if (op == ">") lp.cmp = 2, lp.inclusive = false;
+    else if (op == ">=") lp.cmp = 3, lp.inclusive = true;
+    else return fail("canonical loop condition must use <, <=, > or >=");
     lp.limit = String(trim(parts[1].substr(cond[2].begin, cond.back().end - cond[2].begin)));
-
     Vec<Tok> incr = lex(parts[2]);
     if (incr.size() == 2) {
         if (incr[0].text == "++" && incr[1].text == lp.var) lp.step = "1";
@@ -902,95 +989,352 @@ bool parse_for(const StatementPragmaIn& in, Out& out, LoopInfo& lp) {
     } else {
         return fail("canonical loop increment must be ++i, i++, --i, i--, i += k or i -= k");
     }
-    lp.body = String(body);
     return true;
 }
 
-String op_tag(StringView op) {
-    if (op == "+") return "add";
-    if (op == "-") return "sub";
-    if (op == "*") return "mul";
-    if (op == "&") return "and";
-    if (op == "|") return "or";
-    if (op == "^") return "xor";
-    if (op == "&&") return "land";
-    if (op == "||") return "lor";
-    if (op == "min") return "min";
-    return "max";
+bool strip_wrapping_block(StringView& s) {
+    s = trim(s);
+    if (s.empty() || s[0] != '{') return false;
+    int depth = 0;
+    for (usize i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        if (c == '"' || c == '\'') {
+            char q = c;
+            ++i;
+            while (i < s.size()) {
+                if (s[i] == '\\' && i + 1 < s.size()) {
+                    i += 2;
+                    continue;
+                }
+                if (s[i] == q) break;
+                ++i;
+            }
+            continue;
+        }
+        if (c == '{') ++depth;
+        else if (c == '}' && --depth == 0) {
+            if (trim(s.substr(i + 1)).empty()) {
+                s = trim(s.substr(1, i - 1));
+                return true;
+            }
+            return false;
+        }
+    }
+    return false;
 }
 
-String red_type(const String& var) { return "::std::remove_reference_t<decltype(" + var + ")>"; }
+bool contains_ident(StringView s, const String& name) {
+    for (char c : s) (void)c;
+    Vec<Tok> t = lex(s);
+    for (const Tok& x : t)
+        if (x.text == StringView(name)) return true;
+    return false;
+}
 
-bool emit_loop(const StatementPragmaIn& in, const LoopInfo& lp, const Clauses& cl, bool parallel, Out& out) {
-    u64 site = pragma_site(in);
-    String code = "{ ";
-    if (parallel) {
-        String nt = cl.has_nt ? cl.nt : String("0");
-        String cond = cl.has_if ? cl.cond : String("true");
-        code += "int __omp_threads = ::omp::resolve_threads((" + nt + "), (" + cond + ")); ";
-        for (usize i = 0; i < cl.reductions.size(); ++i) {
-            const Reduction& r = cl.reductions[i];
-            String tag = op_tag(r.op);
-            for (const String& v : r.vars) {
-                String T = red_type(v);
-                code += "std::vector<" + T + "> __omp_red_" + num(i) + "_" + v + "(__omp_threads, ::omp::identity_" + tag
-                    + "<" + T + ">()); ";
+bool parse_for(const StatementPragmaIn& in, Out& out, LoopInfo& lp, int collapse, bool ordered) {
+    StringView rest = trim(in.statement);
+    for (int depth = 0; depth < collapse; ++depth) {
+        if (depth) strip_wrapping_block(rest);
+        LoopLevel lv;
+        StringView next;
+        String err;
+        if (!parse_one_loop(rest, lv, next, err)) return error_at(in, out, 0, err);
+        if (depth) {
+            for (int outer = 0; outer < depth; ++outer) {
+                const LoopLevel& o = lp.levels[outer];
+                if (contains_ident(lv.start, o.var) || contains_ident(lv.limit, o.var) || contains_ident(lv.step, o.var))
+                    return error_at(in, out, 0, "with 'collapse', inner loop bounds must not depend on outer loop variables");
             }
         }
+        lp.levels.push_back(std::move(lv));
+        rest = next;
     }
-    code += "long long __omp_first = (long long)(" + lp.start + "); ";
-    code += "long long __omp_limit = (long long)(" + lp.limit + "); ";
-    code += "long long __omp_step = (long long)(" + lp.step + "); ";
-    code += "long long __omp_count = ::omp::loop_count(__omp_first, __omp_limit, __omp_step, " + num(u64(lp.cmp)) + ", "
-        + (lp.inclusive ? "true" : "false") + "); ";
+    if (collapse > 1) {
+        while (strip_wrapping_block(rest)) {}
+        if (rest.starts_with("for") && (rest.size() == 3 || !is_alnum(rest[3])))
+            return error_at(in, out, 0, "collapse count is smaller than the number of nested loops");
+    }
+    lp.body = String(rest);
+    return true;
+}
+
+String type_of(const String& v) { return "__typeof__(" + v + ")"; }
+
+String ident_expr(const String& op, const String& v) {
+    String T = type_of(v);
+    if (op == "*") return "(( " + T + ")1)";
+    if (op == "&") return "(~(( " + T + ")0))";
+    if (op == "min") {
+        return "(((" + T + ")-1 < 0) ? ((" + T + ")((~0ULL) >> (sizeof(unsigned long long) * 8 - sizeof(" + T + ") * 8 + 1))) : ((" + T + ")(~0ULL)))";
+    }
+    if (op == "max") {
+        return "(((" + T + ")-1 < 0) ? (-((" + T + ")((~0ULL) >> (sizeof(unsigned long long) * 8 - sizeof(" + T + ") * 8 + 1))) - 1) : ((" + T + ")0))";
+    }
+    return "((" + T + ")0)";
+}
+
+String combine_stmt(const String& op, const String& var, const String& arr, const String& idx) {
+    String src = arr + "[" + idx + "]";
+    if (op == "+") return var + " = " + var + " + " + src + "; ";
+    if (op == "-") return var + " = " + var + " - " + src + "; ";
+    if (op == "*") return var + " = " + var + " * " + src + "; ";
+    if (op == "&") return var + " = " + var + " & " + src + "; ";
+    if (op == "|") return var + " = " + var + " | " + src + "; ";
+    if (op == "^") return var + " = " + var + " ^ " + src + "; ";
+    if (op == "&&") return var + " = (" + type_of(var) + ")(" + var + " && " + src + "); ";
+    if (op == "||") return var + " = (" + type_of(var) + ")(" + var + " || " + src + "); ";
+    if (op == "min") return "if (" + src + " < " + var + ") " + var + " = " + src + "; ";
+    return "if (" + var + " < " + src + ") " + var + " = " + src + "; ";
+}
+
+String emit_loop_code(const StatementPragmaIn& in, const LoopInfo& lp, const Clauses& cl, bool parallel, Out& out) {
+    u64 site = pragma_site(in);
+    String id = num(site);
+    String code = "{ ";
+    String auto_kw = in.cxx ? "auto" : "__auto_type";
+    String nt = cl.has_nt ? cl.nt : String("0");
+    String cond = cl.has_if ? cl.cond : String("1");
     String sched = num(u64(cl.sched));
     String chunk = cl.chunk.empty() ? String("0") : cl.chunk;
+    String body;
     if (parallel) {
-        code += "::omp::parallel_for(__omp_count, __omp_threads, " + sched + ", (" + chunk
-            + "), [&](long __omp_tid, long long __omp_lo, long long __omp_hi) { ";
-    } else {
-        code += "::omp::workshare_for(" + num(site) + "ull, __omp_count, " + sched + ", (" + chunk + "), "
-            + (cl.nowait ? "true" : "false") + ", [&](long __omp_tid, long long __omp_lo, long long __omp_hi) { ";
-    }
-    for (usize i = 0; i < cl.reductions.size(); ++i) {
-        const Reduction& r = cl.reductions[i];
-        for (const String& v : r.vars) code += "auto& " + v + " = __omp_red_" + num(i) + "_" + v + "[__omp_tid]; ";
-    }
-    code += "for (long long __omp_k = __omp_lo; __omp_k < __omp_hi; ++__omp_k) { ";
-    code += lp.type + " " + lp.var + " = (" + lp.type + ")(__omp_first + __omp_k * __omp_step); ";
-    code += lp.body + " } }); ";
-    if (parallel) {
-        for (usize i = 0; i < cl.reductions.size(); ++i) {
-            const Reduction& r = cl.reductions[i];
-            String tag = op_tag(r.op);
-            for (const String& v : r.vars) {
-                code += "for (int __omp_r = 0; __omp_r < __omp_threads; ++__omp_r) " + v + " = ::omp::combine_" + tag
-                    + "(" + v + ", __omp_red_" + num(i) + "_" + v + "[__omp_r]); ";
+        code += "int __omp_threads_" + id + " = __ftl_omp_resolve_threads((" + nt + "), (" + cond + ")); ";
+        for (usize i = 0; i < cl.reductions.size(); ++i)
+            for (const String& v : cl.reductions[i].vars) {
+                code += type_of(v) + " __omp_red_" + id + "_" + num(i) + "_" + v + "[__omp_threads_" + id + "]; ";
+                code += "for (int __omp_ri_" + id + " = 0; __omp_ri_" + id + " < __omp_threads_" + id
+                    + "; ++__omp_ri_" + id + ") __omp_red_" + id + "_" + num(i) + "_" + v + "[__omp_ri_" + id + "] = "
+                    + ident_expr(cl.reductions[i].op, v) + "; ";
             }
+    }
+    String pre;
+    for (usize i = 0; i < lp.levels.size(); ++i) {
+        const LoopLevel& lv = lp.levels[i];
+        pre += "long long __omp_first_" + id + "_" + num(i) + " = (long long)(" + lv.start + "); ";
+        pre += "long long __omp_limit_" + id + "_" + num(i) + " = (long long)(" + lv.limit + "); ";
+        pre += "long long __omp_step_" + id + "_" + num(i) + " = (long long)(" + lv.step + "); ";
+        pre += "long long __omp_count_" + id + "_" + num(i) + " = __ftl_omp_iterations(__omp_first_" + id + "_" + num(i)
+            + ", __omp_limit_" + id + "_" + num(i) + ", __omp_step_" + id + "_" + num(i) + ", " + num(u64(lv.cmp)) + ", "
+            + (lv.inclusive ? "1" : "0") + "); ";
+    }
+    String total = "__omp_count_" + id + "_0";
+    for (usize i = 1; i < lp.levels.size(); ++i) total += " * __omp_count_" + id + "_" + num(i);
+    String decls;
+    for (usize i = cl.reductions.size(); i-- > 0;)
+        for (const String& v : cl.reductions[i].vars)
+            decls += type_of(v) + " " + v + " = __omp_red_" + id + "_" + num(i) + "_" + v + "[__ftl_omp_thread_num()]; ";
+    String stores;
+    for (usize i = cl.reductions.size(); i-- > 0;)
+        for (const String& v : cl.reductions[i].vars)
+            stores += "__omp_red_" + id + "_" + num(i) + "_" + v + "[__ftl_omp_thread_num()] = " + v + "; ";
+    String loop_code;
+    loop_code += "struct __ftl_omp_loop __omp_l_" + id + "; ";
+    loop_code += "__ftl_omp_loop_schedule(&__omp_l_" + id + ", " + num(site) + "ull, " + sched + ", (" + chunk + "), "
+        + (cl.ordered ? "1" : "0") + ", " + (cl.nowait ? "1" : "0") + "); ";
+    loop_code += "__ftl_omp_loop_start(&__omp_l_" + id + ", " + total + "); ";
+    loop_code += "while (__ftl_omp_loop_next(&__omp_l_" + id + ")) { ";
+    loop_code += "for (long long __omp_k_" + id + " = __omp_l_" + id + ".begin; __omp_k_" + id + " < __omp_l_" + id
+        + ".end; ++__omp_k_" + id + ") { ";
+    if (lp.levels.size() == 1) {
+        const LoopLevel& lv = lp.levels[0];
+        loop_code += lv.type + " " + lv.var + " = (" + lv.type + ")(__omp_first_" + id + "_0 + __omp_k_" + id
+            + " * __omp_step_" + id + "_0); (void)" + lv.var + "; ";
+    } else {
+        loop_code += "long long __omp_r_" + id + " = __omp_k_" + id + "; ";
+        for (usize j = lp.levels.size(); j-- > 0;) {
+            loop_code += "long long __omp_idx_" + id + "_" + num(j) + " = __omp_r_" + id + " % __omp_count_" + id + "_"
+                + num(j) + "; __omp_r_" + id + " /= __omp_count_" + id + "_" + num(j) + "; ";
         }
+        for (usize j = 0; j < lp.levels.size(); ++j) {
+            const LoopLevel& lv = lp.levels[j];
+            loop_code += lv.type + " " + lv.var + " = (" + lv.type + ")(__omp_first_" + id + "_" + num(j) + " + __omp_idx_"
+                + id + "_" + num(j) + " * __omp_step_" + id + "_" + num(j) + "); (void)" + lv.var + "; ";
+        }
+    }
+    if (cl.ordered) loop_code += "__ftl_omp_iteration(&__omp_l_" + id + ", __omp_k_" + id + "); ";
+    loop_code += lp.body + " ";
+    if (cl.ordered) loop_code += "__ftl_omp_iteration_end(&__omp_l_" + id + "); ";
+    loop_code += "} } __ftl_omp_loop_end(&__omp_l_" + id + "); ";
+    if (parallel) {
+        code += pre;
+        code += auto_kw + " __omp_fn_" + id + " = " + (in.cxx ? "[&]() { " : "[&] { ");
+        code += decls;
+        code += loop_code;
+        code += stores;
+        code += "}; ";
+        code += "typedef __typeof__(__omp_fn_" + id + ") __omp_fn_" + id + "_t; ";
+        code += "__ftl_omp_run_team(__omp_threads_" + id + ", [](void* __omp_p_" + id + ") { (*((__omp_fn_" + id
+            + "_t*)__omp_p_" + id + "))(); }, &__omp_fn_" + id + "); ";
+        for (usize i = 0; i < cl.reductions.size(); ++i)
+            for (const String& v : cl.reductions[i].vars) {
+                code += "for (int __omp_r_" + id + " = 0; __omp_r_" + id + " < __omp_threads_" + id + "; ++__omp_r_" + id
+                    + ") " + combine_stmt(cl.reductions[i].op, v,
+                                           "__omp_red_" + id + "_" + num(i) + "_" + v, "__omp_r_" + id) + " ";
+            }
+    } else {
+        code += pre;
+        code += loop_code;
     }
     code += "}";
     out.code(code, 0);
+    return code;
+}
+
+bool emit_atomic(const StatementPragmaIn& in, const Clauses& cl, Out& out) {
+    StringView s = trim(in.statement);
+    Vec<Tok> t = lex(s);
+    if (!t.empty() && t.back().text == ";") t.pop_back();
+    auto err = [&](const String& msg) { return error_at(in, out, 0, msg); };
+    auto span = [&](usize a, usize b) { return String(trim(s.substr(t[a].begin, t[b].end - t[a].begin))); };
+    if (t.empty()) return err("empty statement after '#pragma omp atomic'");
+    if (cl.atom_mode == 1 || cl.atom_mode == 2) {
+        usize eq = SIZE_MAX;
+        int depth = 0;
+        for (usize i = 0; i < t.size(); ++i) {
+            const StringView x = t[i].text;
+            if (x == "(" || x == "[" || x == "{") ++depth;
+            else if (x == ")" || x == "]" || x == "}") --depth;
+            else if (x == "=" && depth == 0) { eq = i; break; }
+        }
+        if (eq == SIZE_MAX || eq == 0 || eq + 1 >= t.size())
+            return err(cl.atom_mode == 1 ? "'#pragma omp atomic read' expects 'var = atomic_var'"
+                                          : "'#pragma omp atomic write' expects 'atomic_var = value'");
+        String dst = span(0, eq - 1), src = span(eq + 1, t.size() - 1);
+        if (cl.atom_mode == 1) out.code(dst + " = __atomic_load_n(&(" + src + "), 5);", 0);
+        else out.code("__atomic_store_n(&(" + dst + "), (" + src + "), 5);", 0);
+        return true;
+    }
+    // Increment/decrement: postfix or prefix ++/--.
+    for (usize i = 0; i < t.size(); ++i) {
+        if (t[i].text != "++" && t[i].text != "--") continue;
+        String target;
+        if (i == 0) target = span(1, t.size() - 1);
+        else if (i + 1 == t.size()) target = span(0, i - 1);
+        else return err("this statement has no form that '#pragma omp atomic' allows");
+        if (target.empty()) return err("atomic operator needs an lvalue");
+        out.code("(void)__atomic_fetch_" + String(t[i].text == "++" ? "add" : "sub") + "(&(" + target + "), 1, 5);", 0);
+        return true;
+    }
+    // Compound assignment (target op= value), including subscript/member targets.
+    static constexpr const char* compound[] = {"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="};
+    for (usize i = 1; i < t.size(); ++i) {
+        bool is = false;
+        for (const char* c : compound) is |= t[i].text == StringView(c);
+        if (!is) continue;
+        String target = span(0, i - 1), value = span(i + 1, t.size() - 1);
+        if (target.empty() || value.empty()) return err("malformed atomic assignment");
+        const StringView op = t[i].text;
+        if (op == "+=" || op == "-=" || op == "&=" || op == "|=" || op == "^=") {
+            String fn = op == "+=" ? "add" : op == "-=" ? "sub" : op == "&=" ? "and" : op == "|=" ? "or" : "xor";
+            out.code("(void)__atomic_fetch_" + fn + "(&(" + target + "), (" + value + "), 5);", 0);
+        } else {
+            String bin = String(op.substr(0, 1));
+            String T = type_of(target);
+            out.code("{ " + T + "* __omp_a = &(" + target + "); " + T + " __omp_old = __atomic_load_n(__omp_a, 5), __omp_new; "
+                     "for (;;) { __omp_new = __omp_old " + bin + " (" + value + "); if (__atomic_compare_exchange_n(__omp_a, "
+                     "&__omp_old, __omp_new, 0, 5, 5)) break; } }", 0);
+        }
+        return true;
+    }
+    // Assignment update: atomic_var = expression, with the old value read atomically.
+    usize eq = SIZE_MAX;
+    int depth = 0;
+    for (usize i = 0; i < t.size(); ++i) {
+        const StringView x = t[i].text;
+        if (x == "(" || x == "[" || x == "{") ++depth;
+        else if (x == ")" || x == "]" || x == "}") --depth;
+        else if (x == "=" && depth == 0) { eq = i; break; }
+    }
+    if (eq != SIZE_MAX && eq > 0 && eq + 1 < t.size()) {
+        String target = span(0, eq - 1), rhs = span(eq + 1, t.size() - 1);
+        String T = type_of(target);
+        String r2;
+        for (usize k = eq + 1; k < t.size(); ++k) {
+            StringView x = t[k].text;
+            if (!r2.empty()) r2 += " ";
+            if (x == target) r2 += "__omp_old";
+            else r2 += String(s.substr(t[k].begin, t[k].end - t[k].begin));
+        }
+        out.code("{ " + T + "* __omp_a = &(" + target + "); " + T + " __omp_old = __atomic_load_n(__omp_a, 5), __omp_new; "
+                 "for (;;) { __omp_new = (" + T + ")(" + r2 + "); if (__atomic_compare_exchange_n(__omp_a, &__omp_old, "
+                 "__omp_new, 0, 5, 5)) break; } }", 0);
+        return true;
+    }
+    return err("this statement has no form that '#pragma omp atomic' allows");
+}
+
+bool extract_sections(const StatementPragmaIn& in, StringView stmt, Vec<String>& bodies, Out& out) {
+    StringView s = trim(stmt);
+    while (strip_wrapping_block(s)) {}
+    const String begin = "__ftl_omp_section_begin";
+    const String end = "__ftl_omp_section_end";
+    usize pos = 0;
+    while (pos < s.size()) {
+        usize b = s.find(begin, pos);
+        if (b == StringView::npos) break;
+        usize bq = s.find(';', b);
+        if (bq == StringView::npos) break;
+        usize e = s.find(end, bq + 1);
+        if (e == StringView::npos) {
+            error_at(in, out, 0, "'#pragma omp section' needs a matching section body");
+            return false;
+        }
+        StringView body = trim(s.substr(bq + 1, e - bq - 1));
+        if (!body.empty()) bodies.push_back(String(body));
+        usize eq = s.find(';', e);
+        pos = eq == StringView::npos ? s.size() : eq + 1;
+    }
+    if (bodies.empty()) {
+        error_at(in, out, 0, "'#pragma omp sections' needs at least one '#pragma omp section'");
+        return false;
+    }
     return true;
 }
 
-void statement_pragma(const StatementPragmaIn& in, Out& out) {
-    if (!in.cxx) {
-        error_at(in, out, 0, "the omp plugin supports C++ only");
-        return;
+void emit_sections(const StatementPragmaIn& in, const Vec<String>& bodies, const Clauses& cl, bool parallel, Out& out) {
+    u64 site = pragma_site(in);
+    String id = num(site);
+    String code = "{ ";
+    String auto_kw = in.cxx ? "auto" : "__auto_type";
+    String nt = cl.has_nt ? cl.nt : String("0");
+    String cond = cl.has_if ? cl.cond : String("1");
+    String inner;
+    inner += "long long __omp_tid_" + id + " = __ftl_omp_thread_num(); ";
+    inner += "struct __ftl_omp_loop __omp_l_" + id + "; ";
+    inner += "__ftl_omp_loop_schedule(&__omp_l_" + id + ", " + num(site) + "ull, 1, 1, 0, " + (cl.nowait ? "1" : "0") + "); ";
+    inner += "__ftl_omp_loop_start(&__omp_l_" + id + ", " + num(bodies.size()) + "); ";
+    inner += "while (__ftl_omp_loop_next(&__omp_l_" + id + ")) { ";
+    inner += "for (long long __omp_k_" + id + " = __omp_l_" + id + ".begin; __omp_k_" + id + " < __omp_l_" + id
+        + ".end; ++__omp_k_" + id + ") { switch (__omp_k_" + id + ") { ";
+    for (usize i = 0; i < bodies.size(); ++i)
+        inner += "case " + num(i) + ": { " + bodies[i] + " } break; ";
+    inner += "default: break; } } } __ftl_omp_loop_end(&__omp_l_" + id + "); ";
+    if (parallel) {
+        code += "int __omp_threads_" + id + " = __ftl_omp_resolve_threads((" + nt + "), (" + cond + ")); ";
+        code += auto_kw + " __omp_fn_" + id + " = " + (in.cxx ? "[&]() { " : "[&] { ") + inner + " }; ";
+        code += "typedef __typeof__(__omp_fn_" + id + ") __omp_fn_" + id + "_t; ";
+        code += "__ftl_omp_run_team(__omp_threads_" + id + ", [](void* __omp_p_" + id + ") { (*((__omp_fn_" + id
+            + "_t*)__omp_p_" + id + "))(); }, &__omp_fn_" + id + "); ";
+    } else {
+        code += inner;
     }
+    code += "}";
+    out.code(code, 0);
+}
+
+void statement_pragma(const StatementPragmaIn& in, Out& out) {
     Kind kind = Kind::Parallel;
     Clauses cl;
     String directive;
     if (!parse_directive(in, out, kind, cl, directive)) return;
     StringView stmt = trim(in.statement);
     if (kind == Kind::Barrier) {
-        out.code("::omp::barrier();", 0);
+        out.code("__ftl_omp_barrier();", 0);
         out.keep_statement = true;
         return;
     }
     if (kind == Kind::Flush) {
-        out.code("::omp::flush();", 0);
+        out.code("__ftl_omp_flush();", 0);
         out.keep_statement = true;
         return;
     }
@@ -998,40 +1342,57 @@ void statement_pragma(const StatementPragmaIn& in, Out& out) {
         out.keep_statement = true;
         return;
     }
+    if (kind == Kind::Ordered) {
+        out.code("__ftl_omp_ordered();", 0);
+        out.keep_statement = true;
+        return;
+    }
+    if (kind == Kind::Section) {
+        out.code("__ftl_omp_section_begin; " + String(stmt) + " __ftl_omp_section_end;", 0);
+        return;
+    }
+    if (kind == Kind::Sections || kind == Kind::ParallelSections) {
+        Vec<String> bodies;
+        if (!extract_sections(in, stmt, bodies, out)) return;
+        emit_sections(in, bodies, cl, kind == Kind::ParallelSections, out);
+        return;
+    }
     if (kind == Kind::ParallelFor || kind == Kind::For) {
         LoopInfo lp;
-        if (!parse_for(in, out, lp)) return;
-        emit_loop(in, lp, cl, kind == Kind::ParallelFor, out);
+        if (!parse_for(in, out, lp, cl.collapse, cl.ordered)) return;
+        emit_loop_code(in, lp, cl, kind == Kind::ParallelFor, out);
         return;
     }
     if (kind == Kind::Parallel) {
+        String id = num(pragma_site(in));
         String nt = cl.has_nt ? cl.nt : String("0");
-        String cond = cl.has_if ? cl.cond : String("true");
-        String code = "{ int __omp_threads = ::omp::resolve_threads((" + nt + "), (" + cond
-            + ")); ::omp::parallel_region(__omp_threads, [&]() ";
+        String cond = cl.has_if ? cl.cond : String("1");
+        String auto_kw = in.cxx ? "auto" : "__auto_type";
+        String code = "{ int __omp_threads_" + id + " = __ftl_omp_resolve_threads((" + nt + "), (" + cond + ")); ";
+        code += auto_kw + " __omp_fn_" + id + " = " + (in.cxx ? "[&]() " : "[&] ");
         if (!stmt.empty() && stmt[0] == '{') code += String(stmt);
         else code += "{ " + String(stmt) + " }";
-        code += "); }";
+        code += "; typedef __typeof__(__omp_fn_" + id + ") __omp_fn_" + id + "_t; ";
+        code += "__ftl_omp_run_team(__omp_threads_" + id + ", [](void* __omp_p_" + id + ") { (*((__omp_fn_" + id
+            + "_t*)__omp_p_" + id + "))(); }, &__omp_fn_" + id + "); }";
         out.code(code, 0);
         return;
     }
     if (kind == Kind::Critical) {
-        u64 site = pragma_site(in);
-        String code = "{ std::lock_guard<std::recursive_mutex> __omp_crit_" + num(site)
-            + "(::omp::critical_mutex()); " + String(stmt) + " }";
+        String id = num(pragma_site(in));
+        String name = cl.critical_name.empty() ? String("default") : cl.critical_name;
+        String code = "{ void* __omp_lock_" + id + " = __ftl_omp_critical_lock(\"" + name + "\"); __ftl_omp_mutex_lock(__omp_lock_"
+            + id + "); " + String(stmt) + " __ftl_omp_mutex_unlock(__omp_lock_" + id + "); }";
         out.code(code, 0);
         return;
     }
     if (kind == Kind::Atomic) {
-        u64 site = pragma_site(in);
-        String code = "{ std::lock_guard<std::recursive_mutex> __omp_atom_" + num(site)
-            + "(::omp::atomic_mutex()); " + String(stmt) + " }";
-        out.code(code, 0);
+        emit_atomic(in, cl, out);
         return;
     }
     if (kind == Kind::Single || kind == Kind::Master) {
-        String code = "{ if (::omp::thread_num() == 0) { " + String(stmt) + " } ";
-        if (kind == Kind::Single && !cl.nowait) code += "::omp::barrier(); ";
+        String code = "{ if (__ftl_omp_thread_num() == 0) { " + String(stmt) + " } ";
+        if (kind == Kind::Single && !cl.nowait) code += "__ftl_omp_barrier(); ";
         code += "}";
         out.code(code, 0);
         return;
@@ -1042,14 +1403,38 @@ const char* omp_header = R"OMP(#pragma once
 #ifndef _OPENMP
 #define _OPENMP 201511
 #endif
-inline int omp_get_thread_num();
-inline int omp_get_num_threads();
-inline int omp_get_max_threads();
-inline void omp_set_num_threads(int);
-inline int omp_get_num_procs();
-inline int omp_in_parallel();
-inline double omp_get_wtime();
-inline double omp_get_wtick();
+typedef struct { int __lock; } omp_lock_t;
+typedef struct { int __lock, __depth; const void* __owner; } omp_nest_lock_t;
+static inline int omp_get_thread_num(void) { return __ftl_omp_thread_num(); }
+static inline int omp_get_num_threads(void) { return __ftl_omp_team_size(); }
+static inline int omp_get_max_threads(void) { return __ftl_omp_max_threads(); }
+static inline void omp_set_num_threads(int n) { __ftl_omp_set_num_threads(n); }
+static inline int omp_get_num_procs(void) { return __ftl_omp_num_procs(); }
+static inline int omp_get_thread_limit(void) { return __ftl_omp_thread_limit(); }
+static inline int omp_in_parallel(void) { return __ftl_omp_in_parallel(); }
+static inline int omp_get_level(void) { return __ftl_omp_get_level(); }
+static inline int omp_get_active_level(void) { return __ftl_omp_get_active_level(); }
+static inline int omp_get_num_devices(void) { return 0; }
+static inline int omp_get_default_device(void) { return 0; }
+static inline void omp_set_default_device(int n) { (void)n; }
+static inline int omp_get_initial_device(void) { return 0; }
+static inline int omp_is_initial_device(void) { return 1; }
+static inline int omp_get_dynamic(void) { return 0; }
+static inline void omp_set_dynamic(int n) { (void)n; }
+static inline int omp_get_nested(void) { return 0; }
+static inline void omp_set_nested(int n) { (void)n; }
+static inline double omp_get_wtime(void) { return __ftl_omp_wtime(); }
+static inline double omp_get_wtick(void) { return __ftl_omp_wtick(); }
+static inline void omp_init_lock(omp_lock_t* l) { __ftl_omp_init_lock(&l->__lock); }
+static inline void omp_destroy_lock(omp_lock_t* l) { (void)l; }
+static inline void omp_set_lock(omp_lock_t* l) { __ftl_omp_spin_lock(&l->__lock); }
+static inline void omp_unset_lock(omp_lock_t* l) { __ftl_omp_spin_unlock(&l->__lock); }
+static inline int omp_test_lock(omp_lock_t* l) { return __ftl_omp_spin_trylock(&l->__lock); }
+static inline void omp_init_nest_lock(omp_nest_lock_t* l) { l->__lock = 0; l->__depth = 0; l->__owner = 0; }
+static inline void omp_destroy_nest_lock(omp_nest_lock_t* l) { (void)l; }
+static inline void omp_set_nest_lock(omp_nest_lock_t* l) { ++l->__depth; }
+static inline void omp_unset_nest_lock(omp_nest_lock_t* l) { --l->__depth; }
+static inline int omp_test_nest_lock(omp_nest_lock_t* l) { return ++l->__depth; }
 )OMP";
 
 void include_omp(const Plugin::IncludeIn& in, Plugin::IncludeOut& out) {
@@ -1079,5 +1464,5 @@ FTLC_PLUGIN({.name = "omp",
              .statement_pragma = Ftl::Plugins::Omp::statement_pragma,
              .include_prefixes = {"omp.h"},
              .include = Ftl::Plugins::Omp::include_omp,
-             .support_headers = {"thread", "mutex", "condition_variable", "vector", "limits", "type_traits",
-                                 "cstdlib", "atomic", "chrono"}});
+             .support_headers = {"pthread.h", "stdlib.h", "string.h", "unistd.h", "sched.h", "time.h"},
+             .support_headers_c = {"pthread.h", "stdlib.h", "string.h", "unistd.h", "sched.h", "time.h"}});

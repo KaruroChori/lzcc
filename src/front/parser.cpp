@@ -2529,7 +2529,8 @@ void apply_statement_pragmas(LexResult& lx, bool cxx) {
     for (usize i = 0; i + 3 < end; ++i)
         if (is_statement_pragma_marker(lx.tokens, i)) {
             any = true;
-            break;
+            if (lx.tokens[i + 2].str < lx.strings.size() && lx.strings[lx.tokens[i + 2].str].starts_with("omp"))
+                lx.openmp = true;
         }
     if (!any) return;
     transform_statement_pragmas(lx, 0, end, cxx);

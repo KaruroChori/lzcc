@@ -28,7 +28,7 @@ There is a testsuite inherited from a different fork and further developed at [K
 | **C++26 reflections** | Not fully complete yet, but enough to cover all of my projects using reflections |
 | **JIT** | Just in time generation on linux for arm64 and amd64! |
 | **Daemonized service** | Share a `lzcc` server in the background to speed up jobs on small files considerably |
-| **OpenMP pragmas (plugin)** | The default plugin build includes an OpenMP subset: parallel regions, worksharing, reductions, schedules, critical/atomic sections and runtime queries. |
+| **OpenMP pragmas (plugin)** | The default plugin build includes a C and C++ OpenMP subset: parallel regions, worksharing, sections, collapse/ordered loops, reductions, schedules, named critical/atomic sections and runtime queries. |
 | **Support for writing code in plugins** | Plugins can generate code. Check the [`fmt` interpolation example](./plugins/interp/example.cpp) to see what is possible. |
 | **Git includes (plugin)** | Fetch headers directly from git repositories: `#include <git:repo@ref#include/path.hpp>` with local caching; built as a plugin on the include-prefix hook. |
 | **C/C++ extensions** | C `defer` (ISO/IEC TS 25755), `constexpr` array elements in C static initializers |

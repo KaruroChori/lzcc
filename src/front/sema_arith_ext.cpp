@@ -1159,7 +1159,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
     if (cxx() && e->ty->is_class() && to->is_class() && e->ty->sd != to->sd
         && !is_base_of(to, e->ty, nullptr))
         if (Expr* c = class_conversion(e, to)) return c;
-    if (cxx() && is_captureless(e->ty) && to->kind == TypeKind::Ptr && to->base->kind == TypeKind::Func
+    if ((cxx() || lx_.openmp) && is_captureless(e->ty) && to->kind == TypeKind::Ptr && to->base->kind == TypeKind::Func
         && !to->mem_of) {
         if (!generic_lambdas_.contains(e->ty->sd) && !in_runtime()
             && none_of(methods_named(e->ty->sd, S_operator_call), [&](Func* m) { return func_has_type(m, to->base); })) {

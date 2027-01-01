@@ -318,6 +318,7 @@ struct LexResult {
     bool plugin_attr_lists = false;
     bool alloc_op = false;
     bool restrict_forms = false;
+    bool openmp = false;
     void (*providers)(void*, LexResult&, usize) = nullptr;
     void* providers_arg = nullptr;
     bool (*preprocessed)(void*, LexResult&, usize) = nullptr;
@@ -453,7 +454,7 @@ void lex_plugin_support(StringView text, Vec<Token>& toks, Vec<String>& strs);
 void lex_code(const StringView& code, SrcLoc at, LexResult& out, Vec<Token>& toks);
 void lex_source(const char* b, const char* e, SrcLoc at, LexResult& out, Vec<Token>& toks);
 void provider_support_tokens(const Plugin::Plugin* pl, SrcLoc at, LexResult& out, Vec<Token>& toks);
-void plugin_support_tokens(const Plugin::Plugin* pl, Vec<Token>& toks, Vec<String>& strs);
+void plugin_support_tokens(const Plugin::Plugin* pl, Vec<Token>& toks, Vec<String>& strs, bool cxx = true);
 void lex_c_runtime_extras(StringView runtime, LexResult& lx, Vec<Token>& dst);
 void lex_lazy_body(LexResult& lx, u32 idx, Vec<Token>& dst);
 void decode_lazy_tokens(LexResult& lx, const LexResult::LazySpan& sp, Vec<Token>& dst);

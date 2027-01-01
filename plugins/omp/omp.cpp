@@ -21,6 +21,8 @@ struct __ftl_omp_team {
     long long turn_next;
     int loop_count;
     void* bcast;
+    struct __ftl_omp_team* parent;
+    int level, active;
     struct __ftl_omp_slot loops[32];
 };
 struct __ftl_omp_loop {
@@ -37,7 +39,11 @@ struct __ftl_omp_state {
     int id, size, depth;
     int req_threads, dyn, kind;
     long long chunk;
+    int max_levels;
+    int anc_id[16];
+    int anc_size[16];
 };
+static struct __ftl_omp_state* __ftl_omp_state_get(void);
 static pthread_key_t __ftl_omp_key;
 static pthread_once_t __ftl_omp_once = PTHREAD_ONCE_INIT;
 static void __ftl_omp_state_free(void* p) { free(p); }
@@ -48,6 +54,7 @@ static struct __ftl_omp_state* __ftl_omp_state_get(void) {
     s = (struct __ftl_omp_state*)pthread_getspecific(__ftl_omp_key);
     if (!s) {
         s = (struct __ftl_omp_state*)calloc(1, sizeof(*s));
+        s->anc_size[0] = 1;
         pthread_setspecific(__ftl_omp_key, s);
     }
     return s;
@@ -65,6 +72,13 @@ static int __ftl_omp_env_int(const char* name) {
     if (n < 1) return 0;
     if (n > 256) n = 256;
     return (int)n;
+}
+static int __ftl_omp_env_max_active(void) {
+    int n = __ftl_omp_env_int("OMP_MAX_ACTIVE_LEVELS");
+    if (n > 0) return n > 16 ? 16 : n;
+    const char* v = getenv("OMP_NESTED");
+    if (v && (!strcmp(v, "1") || !strcmp(v, "true") || !strcmp(v, "TRUE"))) return 16;
+    return 1;
 }
 static int __ftl_omp_resolve_threads(int nt, int cond) {
     struct __ftl_omp_state* s = __ftl_omp_state_get();
@@ -97,6 +111,27 @@ struct __ftl_omp_run_ctx {
     void* ctx;
     struct __ftl_omp_team* team;
 };
+struct __ftl_omp_nested_arg {
+    void (*fn)(void*);
+    void* ctx;
+    struct __ftl_omp_team* team;
+    int id, size;
+    int anc_id[16];
+    int anc_size[16];
+};
+static void* __ftl_omp_nested_worker(void* p) {
+    struct __ftl_omp_nested_arg* a = (struct __ftl_omp_nested_arg*)p;
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    for (int i = 0; i < 16; ++i) s->anc_id[i] = a->anc_id[i], s->anc_size[i] = a->anc_size[i];
+    s->team = a->team, s->id = a->id, s->size = a->size;
+    if (a->team->level > 0 && a->team->level < 16) {
+        s->anc_id[a->team->level] = a->id;
+        s->anc_size[a->team->level] = a->size;
+    }
+    a->fn(a->ctx);
+    s->team = 0, s->id = 0, s->size = 0;
+    return 0;
+}
 struct __ftl_omp_pool {
     pthread_mutex_t mu;
     pthread_cond_t start_cv, done_cv;
@@ -150,14 +185,51 @@ static void* __ftl_omp_worker(void* arg) {
 void __ftl_omp_run_team(int requested, void (*fn)(void*), void* ctx) {
     struct __ftl_omp_state* s = __ftl_omp_state_get();
     if (requested < 1) requested = 1;
-    if (s->team || requested <= 1) {
+    if (requested > 256) requested = 256;
+    struct __ftl_omp_team* parent = s->team;
+    int parent_active = parent ? parent->active : 0;
+    int max_levels = s->max_levels > 0 ? s->max_levels : __ftl_omp_env_max_active();
+    int allowed = parent ? parent_active < max_levels : 1;
+    if (requested <= 1 || !allowed) {
         struct __ftl_omp_team one;
         struct __ftl_omp_team* old_team = s->team;
         int old_id = s->id, old_size = s->size;
-        one.n = 1;
+        one.n = 1, one.parent = parent, one.level = (parent ? parent->level : 0) + 1, one.active = parent_active;
         s->team = &one, s->id = 0, s->size = 1;
+        if (one.level < 16) s->anc_id[one.level] = 0, s->anc_size[one.level] = 1;
         fn(ctx);
         s->team = old_team, s->id = old_id, s->size = old_size;
+        return;
+    }
+    if (parent) {
+        struct __ftl_omp_team team;
+        team.n = requested, team.arrived = 0, team.gen = 0, team.loop_count = 0, team.turn_next = 0, team.bcast = 0;
+        team.parent = parent, team.level = parent->level + 1, team.active = parent_active + 1;
+        team.initialized = 1;
+        pthread_mutex_init(&team.mu, 0);
+        pthread_cond_init(&team.cv, 0);
+        struct __ftl_omp_nested_arg* args = (struct __ftl_omp_nested_arg*)calloc((size_t)requested, sizeof(*args));
+        pthread_t* threads = (pthread_t*)calloc((size_t)requested, sizeof(*threads));
+        int made = 0;
+        for (int i = 1; i < requested; ++i) {
+            args[i].fn = fn, args[i].ctx = ctx, args[i].team = &team, args[i].id = i, args[i].size = requested;
+            for (int j = 0; j < 16; ++j) args[i].anc_id[j] = s->anc_id[j], args[i].anc_size[j] = s->anc_size[j];
+            if (team.level < 16) args[i].anc_id[team.level] = i, args[i].anc_size[team.level] = requested;
+            if (pthread_create(&threads[i], 0, __ftl_omp_nested_worker, &args[i]) != 0) break;
+            ++made;
+        }
+        team.n = made + 1;
+        if (team.level < 16) s->anc_id[team.level] = 0, s->anc_size[team.level] = team.n;
+        struct __ftl_omp_team* old_team = s->team;
+        int old_id = s->id, old_size = s->size;
+        s->team = &team, s->id = 0, s->size = team.n;
+        fn(ctx);
+        for (int i = 1; i <= made; ++i) pthread_join(threads[i], 0);
+        s->team = old_team, s->id = old_id, s->size = old_size;
+        pthread_cond_destroy(&team.cv);
+        pthread_mutex_destroy(&team.mu);
+        free(threads);
+        free(args);
         return;
     }
     pthread_mutex_lock(&__ftl_omp_run_lock);
@@ -173,10 +245,12 @@ void __ftl_omp_run_team(int requested, void (*fn)(void*), void* ctx) {
     pthread_mutex_unlock(&p->mu);
     struct __ftl_omp_team team;
     team.n = actual, team.arrived = 0, team.gen = 0, team.loop_count = 0, team.turn_next = 0, team.bcast = 0;
+    team.parent = 0, team.level = 1, team.active = actual > 1 ? 1 : 0;
+    team.initialized = 1;
     pthread_mutex_init(&team.mu, 0);
     pthread_cond_init(&team.cv, 0);
-    team.initialized = 1;
-    struct __ftl_omp_run_ctx rc; rc.fn = fn; rc.ctx = ctx; rc.team = &team;
+    struct __ftl_omp_run_ctx rc;
+    rc.fn = fn, rc.ctx = ctx, rc.team = &team;
     if (actual > 1) {
         pthread_mutex_lock(&p->mu);
         p->fn = __ftl_omp_trampoline;
@@ -190,6 +264,7 @@ void __ftl_omp_run_team(int requested, void (*fn)(void*), void* ctx) {
     struct __ftl_omp_team* old_team = s->team;
     int old_id = s->id, old_size = s->size;
     s->team = &team, s->id = 0, s->size = actual;
+    s->anc_id[1] = 0, s->anc_size[1] = actual;
     fn(ctx);
     s->team = old_team, s->id = old_id, s->size = old_size;
     if (actual > 1) {
@@ -240,8 +315,14 @@ static void __ftl_omp_loop_schedule(struct __ftl_omp_loop* l, unsigned long long
     l->site = site, l->chunk = chunk;
     l->slot = 0, l->team = 0, l->ordered_at = 0;
     if (kind == 3) {
+        struct __ftl_omp_state* st = __ftl_omp_state_get();
         l->kind = 0;
-        __ftl_omp_schedule_env(&l->kind, &l->chunk);
+        if (st->kind) {
+            l->kind = st->kind - 1;
+            if (st->chunk > 0) l->chunk = st->chunk;
+        } else {
+            __ftl_omp_schedule_env(&l->kind, &l->chunk);
+        }
     } else if (kind == 4) {
         l->kind = 0;
     }
@@ -383,7 +464,10 @@ static int __ftl_omp_team_size(void) {
     struct __ftl_omp_state* s = __ftl_omp_state_get();
     return s->team && s->team->n > 1 ? s->team->n : 1;
 }
-static int __ftl_omp_in_parallel(void) { return __ftl_omp_state_get()->team != 0; }
+static int __ftl_omp_in_parallel(void) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    return s->team && s->team->active > 0;
+}
 static int __ftl_omp_max_threads(void) {
     struct __ftl_omp_state* s = __ftl_omp_state_get();
     if (s->req_threads > 0) return s->req_threads;
@@ -396,8 +480,53 @@ static int __ftl_omp_thread_limit(void) {
     int n = __ftl_omp_env_int("OMP_THREAD_LIMIT");
     return n > 0 ? n : 256;
 }
-static int __ftl_omp_get_level(void) { return __ftl_omp_in_parallel() ? 1 : 0; }
-static int __ftl_omp_get_active_level(void) { return __ftl_omp_in_parallel(); }
+static int __ftl_omp_get_level(void) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    return s->team ? s->team->level : 0;
+}
+static int __ftl_omp_get_active_level(void) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    return s->team ? s->team->active : 0;
+}
+static int __ftl_omp_max_active_levels(void) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    return s->max_levels > 0 ? s->max_levels : __ftl_omp_env_max_active();
+}
+static void __ftl_omp_set_max_active_levels(int n) {
+    __ftl_omp_state_get()->max_levels = n > 0 ? (n > 16 ? 16 : n) : 1;
+}
+static int __ftl_omp_get_nested(void) { return __ftl_omp_max_active_levels() > 1; }
+static void __ftl_omp_set_nested(int on) { __ftl_omp_set_max_active_levels(on ? 16 : 1); }
+static int __ftl_omp_ancestor_thread_num(int level) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    return level >= 0 && level < 16 && s->anc_size[level] > 0 ? s->anc_id[level] : -1;
+}
+static int __ftl_omp_ancestor_team_size(int level) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    return level >= 0 && level < 16 && s->anc_size[level] > 0 ? s->anc_size[level] : -1;
+}
+static int __ftl_omp_get_dynamic(void) { return 0; }
+static void __ftl_omp_set_dynamic(int n) { (void)n; }
+static int __ftl_omp_get_cancellation(void) { return 0; }
+static int __ftl_omp_in_final(void) { return 0; }
+static int __ftl_omp_num_teams(void) { return 1; }
+static int __ftl_omp_team_num(void) { return 0; }
+static int __ftl_omp_num_places(void) { return 0; }
+static int __ftl_omp_max_task_priority(void) { return 0; }
+static int __ftl_omp_proc_bind(void) { return 0; }
+static int __ftl_omp_get_schedule_kind(void) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    return s->kind ? s->kind - 1 : 0;
+}
+static long long __ftl_omp_get_schedule_chunk(void) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    return s->chunk > 0 ? s->chunk : 0;
+}
+static void __ftl_omp_set_schedule(int kind, long long chunk) {
+    struct __ftl_omp_state* s = __ftl_omp_state_get();
+    s->kind = kind >= 0 && kind < 5 ? kind + 1 : 0;
+    s->chunk = chunk > 0 ? chunk : 0;
+}
 static double __ftl_omp_wtime(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -1597,15 +1726,37 @@ static inline int omp_get_thread_limit(void) { return __ftl_omp_thread_limit(); 
 static inline int omp_in_parallel(void) { return __ftl_omp_in_parallel(); }
 static inline int omp_get_level(void) { return __ftl_omp_get_level(); }
 static inline int omp_get_active_level(void) { return __ftl_omp_get_active_level(); }
+static inline int omp_get_max_active_levels(void) { return __ftl_omp_max_active_levels(); }
+static inline void omp_set_max_active_levels(int n) { __ftl_omp_set_max_active_levels(n); }
+static inline int omp_get_supported_active_levels(void) { return 16; }
+static inline int omp_get_nested(void) { return __ftl_omp_get_nested(); }
+static inline void omp_set_nested(int n) { __ftl_omp_set_nested(n); }
+static inline int omp_get_ancestor_thread_num(int level) { return __ftl_omp_ancestor_thread_num(level); }
+static inline int omp_get_team_size(int level) { return __ftl_omp_ancestor_team_size(level); }
+static inline int omp_get_num_teams(void) { return __ftl_omp_num_teams(); }
+static inline int omp_get_team_num(void) { return __ftl_omp_team_num(); }
+static inline int omp_get_num_places(void) { return __ftl_omp_num_places(); }
+static inline int omp_get_cancellation(void) { return __ftl_omp_get_cancellation(); }
+static inline int omp_in_final(void) { return __ftl_omp_in_final(); }
+static inline int omp_get_max_task_priority(void) { return __ftl_omp_max_task_priority(); }
+static inline int omp_get_proc_bind(void) { return __ftl_omp_proc_bind(); }
 static inline int omp_get_num_devices(void) { return 0; }
 static inline int omp_get_default_device(void) { return 0; }
 static inline void omp_set_default_device(int n) { (void)n; }
 static inline int omp_get_initial_device(void) { return 0; }
 static inline int omp_is_initial_device(void) { return 1; }
-static inline int omp_get_dynamic(void) { return 0; }
-static inline void omp_set_dynamic(int n) { (void)n; }
-static inline int omp_get_nested(void) { return 0; }
-static inline void omp_set_nested(int n) { (void)n; }
+static inline int omp_get_dynamic(void) { return __ftl_omp_get_dynamic(); }
+static inline void omp_set_dynamic(int n) { __ftl_omp_set_dynamic(n); }
+typedef enum { omp_sched_static = 1, omp_sched_dynamic = 2, omp_sched_guided = 3, omp_sched_auto = 4 } omp_sched_t;
+static inline void omp_set_schedule(omp_sched_t k, int chunk) {
+    int kind = k == omp_sched_auto ? 4 : (int)k - 1;
+    __ftl_omp_set_schedule(kind, chunk);
+}
+static inline void omp_get_schedule(omp_sched_t* k, int* chunk) {
+    int kind = __ftl_omp_get_schedule_kind();
+    *k = kind == 4 ? omp_sched_auto : (omp_sched_t)(kind + 1);
+    *chunk = (int)__ftl_omp_get_schedule_chunk();
+}
 static inline double omp_get_wtime(void) { return __ftl_omp_wtime(); }
 static inline double omp_get_wtick(void) { return __ftl_omp_wtick(); }
 static inline void omp_init_lock(omp_lock_t* l) { __ftl_omp_init_lock(&l->__lock); }

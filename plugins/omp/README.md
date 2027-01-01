@@ -24,6 +24,9 @@
 - `collapse(n)` on canonical nested loops with independent bounds
 - `ordered` on loops
 - `reduction(op: var, ...)` on `parallel for` (`+`, `-`, `*`, `&`, `|`, `^`, `&&`, `||`, `min`, `max`)
+- `private`, `firstprivate`, `lastprivate` on parallel/worksharing constructs (scalar/trivial copies)
+- `linear(var[:step])` on loops
+- `copyprivate` on `single`
 
 Canonical loops declare an integer loop variable in the `for` initializer, use `<`, `<=`, `>`, or `>=`, and
 increment it with `++`, `--`, `+=`, or `-=`.
@@ -46,8 +49,7 @@ there is no libgomp dependency.
 
 - C and C++ are supported; device offload (`target`, `teams`, `distribute`) is not implemented.
 - Tasking (`task`, `taskwait`, `taskloop`, `taskgroup`) is not implemented.
-- Data clauses beyond reductions (`private`, `firstprivate`, `lastprivate`, `linear`, `copyin`,
-  `copyprivate`, `threadprivate`) are not implemented.
+- `copyin`/`threadprivate`, array sections, and full C++ non-trivial copy/destructor edge cases are not implemented.
 - Custom reductions and `declare reduction` are not implemented.
 - Nested parallel teams run serially; nested locks have basic behavior.
 - Parallel loop bodies must not `break` out of the loop or `return` from the enclosing function.

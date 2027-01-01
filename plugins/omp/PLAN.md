@@ -39,10 +39,10 @@ C/C++ lambda extension; this does not cover all C++ object/array or TLS cases.
 
 ## Phase 4 — Nested teams, scheduler and runtime API
 
-- [ ] Nested parallel teams and active-level controls (`OMP_NESTED`, `OMP_MAX_ACTIVE_LEVELS`)
-- [ ] Accurate level/ancestor/team-size queries
+- [x] Nested parallel teams and active-level controls (`OMP_NESTED`, `OMP_MAX_ACTIVE_LEVELS`) — temporary nested workers; persistent nested pools still pending
+- [x] Accurate level/active-level/ancestor/team-size queries (fixed 16-level table)
 - [ ] `OMP_DYNAMIC`, `OMP_WAIT_POLICY`, `OMP_STACKSIZE`, basic `OMP_PROC_BIND`/`OMP_PLACES`
-- [ ] `omp_set_schedule`/`omp_get_schedule`, remaining basic runtime queries
+- [x] `omp_set_schedule`/`omp_get_schedule` and basic runtime query wrappers
 - [ ] Complete lock/nest-lock API and scheduler tuning
 
 ## Phase 5 — Remaining directives/details

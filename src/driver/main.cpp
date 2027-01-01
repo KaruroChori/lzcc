@@ -4536,7 +4536,9 @@ int main_on_large_stack(int argc, char** argv) {
     argc = rsp_argc, argv = rsp_argv;
     StringView base_name = argv[0] ? StringView(argv[0]) : StringView("");
     if (usize slash = base_name.rfind('/'); slash != StringView::npos) base_name = base_name.substr(slash + 1);
-    bool invoked_lzcc = base_name.starts_with("lzcc");
+    StringView stem = base_name;
+    if (stem.ends_with(".exe")) stem = stem.substr(0, stem.size() - 4);
+    bool invoked_lzcc = stem.starts_with("lzcc") || stem.ends_with("-lzcc");
     if (invoked_lzcc) lzcc_cli_mode = true, cli_display_name = String(base_name.empty() ? "lzcc" : base_name);
     Vec<const char*> filtered;
     filtered.reserve(usize(argc));

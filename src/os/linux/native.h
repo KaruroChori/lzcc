@@ -228,9 +228,9 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
                 if (fn && fn->text_pos >= 0) {
                     fix(globals[i].symbol, globals[i].offset + r.offset, nat_abs64, {Text, fn->text_pos}, r.addend);
                 } else {
-                    if (!fn) fn = find_imported_function(r.func_name);
-                    if (!fn) fatal("native object: missing function address target '{}'", r.func_name);
-                    u32 sym = import_function_symbol(fn);
+                    const Function* imported = find_imported_function(r.func_name);
+                    u32 sym = imported ? import_function_symbol(imported)
+                                       : import_symbol(fn && !fn->link_name.empty() ? fn->link_name : r.func_name);
                     fix(globals[i].symbol, globals[i].offset + r.offset, nat_abs64, {sym, 0}, r.addend);
                 }
             } else if (r.global_index >= 0) {

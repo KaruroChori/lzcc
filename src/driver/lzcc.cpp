@@ -359,7 +359,6 @@ int lzcc_compile_unit(const String& src, const String& out, const Vec<String>& c
         String err2;
         int r2 = lzcc_run(mod, &err2);
         if (r2 == 0) { lzcc_print_err(err2); return 0; }
-        lzcc_print_err(err);
         lzcc_print_err(err2);
         return r2;
     }

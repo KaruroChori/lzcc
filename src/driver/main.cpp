@@ -225,7 +225,7 @@ struct LinkFlags {
     bool signed_zeros = true;
     bool no_math_errno = false;
     bool no_trapping_math = false;
-    u8 fp_contract = 1;
+    u8 fp_contract = 2;
     bool unsigned_char = !Ftl::arch_info.char_signed;
     bool debug = false;
     bool ssp = false, ssp_strong = false, ssp_all = false;
@@ -389,6 +389,8 @@ struct Options {
     bool user_deps = false;
     bool dep_phony = false;
     u8 strict_ansi = 0;
+    bool fp_contract_explicit = false;
+    bool fp_contract_fast = false;
     bool emit_ir = false;
     String emit_function;
     bool native_libc = false;
@@ -400,6 +402,12 @@ struct Options {
     bool plugin_trace = false;
     enum class Pgo : u8 { None, Generate, Use } pgo = Pgo::None;
 };
+
+u8 effective_fp_contract(const Options& opt, bool cxx) {
+    if (opt.fp_contract_explicit) return opt.link.fp_contract;
+    if (opt.fp_contract_fast) return 2;
+    return cxx || !(opt.strict_ansi & 1) ? 2 : 0;
+}
 
 static void wasm_link_options(Options& o, const String& a, Vec<String>& warnings) {
     Vec<String> w;
@@ -1259,7 +1267,7 @@ Options parse_args(int argc, char** argv) {
             bool on = a == "-ffast-math";
             o.link.finite_math = on, o.link.associative_math = on, o.link.reciprocal_math = on;
             o.link.signed_zeros = !on, o.link.no_math_errno = on, o.link.no_trapping_math = on;
-            o.link.fp_contract = on ? 2 : 1;
+            o.fp_contract_fast = on;
             if (on) o.link.rounding_math = false;
         } else if (a == "-ffinite-math-only" || a == "-fno-finite-math-only") {
             o.link.finite_math = a == "-ffinite-math-only";
@@ -1273,6 +1281,7 @@ Options parse_args(int argc, char** argv) {
             bool on = a == "-funsafe-math-optimizations";
             o.link.associative_math = on, o.link.reciprocal_math = on;
             o.link.signed_zeros = !on, o.link.no_trapping_math = on;
+            o.fp_contract_fast = on;
         } else if (a == "-fmath-errno" || a == "-fno-math-errno") {
             o.link.no_math_errno = a == "-fno-math-errno";
         } else if (a == "-ftrapping-math" || a == "-fno-trapping-math") {
@@ -1283,6 +1292,7 @@ Options parse_args(int argc, char** argv) {
             else if (v == "on") o.link.fp_contract = 1;
             else if (v == "fast" || v == "fast-honor-pragmas") o.link.fp_contract = 2;
             else option_error("'%s': expected off, on or fast", a.c_str());
+            o.fp_contract_explicit = true;
         }
         else if (f_switch("exceptions", o.link.exceptions) || f_switch("rtti", o.link.rtti)
                  || f_switch("strict-aliasing", o.link.strict_aliasing)
@@ -2581,6 +2591,7 @@ String absolute_spelling(const String& p) {
     u.opt_level = opt.opt_level;
     u.isa = opt.isa;
     u.link = opt.link;
+    u.link.fp_contract = effective_fp_contract(opt, u.cxx);
     return u;
 }
 
@@ -3579,7 +3590,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                                    &LinkFlags::no_trapping_math, &LinkFlags::unsigned_char, &LinkFlags::common})
             opt.link.*l = LinkFlags{}.*l;
         bool any_cxx26 = false, any_reflection = false;
-        opt.link.fp_contract = LinkFlags{}.fp_contract;
+        bool any_fp_contract = false, any_fp_contract_off = false;
+        u8 max_fp_contract = 0;
         for (Unit& u : *units) {
             auto name = [](const Unit& v) { return (v.shown.empty() ? v.path : v.shown).c_str(); };
             if (u.link.unsigned_char != (*units)[0].link.unsigned_char)
@@ -3601,9 +3613,13 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             Ftl::lex_options.contracts = max(Ftl::lex_options.contracts, u.contracts);
             for (const LinkFlagField& f : link_flag_fields)
                 if (u.link.*f.flag != LinkFlags{}.*f.flag) opt.link.*f.flag = u.link.*f.flag;
-            if (u.link.fp_contract != LinkFlags{}.fp_contract)
-                opt.link.fp_contract = u.link.fp_contract ? max(opt.link.fp_contract, u.link.fp_contract) : 0;
+            any_fp_contract = true;
+            any_fp_contract_off |= u.link.fp_contract == 0;
+            max_fp_contract = max(max_fp_contract, u.link.fp_contract);
         }
+        opt.link.fp_contract = !any_fp_contract ? LinkFlags{}.fp_contract
+                              : any_fp_contract_off ? 0
+                                                    : max_fp_contract;
         opt.link.exceptions = opt.link.rtti = true;   // (only macros: each file's own predefs undefine them)
 
         if (opt.no_glibc_bridge) opt.link.glibc_bridge = false;
@@ -3669,10 +3685,12 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         opt.input = "<ftlc runtime>";
         Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.reflection = false;
         Ftl::lex_options.contracts = opt.contracts;
+        opt.link.fp_contract = effective_fp_contract(opt, true);
         code_flags(opt);
         cxx = true;
     } else {
         cxx = input_lang(opt, opt.input) == Options::Lang::Cxx;
+        opt.link.fp_contract = effective_fp_contract(opt, cxx);
         if (!units && cxx && opt.cxx26 && opt.reflection) opt.predefs.insert(0, meta_compat_predefs());
         Ftl::lex_options.reflection = opt.reflection;
         if (opt.strict_ansi & (cxx ? 2 : 1)) opt.predefs.insert(0, "#define __STRICT_ANSI__ 1\n");

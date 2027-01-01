@@ -303,7 +303,7 @@ struct Fold {
     enum Kind : u8 {
         None = 0,         Remat = 1,        Address = 2,      Fused = 3,        ScaledIndex = 4,
         TestImm = 5,      BtShift = 6,      LoadOperand = 7,  MulHiExt = 8,     Rmw = 9,
-        MaskTest = 12,    LeaAdd = 13,      FmaNeg = 14,      AndnNot = 15,     BlsOperand = 16,
+        FmaSub = 11,      MaskTest = 12,    LeaAdd = 13,      FmaNeg = 14,      AndnNot = 15,     BlsOperand = 16,
         SplitCond = 17,   BtTest = 18,      ShiftCount = 19,  LowBits = 20,     ByteSplat = 21,
         Rol16Ext = 22,    TestCond = 23,    LeaScaled = 24,   ByteSwap16 = 25,  BzhiMask = 26,
         BsrXor = 27,      TestReg = 28,     PTestFlags = 29,  Anchored = 30,
@@ -1091,17 +1091,21 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (opt_ && seen(Op::FFma))
             for (Block* b : f_.blocks)
                 for (Inst* i : b->insts) {
-                    if (i->op != Op::FFma || (i->ty != Ty::F64 && i->ty != Ty::F32) || skip_[i->id]
-                        || i->ops[0] == i->ops[1])
+                    if (i->op != Op::FFma || (i->ty != Ty::F64 && i->ty != Ty::F32) || skip_[i->id])
                         continue;
-                    for (int k = 0; k < 2; ++k) {
-                        Inst* n = i->ops[k];
-                        if (n->op == Op::FNeg && n->ty == i->ty && !skip_[n->id] && uses_[n->id].size() == 1
-                            && i->ops[2] != n && !skip_[n->ops[0]->id]) {
-                            skip_[n->id] = Fold::FmaNeg;
-                            break;
+                    if (i->ops[0] != i->ops[1])
+                        for (int k = 0; k < 2; ++k) {
+                            Inst* n = i->ops[k];
+                            if (n->op == Op::FNeg && n->ty == i->ty && !skip_[n->id] && uses_[n->id].size() == 1
+                                && i->ops[2] != n && !skip_[n->ops[0]->id]) {
+                                skip_[n->id] = Fold::FmaNeg;
+                                break;
+                            }
                         }
-                    }
+                    Inst* n = i->ops[2];
+                    if (n->op == Op::FNeg && n->ty == i->ty && !skip_[n->id] && uses_[n->id].size() == 1
+                        && i->ops[0] != n && i->ops[1] != n && !skip_[n->ops[0]->id])
+                        skip_[n->id] = Fold::FmaSub;
                 }
         if (opt_ && seen(Op::Clz))
             for (Inst* i : insts_of(f_)) {
@@ -7846,10 +7850,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 }
                 Inst* x = i->ops[0];
                 Inst* y = i->ops[1];
-                bool neg = false;
+                Inst* z = i->ops[2];
+                bool neg = false, sub = false;
                 bool sd = i->ty == Ty::F64;
                 if (skip_[x->id] == Fold::FmaNeg) x = x->ops[0], neg = true;
                 else if (skip_[y->id] == Fold::FmaNeg) y = y->ops[0], neg = true;
+                if (skip_[z->id] == Fold::FmaSub) z = z->ops[0], sub = true;
                 auto in_mem = [&](Inst* v, MemRef& out) {
                     if (in_reg(v)) return false;
                     if (in_memory(v, out)) return true;
@@ -7860,20 +7866,19 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 MemRef ym;
                 if (!in_reg(x) && (in_reg(y) || !in_mem(y, ym))) swap(x, y);
                 Reg d = dest(i, XS);
-                Inst* z = i->ops[2];
                 if (!is_xs(d) && x != y && (held_in(x, d) || held_in(y, d)) && !held_in(z, d)) {
                     Inst* other = held_in(x, d) ? y : x;
                     Reg orr = get_xmm(other, XTmp);
                     MemRef zm;
-                    u8 op = neg ? 0xAD : 0xA9;
+                    u8 op = u8((neg ? 0xAD : 0xA9) + (sub ? 2 : 0));
                     if (in_mem(z, zm)) with_mem(zm, [&](const Mem& m) { a_.fma_sd_rm(op, d, orr, m, sd); });
                     else a_.fma_sd_rr(op, d, orr, get_xmm(z, XS), sd);
                     return finish(i, d);
                 }
                 Reg acc = held_in(x, d) || held_in(y, d) ? xs() : d;
-                move_to(acc, i->ops[2]);
+                move_to(acc, z);
                 Reg xr = get_xmm(x, XTmp);
-                u8 op = neg ? 0xBD : 0xB9;
+                u8 op = u8((neg ? 0xBD : 0xB9) + (sub ? 2 : 0));
                 if (in_mem(y, ym)) with_mem(ym, [&](const Mem& m) { a_.fma_sd_rm(op, acc, xr, m, sd); });
                 else if (in_reg(y) || in_reg(x)) a_.fma_sd_rr(op, acc, xr, get_xmm(y, XTmp), sd);
                 else fatal("internal: fma operands");

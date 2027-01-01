@@ -757,7 +757,8 @@ bool contract_fp_fma(const Module& m, Function& f) {
             }
             if (!mul || other == mul || mul->ops.size() != 2) continue;
             auto loop_carried = [](const Inst* x) {
-                return x->op == Op::Phi || (x->op == Op::FRound32 && !x->ops.empty() && x->ops[0]->op == Op::Phi);
+                return x->op == Op::Phi || (x->op == Op::FRound32 && !x->ops.empty() && x->ops[0]->op == Op::Phi)
+                    || (x->op == Op::Load && base_offset(x->ops[0], false).base->op == Op::Alloca);
             };
             if (loop_carried(other)) continue;
             if (i->op == Op::FSub) {

@@ -122,6 +122,131 @@ void __ftl_callback_enter(void) {
 void* __darwin_dlopen(const char*, int); void* __darwin_dlsym(void*, const char*); int __darwin_dlclose(void*);
 char* __darwin_dlerror(void); int __darwin_dladdr(const void*, void*);
 void* dlopen(const char* file, int mode) {
+  __ftl_dl_opened = 1;
+  return __darwin_dlopen(file, (mode & 3) | (mode & 0x100 ? 8 : 4) | (mode & 4 ? 0x10 : 0) | (mode & 0x1000 ? 0x80 : 0));
+}
+void* dlsym(void* handle, const char* name) { return __darwin_dlsym(handle ? handle : (void*)-2L, name); }
+int dlclose(void* handle) { return __darwin_dlclose(handle); }
+char* dlerror(void) { return __darwin_dlerror(); }
+int dladdr(const void* addr, Dl_info* info) { return __darwin_dladdr(addr, info); }
+#elif defined(__ftl_windows__)
+void* __k32_LoadLibraryExW(const __ftl_u16*, void*, unsigned); void* __k32_GetProcAddress(void*, const char*);
+int __k32_FreeLibrary(void*); int __k32_GetModuleHandleExW(unsigned, const __ftl_u16*, void**);
+unsigned __k32_FormatMessageW(unsigned, const void*, unsigned, unsigned, __ftl_u16*, unsigned, void*);
+int __k32_K32EnumProcessModules(void*, void**, unsigned, unsigned*); int __k32_SetThreadErrorMode(unsigned, unsigned*);
+static long __ftl_win_path(long d, long path, __ftl_u16* w);
+static int __ftl_win_wide(const char* s, __ftl_u16* w, int n);
+static int __ftl_win_utf8(const __ftl_u16* w, int wn, char* s, int n);
+static __thread char __ftl_dl_text[1024];
+static __thread int __ftl_dl_failed;
+__attribute__((cold)) static int __ftl_dl_put(int at, int end, const char* s) {
+  for (const unsigned char* u = (const unsigned char*)s; *u;) {
+    int n = *u < 0xc0 ? 1 : *u < 0xe0 ? 2 : *u < 0xf0 ? 3 : 4;
+    for (int i = 1; i < n; i++)
+      if (!u[i]) n = i;
+    if (at + n > end) break;
+    while (n--) __ftl_dl_text[at++] = (char)*u++;
+  }
+  return __ftl_dl_text[at] = 0, at;
+}
+__attribute__((cold)) static int __ftl_dl_put_wide(int at, int end, const __ftl_u16* w, unsigned n) {
+  for (unsigned i = 0; i < n; i++) {
+    unsigned c = w[i];
+    if (c >= 0xd800 && c < 0xdc00 && i + 1 < n && w[i + 1] >= 0xdc00 && w[i + 1] < 0xe000) c = 0x10000 + ((c - 0xd800) << 10) + (w[++i] - 0xdc00);
+    else if (c >= 0xd800 && c < 0xe000) c = 0xfffd;
+    int k = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    if (at + k > end) break;
+    if (k == 1) __ftl_dl_text[at++] = (char)c;
+    else {
+      __ftl_dl_text[at++] = (char)((k == 2 ? 0xc0 : k == 3 ? 0xe0 : 0xf0) | (c >> (6 * (k - 1))));
+      for (int j = k - 2; j >= 0; j--) __ftl_dl_text[at++] = (char)(0x80 | ((c >> (6 * j)) & 0x3f));
+    }
+  }
+  return __ftl_dl_text[at] = 0, at;
+}
+__attribute__((noinline, cold)) static void* __ftl_dl_fail_as(const char* what, const char* text) {
+  int end = (int)sizeof __ftl_dl_text - 1, at = __ftl_dl_put(0, 300, what ? what : "");
+  if (text) __ftl_dl_put(__ftl_dl_put(at, end, ": "), end, text);
+  else {
+    unsigned e = __k32_GetLastError();
+    __ftl_u16 w[1024];
+    unsigned n = __k32_FormatMessageW(0x12ff, 0, e, 0, w, 1024, 0);
+    while (n && w[n - 1] <= ' ') n--;
+    char num[32];
+    snprintf(num, sizeof num, ": error %u%s", e, n ? ": " : "");
+    __ftl_dl_put_wide(__ftl_dl_put(at, end, num), end, w, n);
+  }
+  __ftl_dl_failed = 1;
+  return 0;
+}
+static void* __ftl_dl_fail(const char* what) { return __ftl_dl_fail_as(what, 0); }
+void* dlopen(const char* file, int mode) {
+  void* h = 0;
+  if (!file) return __k32_GetModuleHandleExW(0, 0, &h) ? h : __ftl_dl_fail("dlopen");
+  __ftl_u16 w[2100];
+  int path = strchr(file, '/') || strchr(file, '\\');
+  if (path) {
+    __ftl_u16 full[2100];
+    long r = __ftl_win_path(-100, (long)file, full);
+    if (r) return __ftl_dl_fail_as(file, r == -36 ? "the path is too long" : "the path is not valid");
+    unsigned k = __k32_GetFullPathNameW(full, 2100 - 4, w + 4, 0);
+    if (!k) return __ftl_dl_fail(file);
+    if (k >= 2100 - 4) return __ftl_dl_fail_as(file, "the path is too long");
+    int verbatim = w[4] == '\\' && w[5] == '\\' && (w[6] == '?' || w[6] == '.') && w[7] == '\\';
+    if (k < 260 || verbatim)
+      for (unsigned i = 0; i <= k; i++) w[i] = w[i + 4];
+    else if (w[4] == '\\' && w[5] == '\\') {
+      if (k + 7 >= 2100) return __ftl_dl_fail_as(file, "the path is too long");
+      for (unsigned i = k + 4; i >= 6; i--) w[i + 2] = w[i];
+      const char* unc = "\\\\?\\UNC\\";
+      for (int i = 0; i < 8; i++) w[i] = (__ftl_u16)unc[i];
+    } else w[0] = w[1] = w[3] = '\\', w[2] = '?';
+  } else if (__ftl_win_wide(file, w, 2100) <= 0) return __ftl_dl_fail(file);
+  if (mode & 4) return __k32_GetModuleHandleExW(0, w, &h) ? h : __ftl_dl_fail(file);
+  unsigned was;
+  __k32_SetThreadErrorMode(1, &was);
+  h = __k32_LoadLibraryExW(w, 0, path ? 8 : 0x1000);
+  if (!h) __ftl_dl_fail(file);
+  __k32_SetThreadErrorMode(was, 0);
+  return h;
+}
+void* dlsym(void* handle, const char* name) {
+  void* f = 0;
+  if (handle && handle != (void*)-1L) f = __k32_GetProcAddress(handle, name);
+  else {
+    void* all[512];
+    unsigned n = 0;
+    if (!__k32_K32EnumProcessModules((void*)-1L, all, sizeof all, &n)) return __ftl_dl_fail(name);
+    for (unsigned k = 0; !f && k < n / 8 && k < 512; k++) f = __k32_GetProcAddress(all[k], name);
+  }
+  return f ? f : __ftl_dl_fail(name);
+}
+int dlclose(void* handle) { return __k32_FreeLibrary(handle) ? 0 : (__ftl_dl_fail("dlclose"), -1); }
+char* dlerror(void) {
+  int failed = __ftl_dl_failed;
+  __ftl_dl_failed = 0;
+  return failed ? __ftl_dl_text : 0;
+}
+int dladdr(const void* addr, Dl_info* info) {
+  static __thread char file[1024];
+  __ftl_u16 w[1024];
+  void* h;
+  if (!__k32_GetModuleHandleExW(6, (const __ftl_u16*)addr, &h) || !__k32_GetModuleFileNameW(h, w, 1024)) return 0;
+  if (__ftl_win_utf8(w, -1, file, sizeof file) <= 0) return 0;
+  return *info = (Dl_info){file, h, 0, 0}, 1;
+}
+#else
+static int __ftl_dl_failed;
+//@cuda
+void* (*__ftl_dl_own)(const char* file, const char* name) = 0;
+static int __ftl_dl_is_own(void* handle) { return __ftl_dl_own && handle && handle == __ftl_dl_own("libcuda.so.1", 0); }
+//@end-cuda
+void* __ftl_glibc_bridge_open(const char* file, int mode); void* __ftl_glibc_bridge_sym(void* handle, const char* name);
+int __ftl_glibc_bridge_close(void* handle); char* __ftl_glibc_bridge_error(void);
+int __ftl_glibc_bridge_addr(const void* addr, void* info);
+void* __ftl_libc_dlopen(const char*, int); void* __ftl_libc_dlsym(void*, const char*);
+int __ftl_libc_dlclose(void*); char* __ftl_libc_dlerror(void);
+void* dlopen(const char* file, int mode) {
   if (__builtin_ftl_native_object()) return __ftl_libc_dlopen(file, mode);
 //@cuda
   void* r = __ftl_dl_own ? __ftl_dl_own(file, 0) : 0;

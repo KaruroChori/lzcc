@@ -20,6 +20,12 @@ option("embed-compression")
     set_description("Compress embedded runtime sources and library image (smaller binary, slower startup)")
 option_end()
 
+option("legacy-math")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Use the legacy pre-0.6.3 math implementation instead of the default 0.6.3 math library")
+option_end()
+
 local function helpers(os, io, path, hash, option, try, catch)
     local projectdir = os.projectdir()
     local builddir = "build/xmake"
@@ -323,9 +329,11 @@ local function helpers(os, io, path, hash, option, try, catch)
         local plugin_desc = plugin_description(files)
         local compress = config_value("embed-compression", false)
         local embed_flags = compress and {"--compress-embedded"} or {}
+        local legacy_math = config_value("legacy-math", false)
+        local order_flags = legacy_math and {"--runtime-order", "order-legacy-math.txt"} or {}
         local signature = tree_signature({"src/**", "plugins/**"},
             host_signature(host_cxx) .. "\nhost=" .. host .. "\nplugins=" .. plugin_desc ..
-            "\nembed-compression=" .. tostring(compress))
+            "\nembed-compression=" .. tostring(compress) .. "\nlegacy-math=" .. tostring(legacy_math))
         local stage2 = absolute(builddir .. "/stage2")
         local expected = {
             stage2,
@@ -393,7 +401,7 @@ local function helpers(os, io, path, hash, option, try, catch)
                 "-std=c++23", "-O3", "src/tools/mkembed.cpp", "-o", mkembed
             }, {curdir = top})
         end
-        os.execv(mkembed, join_args(embed_flags, runtime_flags, {"src", builddir .. "/gen"}), {curdir = top})
+        os.execv(mkembed, join_args(embed_flags, runtime_flags, order_flags, {"src", builddir .. "/gen"}), {curdir = top})
 
         if seed then
             os.execv(seed, {
@@ -519,9 +527,11 @@ local function helpers(os, io, path, hash, option, try, catch)
         local plugin_desc = plugin_description(files)
         local compress = config_value("embed-compression", false)
         local embed_flags = compress and {"--compress-embedded"} or {}
+        local legacy_math = config_value("legacy-math", false)
+        local order_flags = legacy_math and {"--runtime-order", "order-legacy-math.txt"} or {}
         local signature = tree_signature({"src/**", "plugins/**"},
             host_signature(host_cxx) .. "\ntarget=" .. triple .. "\nplugins=" .. plugin_desc ..
-            "\nembed-compression=" .. tostring(compress))
+            "\nembed-compression=" .. tostring(compress) .. "\nlegacy-math=" .. tostring(legacy_math))
         local fresh = os.isfile(stamp) and io.readfile(stamp) == signature and os.isfile(output)
         if fresh and not option.get("rebuild") then
             ensure_alias(path.directory(output), "ftl-lzcc", "lzcc")
@@ -538,7 +548,7 @@ local function helpers(os, io, path, hash, option, try, catch)
         local flags = {"-std=c++23", "-O3", "-Wall", "-Wextra", "-Wno-unused-parameter"}
         local mkembed = absolute(builddir .. "/mkembed")
         local mkimage = tdir .. "/mkimage"
-        os.execv(mkembed, join_args(embed_flags, runtime_flags, {"src", gen, meta.short}), {curdir = top})
+        os.execv(mkembed, join_args(embed_flags, runtime_flags, order_flags, {"src", gen, meta.short}), {curdir = top})
         os.execv(stage2, join_args(flags, defines, {"-Isrc", "-I" .. gen, "src/tools/mkimage.cpp", "-o", mkimage}),
             {curdir = top})
         os.execv(mkimage, join_args(embed_flags, {gen .. "/libimage.bin", gen .. "/libimage_embed.cpp"}),
@@ -562,8 +572,11 @@ local function helpers(os, io, path, hash, option, try, catch)
         local gen = tdir .. "/gen"
         local stamp = absolute(tdir .. "/build.stamp")
         local plugin_desc = plugin_description(files)
+        local legacy_math = config_value("legacy-math", false)
+        local order_flags = legacy_math and {"--runtime-order", "order-legacy-math.txt"} or {}
         local signature = tree_signature({"src/**", "plugins/**"},
-            host_signature(host_cxx) .. "\ntarget=" .. triple .. "\nplugins=" .. plugin_desc .. "\ncuda=1")
+            host_signature(host_cxx) .. "\ntarget=" .. triple .. "\nplugins=" .. plugin_desc ..
+            "\ncuda=1\nlegacy-math=" .. tostring(legacy_math))
         if os.isfile(stamp) and io.readfile(stamp) == signature and os.isfile(output) and not option.get("rebuild") then
             ensure_alias(path.directory(output), "ftl-lzcc", "lzcc")
             log("compiler for " .. triple .. " is up to date")
@@ -581,7 +594,7 @@ local function helpers(os, io, path, hash, option, try, catch)
         local mkimage = tdir .. "/mkimage-cuda"
         os.execv(stage2, join_args({"--driver=ftlc", "-std=c++23", "-O3"}, cuda_flags,
             {"src/tools/mkembed.cpp", "-o", mkembed}), {curdir = top})
-        os.execv(mkembed, join_args(runtime_flags, {"src", gen}), {curdir = top})
+        os.execv(mkembed, join_args(runtime_flags, order_flags, {"src", gen}), {curdir = top})
         os.execv(stage2, join_args({"--driver=ftlc", "-std=c++23", "-O3"}, cuda_flags, defines,
             {"-Isrc", "-I" .. gen, "src/tools/mkimage.cpp", "-o", mkimage}), {curdir = top})
         os.execv(mkimage, {gen .. "/libimage.bin", gen .. "/libimage_embed.cpp"}, {curdir = top})
@@ -674,9 +687,11 @@ local function helpers(os, io, path, hash, option, try, catch)
         local want_shared = shared_cxx ~= nil
         local want_lzcc = triple == host
         local plugin_desc = plugin_description(files)
+        local legacy_math = config_value("legacy-math", false)
         local signature = tree_signature({"src/**", "plugins/**"},
             host_signature(host_cxx) .. "\ntriple=" .. triple .. "\nhost=" .. host ..
-            "\nshared=" .. tostring(want_shared) .. "\nplugins=" .. plugin_desc)
+            "\nshared=" .. tostring(want_shared) .. "\nplugins=" .. plugin_desc ..
+            "\nlegacy-math=" .. tostring(legacy_math))
         local expected = {runtime_obj, runtime_pic, libftlc_a}
         if want_shared then expected[#expected + 1] = libftlc end
         if want_lzcc then

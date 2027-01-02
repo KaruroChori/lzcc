@@ -20,6 +20,12 @@ sha256() { if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum
 [ -f plugins/ftlc_plugins.inc ] || printf '#include "%s"\n' data/json.cpp data/csv.cpp data/toml.cpp \
     regex/re.cpp omp/omp.cpp git/git.cpp layout/layout.cpp interp/interp.cpp > plugins/ftlc_plugins.inc
 
+runtime_order_args=
+case "${FTLC_LEGACY_MATH:-0}" in
+    0|""|no|false) ;;
+    *) runtime_order_args="--runtime-order order-legacy-math.txt" ;;
+esac
+
 plugin_runtime_args=
 for plugin_dir in $(sed -n 's/^#include "\(.*\)\/.*"$/\1/p' plugins/ftlc_plugins.inc | LC_ALL=C sort -u); do
     if [ -f "plugins/$plugin_dir/runtime.c" ]; then
@@ -32,7 +38,7 @@ done
 
 # The generated sources, as in docs/build.md.
 mkdir -p build/gen
-"$ftlc" $flags src/tools/mkembed.cpp -o build/mkembed && build/mkembed $plugin_runtime_args src build/gen $target
+"$ftlc" $flags src/tools/mkembed.cpp -o build/mkembed && build/mkembed $plugin_runtime_args $runtime_order_args src build/gen $target
 "$ftlc" $flags -Isrc -Ibuild/gen src/tools/mkimage.cpp -o build/mkimage
 build/mkimage build/gen/libimage.bin build/gen/libimage_embed.cpp
 

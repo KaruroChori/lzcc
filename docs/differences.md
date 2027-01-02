@@ -114,8 +114,9 @@ does not support gives one error (the few noted below throw at run time instead)
 - `scanf` follows the C standard where glibc does not: a field that only begins a number (`"12e+3"` read with `%4lf`, `"0xZ"` with `%x`, `"0b2"` with `%b`) is a matching failure, not 12 or 0.
 - No `iconv`: UTF-8 only.
 - Time zones: `std::chrono` knows only UTC; on Linux `localtime` and `TZ` use the system's zone files.
-- No DNS on Linux: `getaddrinfo` takes numeric addresses, `localhost` and `/etc/hosts` names.
-  On macOS and Windows it uses the system's resolver.
+- Names on Linux: `getaddrinfo` and `gethostbyname` read `/etc/hosts`, then ask the name servers in
+  `/etc/resolv.conf`. They do not read `/etc/nsswitch.conf` or load its modules (mDNS `.local` names, LDAP), and
+  `getnameinfo` finds names in `/etc/hosts` only. On macOS and Windows they use the system's resolver.
 - Thread cancellation is deferred only, and only `pthread_testcancel` and the condition variable waits act on it,
   not `read`, `sleep` or other blocking calls; robust mutexes behave as normal ones; no
   `mq_notify` with `SIGEV_THREAD`.

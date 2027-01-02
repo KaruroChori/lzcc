@@ -43,6 +43,12 @@ ensure_plugin_manifest() {
 EOF
 }
 
+runtime_order=()
+case "${LEGACY_MATH:-0}" in
+    0|""|no|false) ;;
+    *) runtime_order=(--runtime-order order-legacy-math.txt) ;;
+esac
+
 plugin_runtime=()
 collect_plugin_runtime() {
     local dir
@@ -120,7 +126,7 @@ build_cuda_release() {
     local mkembed_cuda="$tdir/mkembed-cuda"
     local mkimage_cuda="$tdir/mkimage-cuda"
     "$stage2" --driver=ftlc -std=c++23 -O3 "${cuda_flags[@]}" src/tools/mkembed.cpp -o "$mkembed_cuda"
-    "$mkembed_cuda" "${embed_flags[@]}" "${plugin_runtime[@]}" src "$gen"
+    "$mkembed_cuda" "${embed_flags[@]}" "${plugin_runtime[@]}" "${runtime_order[@]}" src "$gen"
     "$stage2" --driver=ftlc -std=c++23 -O3 "${cuda_flags[@]}" "${defines[@]}" \
         -Isrc -I"$gen" src/tools/mkimage.cpp -o "$mkimage_cuda"
     "$mkimage_cuda" "${embed_flags[@]}" "$gen/libimage.bin" "$gen/libimage_embed.cpp"
@@ -197,7 +203,7 @@ for target in "${targets[@]}"; do
         gen="$gen_root/$target$suffix"
         mkdir -p "$gen"
 
-        "$mkembed" "${embed_flags[@]}" "${plugin_runtime[@]}" src "$gen" "$target"
+        "$mkembed" "${embed_flags[@]}" "${plugin_runtime[@]}" "${runtime_order[@]}" src "$gen" "$target"
         mkimage="build/release/mkimage-$target$suffix"
         "$stage2" "${flags[@]}" "${defines[@]}" -Isrc -I"$gen" src/tools/mkimage.cpp -o "$mkimage"
         "$mkimage" "${embed_flags[@]}" "$gen/libimage.bin" "$gen/libimage_embed.cpp"

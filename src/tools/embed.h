@@ -224,21 +224,21 @@ inline String expand_marked_macros(StringView source) {
     return out;
 }
 
-inline String library_text(const fs::path& path, StringView os = "") {
+inline String library_text(const fs::path& path, StringView os = "", StringView order_name = "order.txt") {
     std::error_code error;
     if (!fs::is_directory(path, error)) return build_text(read(path), false, path.string());
     String text;
-    String order = read(path / "order.txt");
+    String order = read(path / String(order_name));
     for (StringView line : split(order, '\n')) {
         line = trim(line, " \t\r");
         if (line.empty() || line.starts_with('#')) continue;
         usize space = line.find(' ');
         if (space != StringView::npos && trim(line.substr(space)) != os) continue;
         fs::path part = path / line.substr(0, space);
-        if (!fs::is_regular_file(part, error)) throw std::runtime_error((path / "order.txt").string() + ": no file " + String(line));
+        if (!fs::is_regular_file(part, error)) throw std::runtime_error((path / String(order_name)).string() + ": no file " + String(line));
         text += build_text(read(part), false, part.string());
     }
-    if (text.empty()) throw std::runtime_error(path.string() + ": no parts (order.txt)");
+    if (text.empty()) throw std::runtime_error(path.string() + ": no parts (" + String(order_name) + ")");
     return text;
 }
 
@@ -247,14 +247,15 @@ inline fs::path library_source(const fs::path& rt, StringView name, StringView e
     return fs::is_directory(rt / name, error) ? rt / name : rt / (String(name) + String(ext));
 }
 
-inline String runtime_text(const fs::path& runtime, StringView arch, StringView os) {
+inline String runtime_text(const fs::path& runtime, StringView arch, StringView os,
+                           StringView order_name = "order.txt") {
     fs::path rt = runtime.parent_path();
     String family(arch.starts_with("wasm") ? "wasm" : arch.substr(0, arch.find('-')));
     auto part = [](const fs::path& path) {
         std::error_code error;
         return fs::is_regular_file(path, error) ? build_text(read(path), false, path.string()) : String();
     };
-    return part(rt / "os" / (String(os) + "_sys.h")) + library_text(runtime, os) + part(rt / "arch" / (family + ".c"))
+    return part(rt / "os" / (String(os) + "_sys.h")) + library_text(runtime, os, order_name) + part(rt / "arch" / (family + ".c"))
            + (os != "linux" && os != "wasi" ? part(rt / "os" / "linux.c") : String())
            + part(rt / "os" / (String(os) + ".c"));
 }
@@ -304,7 +305,7 @@ inline String strip_comments(StringView s) {
 }
 
 inline String runtime_embed(const fs::path& rt, StringView target, bool compress = false,
-                            const Vec<fs::path>& plugin_runtime = {}) {
+                            const Vec<fs::path>& plugin_runtime = {}, StringView runtime_order = "order.txt") {
     StringView arch = target.substr(0, target.rfind('-')), os = target.substr(target.rfind('-') + 1);
     if (arch == "amd64") arch = "x64";
     else if (arch == "arm64") arch = "a64";
@@ -316,7 +317,7 @@ inline String runtime_embed(const fs::path& rt, StringView target, bool compress
     for (StringView name : {"runtime_source", "prelude_source"}) {
         bool runtime = name == "runtime_source";
         fs::path path = library_source(rt, runtime ? "runtime" : "prelude", runtime ? ".c" : ".hpp");
-        String raw = runtime ? runtime_text(path, arch, os) : library_text(path, os);
+        String raw = runtime ? runtime_text(path, arch, os, runtime_order) : library_text(path, os);
         if (runtime)
             for (const fs::path& file : plugin_runtime) {
                 if (!fs::is_regular_file(file))

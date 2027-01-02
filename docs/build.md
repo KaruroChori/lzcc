@@ -74,6 +74,19 @@ For a manual build, pass `--compress-embedded` to both `mkembed` and `mkimage`; 
 automatically builds both the normal and `-compact` variants. Compression reduces the amd64 compiler by roughly
 30%, but decompresses about 17 MB at startup, adding roughly 10% to small compile times and ~35 MB to peak RSS.
 
+### Math runtime
+
+The upstream 0.6.3 math implementation is the default. The older pre-0.6.3 implementation remains in the tree
+under `src/rt/runtime/legacy-math/` as a rollback and comparison path; select it with:
+
+```sh
+xmake f --legacy-math=y
+xmake
+```
+
+For a manual plugin build, set `FTLC_LEGACY_MATH=1` when running `plugins/build.sh`, or pass
+`--runtime-order order-legacy-math.txt` to `mkembed`. See [math 0.6.3 benchmark](math-0.6.3.md) for the x86-64 and arm64 measurements.
+
 ### Cross targets with xmake
 
 Select one or more targets with `xmake f --lzcc_targets=<list>`; the default is `host`, and `all` selects

@@ -54,14 +54,14 @@ named.
 
 1. LLVM libc (part of the LLVM Project). Apache License v2.0 with LLVM
    Exceptions (SPDX: Apache-2.0 WITH LLVM-exception); the full text is in
-   docs/apache-2.0.txt. As that license's exception provides, compiled programs
-   that contain this code need not carry its notice.
+   LICENSES/apache-2.0.txt. As that license's exception provides, compiled
+   programs that contain this code need not carry its notice.
    Used for: sin, cos, tan, atan, atan2, asin, acos, hypot, cbrt, expm1,
-   asinf, acosf, cbrtf (src/rt/runtime/math_trig2.c, changed).
+   asinf, acosf, cbrtf (src/rt/runtime/legacy-math/math_trig2.c, changed).
 
 2. Arm Optimized Routines. Copyright (c) 2017-2026, Arm Limited. Taken under
    its Apache License v2.0 with LLVM Exceptions option (SPDX: MIT OR
-   Apache-2.0 WITH LLVM-exception); the text is in docs/apache-2.0.txt.
+   Apache-2.0 WITH LLVM-exception); the text is in LICENSES/apache-2.0.txt.
    Used for: exp, exp2, exp10, log, log2, pow, expf, exp2f, logf, log2f, powf,
-   sinf, cosf, sincosf (src/rt/runtime/math_exp_log.c, math_float.c, math.c,
-   changed).
+   sinf, cosf, sincosf (src/rt/runtime/legacy-math/math_exp_log.c,
+   math_float.c, math.c, changed).

@@ -37,12 +37,16 @@ int main(int argc, char** argv) {
     try {
         std::vector<const char*> args;
         std::vector<fs::path> plugin_runtime;
+        std::string runtime_order = "order.txt";
         bool compress = false;
         for (int i = 1; i < argc; ++i) {
             if (string_view(argv[i]) == "--compress-embedded") compress = true;
             else if (string_view(argv[i]) == "--plugin-runtime") {
                 if (++i >= argc) die("--plugin-runtime needs a file");
                 plugin_runtime.emplace_back(argv[i]);
+            } else if (string_view(argv[i]) == "--runtime-order") {
+                if (++i >= argc) die("--runtime-order needs a file");
+                runtime_order = argv[i];
             } else args.push_back(argv[i]);
         }
         if (args.size() == 3 && string_view(args[0]) == "--rtmemo") {
@@ -61,21 +65,21 @@ int main(int argc, char** argv) {
             return Embed::cuda_image_files(cuda_argv.data(), write_if_changed);
         }
         if (args.size() < 2 || args.size() > 3)
-            die("usage: mkembed [--compress-embedded] [--plugin-runtime FILE]... SRC GEN [ARCH-OS] | mkembed --rtmemo RECORDS GEN | mkembed --cuda LOW HIGH GEN");
+            die("usage: mkembed [--compress-embedded] [--plugin-runtime FILE]... [--runtime-order FILE] SRC GEN [ARCH-OS] | mkembed --rtmemo RECORDS GEN | mkembed --cuda LOW HIGH GEN");
 #else
         if (args.size() < 2 || args.size() > 3)
-            die("usage: mkembed [--compress-embedded] [--plugin-runtime FILE]... SRC GEN [ARCH-OS] | mkembed --rtmemo RECORDS GEN");
+            die("usage: mkembed [--compress-embedded] [--plugin-runtime FILE]... [--runtime-order FILE] SRC GEN [ARCH-OS] | mkembed --rtmemo RECORDS GEN");
 #endif
         fs::path src = args[0], gen = args[1];
         fs::create_directories(gen);
 #if FTLC_CUDA
         const fs::path rt = Embed::cuda_rt(src, gen);
-        write_if_changed(gen / "runtime_embed.cpp", Embed::runtime_embed(rt, "x64-linux", compress, plugin_runtime));
+        write_if_changed(gen / "runtime_embed.cpp", Embed::runtime_embed(rt, "x64-linux", compress, plugin_runtime, runtime_order));
         write_if_changed(gen / "own_files_embed.cpp", Embed::own_files(rt, {}));
         Embed::cuda_files(src, gen, write_if_changed);
 #else
         write_if_changed(gen / "runtime_embed.cpp",
-                         Embed::runtime_embed(src / "rt", args.size() == 3 ? args[2] : "x64-linux", compress, plugin_runtime));
+                         Embed::runtime_embed(src / "rt", args.size() == 3 ? args[2] : "x64-linux", compress, plugin_runtime, runtime_order));
 #endif
         std::vector<fs::path> files;
         for (const auto& entry : fs::recursive_directory_iterator(src))
@@ -86,6 +90,7 @@ int main(int argc, char** argv) {
         for (const fs::path& file : files) lines += file.string() + '\0' + Ftl::sha256_hex(Embed::read(src / file)) + '\n';
         for (const fs::path& file : plugin_runtime)
             lines += "plugin-runtime:" + file.string() + '\0' + Ftl::sha256_hex(Embed::read(file)) + '\n';
+        lines += "runtime-order:" + runtime_order + '\n';
 #if FTLC_CUDA
         lines += "FTLC_CUDA\n";
 #endif

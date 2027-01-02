@@ -3157,7 +3157,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     bool is_got_global(i32 idx) const {
         if (!Ftl::pic || idx < 0 || usize(idx) >= mod_.globals.size()) return false;
         const Global& g = mod_.globals[idx];
-        return !g.tls && (g.external || (g.runtime && g.weak && !g.exported));
+        return !g.tls && (g.external || g.weak);
     }
     bool is_got_sym(Inst* v) const { return v->op == Op::GlobalAddr && is_got_global(v->imm); }
     void emit_got_tp(i32 sym, Reg r) {

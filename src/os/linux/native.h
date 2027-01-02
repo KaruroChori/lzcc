@@ -154,11 +154,15 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
     symbols[Tdata].st_size = bytes[Tdata].size();
     auto gaddr = [&](usize i) -> Address {
         const Global& g = m.globals[i];
-        return !g.exported && g.runtime && g.weak && !g.external && global_symbols[i] ? Address{global_symbols[i], 0} : globals[i];
+        // Weak definitions are coalesced by the linker. Reference them through the emitted
+        // symbol even when exported; a section-relative address can otherwise make a private
+        // copy (for example the runtime's __ftl_outbuf_obj) diverge from the user object's copy.
+        if (g.weak && !g.external && global_symbols[i]) return {global_symbols[i], 0};
+        return globals[i];
     };
     auto tlsaddr = [&](usize i) -> Address {
         const Global& g = m.globals[i];
-        if (!g.exported && g.runtime && g.weak && !g.external && global_symbols[i]) return {global_symbols[i], 0};
+        if (g.weak && !g.external && global_symbols[i]) return {global_symbols[i], 0};
         return tls_symbols[i] ? Address{tls_symbols[i], 0} : globals[i];
     };
     auto fix = [&](u32 k, u64 at, u32 type, Address a, i64 addend) {

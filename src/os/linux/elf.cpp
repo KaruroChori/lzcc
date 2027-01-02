@@ -274,6 +274,8 @@ struct SymbolData {
             && r.kind != RelocKind::A64MovAbs32 && r.kind != RelocKind::ImageOff32
             && r.kind != RelocKind::A64Adr21 && r.kind != RelocKind::A64Literal19
             && r.kind != RelocKind::A64MovTpOff32 && r.kind != RelocKind::A64AdrPage21
+            && r.kind != RelocKind::A64TlsGdPage21 && r.kind != RelocKind::A64TlsGdLo12
+            && r.kind != RelocKind::A64AdrGotPage && r.kind != RelocKind::A64Ld64GotLo12
             && r.kind != RelocKind::A64TpSub12)
             continue;
         if (img.pie && r.kind == RelocKind::Abs32)
@@ -883,7 +885,9 @@ void write_executable_legacy(const char* path, LinkImage& img, IR::Module& m) {
         if (r.kind != RelocKind::Abs32 && r.kind != RelocKind::Rel32 && r.kind != RelocKind::GotPcRel
             && r.kind != RelocKind::GotTpOff && r.kind != RelocKind::TlsGd && r.kind != RelocKind::TpOff32
             && r.kind != RelocKind::A64MovAbs32
-            && r.kind != RelocKind::A64MovTpOff32 && r.kind != RelocKind::A64AdrPage21)
+            && r.kind != RelocKind::A64MovTpOff32 && r.kind != RelocKind::A64AdrPage21
+            && r.kind != RelocKind::A64TlsGdPage21 && r.kind != RelocKind::A64TlsGdLo12
+            && r.kind != RelocKind::A64AdrGotPage && r.kind != RelocKind::A64Ld64GotLo12)
             continue;
         if (r.is_string) str_live[r.index] = 1;
         else if (!glob_live[r.index]) {

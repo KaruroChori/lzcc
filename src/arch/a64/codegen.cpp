@@ -2420,6 +2420,20 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
     }
     void data_addr(u32 r, i32 index, bool is_string) { mov_addr(a_, out_.data, r, index, is_string, false); }
+    bool got_global(i32 index) const {
+        if (!pie_output || index < 0 || usize(index) >= mod_.globals.size()) return false;
+        const Global& g = mod_.globals[index];
+        if (g.tls || g.imported) return false;
+        if (g.external) return true;
+        if (g.common) return true;
+        return g.weak && g.runtime && !g.exported;
+    }
+    void got_addr(u32 r, i32 index) {
+        out_.data.push_back({u32(a_.pos()), index, 0, false, RelocKind::A64AdrGotPage});
+        a_.ins(0x90000000u | r);
+        out_.data.push_back({u32(a_.pos()), index, 0, false, RelocKind::A64Ld64GotLo12});
+        a_.ins(ldst_uimm(3, 1, false, r, r, 0));
+    }
     void thread_ptr(u32 r, u32 t) {
         auto slot = find(mod_.globals, "__ftl_tls_slot", &Global::name);
         if (slot == mod_.globals.end())
@@ -2436,6 +2450,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     void remat(const Inst* v, u32 r) {
         if (page_only_[v->id]) {
+            if (got_global(i32(v->imm))) return got_addr(r, i32(v->imm));
             out_.data.push_back({u32(a_.pos()), i32(v->imm), 0, false, RelocKind::A64AdrPage21});
             return a_.ins(0x90000000u | r);
         }
@@ -2466,6 +2481,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     a_.ins(add_reg(1, r, r, t));
                     return;
                 }
+                if (got_global(i32(v->imm))) return got_addr(r, i32(v->imm));
                 return data_addr(r, i32(v->imm), false);
             default: fatal("internal: a64: {} is not made in place (in {})", op_name(v->op), codegen_fn);
         }
@@ -3144,6 +3160,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
             && (skip_[g->id] == Fold::Remat || skip_[g->id] == Fold::Page);
     }
     Addr page(const Inst* g, i64 k) {
+        if (got_global(i32(g->imm))) {
+            out_.data.push_back({u32(a_.pos()), i32(g->imm), 0, false, RelocKind::A64AdrGotPage});
+            a_.ins(0x90000000u | S1);
+            out_.data.push_back({u32(a_.pos()), i32(g->imm), 0, false, RelocKind::A64Ld64GotLo12});
+            a_.ins(ldst_uimm(3, 1, false, S1, S1, 0));
+            return {.base = S1, .off = k};
+        }
         if (near_data(i32(g->imm), false) && u64(k) <= mod_.globals[g->imm].size) return {.base = S1, .near = true, .off = k, .global = i32(g->imm)};
         out_.data.push_back({u32(a_.pos()), i32(g->imm), k, false, RelocKind::A64AdrPage21});
         a_.ins(0x90000000u | S1);
@@ -3187,7 +3210,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (paged(a)) return page(a, 0);
         if (skip_[a->id] != Fold::Address) {
             Addr r{Rn(a, S1)};
-            if (page_only_[a->id]) r.global = i32(a->imm);
+            if (page_only_[a->id] && !got_global(i32(a->imm))) r.global = i32(a->imm);
             return r;
         }
         Inst* base = a->ops[0];
@@ -5240,7 +5263,7 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
         a.ins(ret());
         return true;
     }
-    if (n == "__ftl_host_entry") {
+    if (n == "__ftl_host_entry" && target_os_macos) {
         bool threads = find_function(m, "__ftl_clone") != nullptr;
         if (!find_function(m, "__ftl_host_signal")
             || (threads && (!find_function(m, "__ftl_host_thread") || !find_function(m, "__ftl_thread_main"))))
@@ -5357,6 +5380,41 @@ void generate(Function* f, const Module& m, FuncCode& out, bool optimized, bool 
     codegen_fn = f->name.c_str();
     if (auto at = text_after.find(f); at != text_after.end()) code_after = at->second;
     else code_after = adr_reach;
+    if (f->raw_jump_slot >= 0) {
+        A64Asm& a = out.a;
+        if (!Ftl::pic) fatal("internal: a64: raw function-pointer jump requires PIC");
+        if (!m.tls_get_addr) fatal("internal: a64: missing __tls_get_addr helper");
+        a.ins(sub_imm(1, SP, SP, 208));
+        for (u32 k = 0; k < 8; k += 2) a.ins(ldstp(false, false, 2, k, k + 1, SP, i32(8 * k)));
+        a.ins(ldstp(false, false, 2, 8, LR, SP, 64));
+        for (u32 k = 0; k < 8; k += 2) a.ins(ldstp_q(false, 2, k, k + 1, SP, i32(80 + 16 * k)));
+        out.data.push_back({u32(a.pos()), f->raw_jump_slot, 0, false, RelocKind::A64TlsGdPage21});
+        a.ins(0x90000000u | X0);
+        out.data.push_back({u32(a.pos()), f->raw_jump_slot, 0, false, RelocKind::A64TlsGdLo12});
+        a.ins(add_imm(1, X0, X0, 0));
+        emit_call(out, m.tls_get_addr);
+        a.ins(ldst_uimm(3, 1, false, 16, 0, 0));
+        for (u32 k = 0; k < 8; k += 2) a.ins(ldstp_q(true, 2, k, k + 1, SP, i32(80 + 16 * k)));
+        a.ins(ldstp(true, false, 2, 8, LR, SP, 64));
+        for (u32 k = 0; k < 8; k += 2) a.ins(ldstp(true, false, 2, k, k + 1, SP, i32(8 * k)));
+        a.ins(add_imm(1, SP, SP, 208));
+        a.ins(br(16));
+        return;
+    }
+    if (f->tls_addr_global >= 0) {
+        A64Asm& a = out.a;
+        a.ins(ldstp(false, false, 3, FP, LR, SP, -16));
+        a.ins(mov_sp(FP, SP));
+        out.data.push_back({u32(a.pos()), f->tls_addr_global, 0, false, RelocKind::A64TlsGdPage21});
+        a.ins(0x90000000u | X0);
+        out.data.push_back({u32(a.pos()), f->tls_addr_global, 0, false, RelocKind::A64TlsGdLo12});
+        a.ins(add_imm(1, X0, X0, 0));
+        if (!m.tls_get_addr) fatal("internal: a64: missing __tls_get_addr helper");
+        emit_call(out, m.tls_get_addr);
+        a.ins(ldstp(true, false, 1, FP, LR, SP, 16));
+        a.ins(ret());
+        return;
+    }
     if (emit_handwritten(f, m, out)) return;
     if (f->naked_asm)
         for (const Inst* i : insts_of(*f))

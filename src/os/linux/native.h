@@ -9,7 +9,8 @@ namespace Ftl::Backend {
 constexpr u32 nat_abs64 = 257, nat_abs32 = 258, nat_prel32 = 261, nat_adr_prel_pg_hi21 = 275,
               nat_add_lo12 = 277, nat_ldst8_lo12 = 278, nat_ldst16_lo12 = 284, nat_ldst32_lo12 = 285,
               nat_ldst64_lo12 = 286, nat_ldst128_lo12 = 299, nat_call26 = 283, nat_jump26 = 282,
-              nat_tls_unsupported = 562;
+              nat_a64_tlsgd_adr_page21 = 513, nat_a64_tlsgd_add_lo12 = 514,
+              nat_a64_adr_got_page = 311, nat_a64_ld64_got_lo12 = 312, nat_tls_unsupported = 562;
 #else
 constexpr u32 nat_abs64 = 1, nat_pc32 = 2, nat_plt32 = 4, nat_gotpc = 9, nat_abs32 = 11,
               nat_tlsgd = 19, nat_gottpoff = 22, nat_tpoff32 = 23;
@@ -304,6 +305,18 @@ static void write_native_object(const char* path, const LinkImage& img, const IR
             fix(Text, r.at, type, a, r.addend);
             break;
         }
+        case RelocKind::A64TlsGdPage21:
+            fix(Text, r.at, nat_a64_tlsgd_adr_page21, tlsaddr(r.index), r.addend);
+            break;
+        case RelocKind::A64TlsGdLo12:
+            fix(Text, r.at, nat_a64_tlsgd_add_lo12, tlsaddr(r.index), r.addend);
+            break;
+        case RelocKind::A64AdrGotPage:
+            fix(Text, r.at, nat_a64_adr_got_page, gaddr(r.index), r.addend);
+            break;
+        case RelocKind::A64Ld64GotLo12:
+            fix(Text, r.at, nat_a64_ld64_got_lo12, gaddr(r.index), r.addend);
+            break;
         case RelocKind::A64TpSub12:
         case RelocKind::A64MovTpOff32:
             fix(Text, r.at, nat_tls_unsupported, gaddr(r.index), r.addend);

@@ -1228,7 +1228,13 @@ void* __ftl_alloca(unsigned long n, unsigned long align) {
   __ftl_alloca_top = p + (long)n;
   return __ftl_alloca_base + p;
 }
+#if defined(__x86_64__)
 unsigned long long __builtin_ia32_rdtsc(void) { return (unsigned long long)__builtin_ftl_asm(4); }
+#elif defined(__aarch64__)
+unsigned long long __builtin_ia32_rdtsc(void) { return (unsigned long long)__builtin_ftl_asm(36); }
+#else
+unsigned long long __builtin_ia32_rdtsc(void) { return 0; }
+#endif
 static int __ftl_atomic_locks[64 * 16];
 void __ftl_atomic_lock(const volatile void* p) { __ftl_spin_lock(&__ftl_atomic_locks[((unsigned long)p >> 4 & 63) * 16]); }
 void __ftl_atomic_unlock(const volatile void* p) { __ftl_spin_unlock(&__ftl_atomic_locks[((unsigned long)p >> 4 & 63) * 16]); }

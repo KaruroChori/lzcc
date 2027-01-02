@@ -3,7 +3,7 @@
 
 # Install, upgrade, remove
 
-The fork disables self-update: `ftlc upgrade` reports that lzcc is updated from the fork.
+The fork disables self-update: `ftl-lzcc upgrade` reports that lzcc is updated from the fork.
 
 ## Precompiled fork binaries
 
@@ -14,21 +14,22 @@ SHA-256 of every uploaded binary.
 | Target | Assets | Notes |
 |---|---|---|
 | `x64-linux` | `lzcc-x64-linux`, `lzcc-x64-linux-plugins` | Primary target. |
+| `x64-linux-cuda` | `ftl-lzcc-x64-linux-cuda`, `ftl-lzcc-x64-linux-cuda-plugins` | Experimental CUDA compiler. |
 | `a64-linux` | `lzcc-a64-linux`, `lzcc-a64-linux-plugins` | Experimental. |
 | `a64-macos` | `lzcc-a64-macos`, `lzcc-a64-macos-plugins` | Experimental; Apple silicon. |
 | `x64-windows` | `lzcc-x64-windows.exe`, `lzcc-x64-windows-plugins.exe` | Experimental. |
-| `wasm32-wasi` | `ftlc-wasm32-wasi.wasm`, `ftlc-wasm32-wasi-plugins.wasm` | WASI-hosted compiler module; needs a runtime with simd128, tail calls and exception handling. |
-| `wasm64-wasi` | `ftlc-wasm64-wasi.wasm`, `ftlc-wasm64-wasi-plugins.wasm` | As wasm32-wasi, plus memory64. |
+| `wasm32-wasi` | `ftl-lzcc-wasm32-wasi.wasm`, `ftl-lzcc-wasm32-wasi-plugins.wasm` | WASI-hosted compiler module; needs a runtime with simd128, tail calls and exception handling. |
+| `wasm64-wasi` | `ftl-lzcc-wasm64-wasi.wasm`, `ftl-lzcc-wasm64-wasi-plugins.wasm` | As wasm32-wasi, plus memory64. |
 
 Desktop binaries named `lzcc-*` select the GCC/Clang-compatible driver automatically. Copy or rename one to
-`ftlc` to select the standalone `ftlc` personality. The `-plugins` assets include the bundled plugins (JSON, CSV,
+`ftl-lzcc` to select the standalone `ftl-lzcc` personality. The `-plugins` assets include the bundled plugins (JSON, CSV,
 TOML, SQL, regex, si, soa, layout, OpenMP, git includes and interpolation). The WASI-hosted compilers have no
-`lzcc` driver, so they are named `ftlc-*`; pass them to a WASI runtime such as Wasmtime.
+`lzcc` driver, so they are named `ftl-lzcc-*`; pass them to a WASI runtime such as Wasmtime.
 
 ## Fork build
 
 Build the compiler from the fork's source with [build from source](build.md). The compiler chooses its
-personality from `argv[0]`: `ftlc` is the standalone static compiler, while a symlink or copy named
+personality from `argv[0]`: `ftl-lzcc` is the standalone static compiler, while a symlink or copy named
 `lzcc` selects the GCC/Clang-compatible driver. See the [fork guide](fork.md) for `lzcc`, native
 objects, runtime forwarding, and freestanding workflows.
 

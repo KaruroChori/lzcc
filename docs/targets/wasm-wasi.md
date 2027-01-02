@@ -2,11 +2,11 @@
 
 Experimental: `wasm64-wasi` (64-bit memory) and `wasm32-wasi` (32-bit memory), WASI preview 1.
 
-The release's `ftlc-wasm64-wasi.wasm` and `ftlc-wasm32-wasi.wasm` are FTLC itself as a module: each runs in a WASI
+The release's `ftl-lzcc-wasm64-wasi.wasm` and `ftl-lzcc-wasm32-wasi.wasm` are FTLC itself as a module: each runs in a WASI
 engine and compiles to a module of its own target, on one thread. With Wasmtime:
 
 ```sh
-wasmtime run --dir . ftlc-wasm32-wasi.wasm hello.c -o hello.wasm
+wasmtime run --dir . ftl-lzcc-wasm32-wasi.wasm hello.c -o hello.wasm
 wasmtime run hello.wasm
 ```
 
@@ -19,10 +19,10 @@ A compiler that runs on Linux and writes modules is [built from source](../build
 - `long double` has `double`'s precision in 16 bytes. On wasm32, `long`, `size_t` and `intptr_t` are 8 bytes, pointers 4.
 - `-Wl,--max-memory=N` sets the module's memory maximum (a multiple of 64 KiB; at most 4 GiB on wasm32): past it
   `malloc` returns NULL.
-- No `-S`, `ftlc run` or `--diff-opt`; `-g` writes no debug information.
+- No `-S`, `ftl-lzcc run` or `--diff-opt`; `-g` writes no debug information.
 - No [shared libraries](../shared-libraries.md): `dlopen` returns null.
 
 The compiler can itself be built as a `wasm32-wasi` module using the cross compiler (the same recipe as the other
 targets in [Building](../build.md#other-targets)). In that build the `lzcc` driver is not available, so invoke it as
-`ftlc`; its setjmp/longjmp handling requires WebAssembly exception handling in the host engine. The git include
+`ftl-lzcc`; its setjmp/longjmp handling requires WebAssembly exception handling in the host engine. The git include
 plugin does not spawn `git` there and instead resolves headers from a preloaded `$LZCC_GIT_CACHE`.

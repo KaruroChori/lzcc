@@ -1,18 +1,18 @@
 # Raw build
 
-With an installed `ftlc` on x86-64 Linux, from the release's top directory (on another machine see
+With an installed `ftl-lzcc` on x86-64 Linux, from the release's top directory (on another machine see
 [other targets](#other-targets)):
 
 ```sh
 flags="-std=c++23 -O3 -Wall -Wextra -Wno-unused-parameter"
 mkdir -p build/gen
-ftlc -std=c++23 -O3 src/tools/mkembed.cpp -o build/mkembed && build/mkembed src build/gen
-ftlc -std=c++23 -O3 -Isrc -Ibuild/gen src/tools/mkimage.cpp -o build/mkimage
+ftl-lzcc -std=c++23 -O3 src/tools/mkembed.cpp -o build/mkembed && build/mkembed src build/gen
+ftl-lzcc -std=c++23 -O3 -Isrc -Ibuild/gen src/tools/mkimage.cpp -o build/mkimage
 build/mkimage build/gen/libimage.bin build/gen/libimage_embed.cpp
-ftlc $flags -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage1
+ftl-lzcc $flags -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage1
 ```
 
-The compiler chooses its CLI personality from `argv[0]`: `ftlc` keeps the standalone static default, 
+The compiler chooses its CLI personality from `argv[0]`: `ftl-lzcc` keeps the standalone static default,
 while a symlink/copy named `lzcc` (`ln -sf build/stage2 build/lzcc`) selects the GCC/Clang-compatible driver.  
 
 See the [fork guide](fork.md) for the `lzcc`, native-object, runtime-forwarding, and freestanding workflows.
@@ -31,14 +31,14 @@ build/stage2 $flags $memo -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage
 ```
 
 `build/stage2` is the x64-linux compiler; stages 2 and 3 are compared to verify the self-hosted build is
-reproducible. Without an `ftlc`, build the first compiler with GCC 14 or later:
+reproducible. Without an `ftl-lzcc`, build the first compiler with GCC 14 or later:
 `g++ -std=c++23 -O0 -w -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage0` (and `mkembed`, `mkimage` with g++
 the same way), then use `build/stage0` for stage 1.
 
 ## With xmake
 
 A stock xmake 3.x installation can build and install the compiler from a fresh checkout, without a preinstalled
-`lzcc` or `ftlc`:
+`lzcc` or `ftl-lzcc`:
 
 ```sh
 xmake #Optionally specify which architectures to cross-build for.
@@ -48,10 +48,12 @@ xmake install -o ~/.local
 The script performs the staged self-hosted build, records the runtime memo, and checks that stages 2 and 3 are
 identical. It reuses an existing `build/xmake/stage2` or `LZCC`/`FTLC` compiler as the bootstrap seed when one
 is available; only a fresh checkout without a seed falls back to the host C++ compiler (GCC 14+ or an
-equivalent C++23 Clang). It builds one compiler with the default plugins compiled in and installs:
+equivalent C++23 Clang). Builds also create `build/xmake/lzcc` and its `build/xmake/ftl-lzcc` alias (and both names
+under `build/xmake/targets/<triple>/` for cross targets). It builds one compiler with the default plugins
+compiled in and installs:
 
-- `bin/<host-triple>-lzcc` and `bin/<host-triple>-ftlc`;
-- convenience links `bin/lzcc` and `bin/ftlc` when the host target is selected;
+- `bin/<host-triple>-lzcc` and `bin/<host-triple>-ftl-lzcc`;
+- convenience links `bin/lzcc` and `bin/ftl-lzcc` when the host target is selected, or when a single non-host target is selected;
 - `include/lzcc/compile.h` and `include/lzcc/compile.hpp`;
 - for the native-object Linux target (`x86_64-linux-gnu`), `lib/x86_64-linux-gnu/` contains `libftlc.so`, `libftlc.a`, `libftlc.o`, and `libftlc-pic.o`, plus `liblzcc.so`, `liblzcc.a`, and `lzcc-lib.o`;
 - on Unix hosts, `share/lzcc/lzccd.{service,plist}` and `bin/lzcc-daemon-setup`.
@@ -66,7 +68,7 @@ every target. Target names are GCC triples: `x86_64-linux-gnu`, `aarch64-linux-g
 
 For each selected target, `xmake build` builds a compiler that runs on the build host and emits code for that
 target. `xmake install -o <prefix>` installs the host target as `bin/<host-triple>-lzcc` plus a
-`bin/<host-triple>-ftlc` link; non-host targets install as `bin/<triple>-ftlc` (the standalone compiler, which
+`bin/<host-triple>-ftl-lzcc` link; non-host targets install as `bin/<triple>-ftl-lzcc` (the standalone compiler, which
 emits complete target programs/modules without a target linker), and WASI targets follow the same rule. The
 selected targets can be installed in one invocation or one at a time into the same prefix:
 
@@ -80,7 +82,9 @@ xmake f --lzcc_targets=aarch64-linux-gnu
 xmake build && xmake install -o ~/.local
 ```
 
-If the host target is selected, plain `bin/lzcc` and `bin/ftlc` links are installed as well. Public headers
+If the host target is selected, plain `bin/lzcc` and `bin/ftl-lzcc` links are installed as well; installing only
+one non-host target creates those links pointing to that target's compiler, while installing multiple non-host
+targets keeps the triple-prefixed names to avoid ambiguity. Public headers
 (`include/lzcc/compile.h`, `compile.hpp`) are installed for every build. Runtime libraries are installed
 under `lib/x86_64-linux-gnu/` on the supported native-object target: shared runtime, static runtime archive,
 runtime object files, and the host compiler library. Other targets currently have no supported
@@ -101,7 +105,7 @@ xmake build
 
 It builds the compiler with `FTLC_CUDA=1` and `src/cuda/`, including its GPU runtime and runtime memory cache.
 The result is `build/xmake/targets/x86_64-linux-gnu-cuda/lzcc`; `xmake install` installs it as
-`bin/x86_64-linux-gnu-cuda-ftlc`. Source programs are compiled with the usual CUDA nvcc options (for example
+`bin/x86_64-linux-gnu-cuda-ftl-lzcc`. Source programs are compiled with the usual CUDA nvcc options (for example
 `-arch=sm_70`, `-gencode`, `-Xcompiler`). The CUDA target uses the same fork driver and plugins as other targets;
 OpenMP is provided by the `omp` plugin, not by a separate upstream OpenMP runtime.
 
@@ -119,10 +123,10 @@ build/stage2 -std=c++23 -O3 $defines -Isrc -I$gen src/tools/mkimage.cpp -o build
 build/mkimage-$target $gen/libimage.bin $gen/libimage_embed.cpp
 build/stage2 $flags $defines -Isrc -I$gen src/unity.cpp -static -o build/cross-$target   # a cross compiler
 mkdir -p build/$target
-build/cross-$target $flags $defines -fsigned-char -Isrc -I$gen src/unity.cpp -o build/$target/ftlc   # runs there
+build/cross-$target $flags $defines -fsigned-char -Isrc -I$gen src/unity.cpp -o build/$target/ftl-lzcc   # runs there
 ```
 
-On an arm64 machine, build for that target from the start: use the installed `ftlc` in place of `build/stage2`, and the
+On an arm64 machine, build for that target from the start: use the installed `ftl-lzcc` in place of `build/stage2`, and the
 last command is not needed: `build/cross-$target` runs there. On arm64 Linux give `-fsigned-char` to every one of these
 commands, also to the one that builds `mkembed`; on macOS leave out `-static`.
 

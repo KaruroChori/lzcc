@@ -44,7 +44,7 @@ See the [Fork guide](docs/fork.md) for flags, examples, and current limitations.
 
 | Feature | x86-64 Linux | arm64 Linux | x86-64 Linux CUDA | WebAssembly (WASI) | macOS (arm64) | Windows (x64) |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Core compiler** (`ftlc`, C23/C++23, fast-math, reflections, C/C++ extensions) | Stable | Experimental | Experimental | Experimental | Experimental | Experimental |
+| **Core compiler** (`ftl-lzcc`, C23/C++23, fast-math, reflections, C/C++ extensions) | Stable | Experimental | Experimental | Experimental | Experimental | Experimental |
 | **`lzcc` driver / external linker** (`-c`, `-shared`, `-fPIC`) | Yes | Experimental | No | No | No | No |
 | **Native objects & shared runtime** (`--native-object`, `--runtime-object`, forwarding) | Yes | Experimental | No | No | No | No |
 | **Freestanding builds** (`-ffreestanding`) | Yes | Yes | No | Yes | No | No |
@@ -76,7 +76,7 @@ xmake f -lzcc_targets=... #all, or any you want.
 xmake install -o ~/.local
 ```
 
-This installs `lzcc` with the default plugins, the `ftlc` compatibility symlink, the public headers, the
+This installs `lzcc` and its `ftl-lzcc` alias with the default plugins, the public headers, the
 shared runtime/compiler libraries, and the daemon service setup helper. See [docs/build.md](docs/build.md)
 for the manual staged bootstrap and cross-compiler builds.
 
@@ -92,11 +92,11 @@ lzcc -shared -fPIC -o libmod.so mod.c
 LZCC_RUNTIME_DIR="$PWD/cache" lzcc -shared -fPIC lib.cpp -o libfoo.so
 
 # Native object for the system linker
-ftlc --native-object app.c -o app.o
+ftl-lzcc --native-object app.c -o app.o
 cc -no-pie app.o -lm -lpthread -ldl -o app
 
 # Freestanding bare module
-ftlc -ffreestanding -e _start -Wl,--export=entry -Wl,--max-memory=65536 app.c -o app.wasm
+ftl-lzcc -ffreestanding -e _start -Wl,--export=entry -Wl,--max-memory=65536 app.c -o app.wasm
 
 # C defer (TS 25755)
 lzcc -std=gnu23 demo.c -o demo

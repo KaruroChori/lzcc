@@ -732,11 +732,11 @@ String target_topic() {
          "-fhardened\tgcc's hardening: -fstack-protector-strong and\n"
          "\tthe library's checks\n"
          "@Targets\n"
-         "x86-64 Linux\tftlc (stable)\n"
-         "arm64 Linux\tftlc-a64-linux (experimental)\n"
-         "arm64 macOS\tftlc-a64-macos (experimental)\n"
-         "x86-64 Windows\tftlc-x64-windows (experimental)\n"
-         "WebAssembly\tftlc-wasm64-wasi, ftlc-wasm32-wasi (experimental)\n";
+         "x86-64 Linux\tlzcc (stable)\n"
+         "arm64 Linux\ta64-linux (experimental)\n"
+         "arm64 macOS\ta64-macos (experimental)\n"
+         "x86-64 Windows\tx64-windows (experimental)\n"
+         "WebAssembly\tftl-lzcc-wasm64-wasi, ftl-lzcc-wasm32-wasi (experimental)\n";
     return t;
 }
 
@@ -5103,13 +5103,17 @@ int lzcc_driver(int, char**) {
 int main_on_large_stack(int argc, char** argv) {
     using namespace Ftl;
     auto [rsp_argc, rsp_argv] = expand_response_files(argc, argv);
+    int original_argc = rsp_argc;
+    char** original_argv = rsp_argv;
     argc = rsp_argc, argv = rsp_argv;
     StringView base_name = argv[0] ? StringView(argv[0]) : StringView("");
     if (usize slash = base_name.rfind('/'); slash != StringView::npos) base_name = base_name.substr(slash + 1);
     StringView stem = base_name;
     if (stem.ends_with(".exe")) stem = stem.substr(0, stem.size() - 4);
-    bool invoked_lzcc = stem.starts_with("lzcc") || stem.ends_with("-lzcc");
-    if (invoked_lzcc) lzcc_cli_mode = true, cli_display_name = String(base_name.empty() ? "lzcc" : base_name);
+    bool invoked_ftl_lzcc = stem == "ftl-lzcc" || stem.starts_with("ftl-lzcc-") || stem.ends_with("-ftl-lzcc");
+    bool invoked_lzcc = !invoked_ftl_lzcc && (stem.starts_with("lzcc") || stem.ends_with("-lzcc"));
+    if (invoked_lzcc || invoked_ftl_lzcc)
+        lzcc_cli_mode = true, cli_display_name = String(base_name.empty() ? (invoked_ftl_lzcc ? "ftl-lzcc" : "lzcc") : base_name);
     Vec<const char*> filtered;
     filtered.reserve(usize(argc));
     filtered.push_back(argv[0]);
@@ -5140,6 +5144,9 @@ int main_on_large_stack(int argc, char** argv) {
     if (driver_override == 1) use_lzcc_driver = false;
 #if FTLC_CUDA
     if (driver_override == 0) use_lzcc_driver = false;
+#endif
+#if !defined(__wasi__)
+    maybe_forward_arch_mismatch(original_argc, original_argv, use_lzcc_driver);
 #endif
     if (use_lzcc_driver) return lzcc_driver(argc, argv);
     if (argc >= 2 && std::strcmp(argv[1], "help") == 0) help(argc > 2 ? argv[2] : nullptr);

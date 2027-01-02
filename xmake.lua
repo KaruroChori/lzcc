@@ -189,6 +189,18 @@ local function helpers(os, io, path, hash, option, try, catch)
         return os.host() == "windows"
     end
 
+    local function ensure_alias(dir, alias_name, target_name)
+        local source = path.join(dir, target_name)
+        if not os.isfile(source) then return end
+        local destination = path.join(dir, alias_name)
+        os.tryrm(destination)
+        if host_is_windows() then
+            os.cp(source, destination)
+        else
+            os.ln(target_name, destination)
+        end
+    end
+
     local function target_is_windows(name)
         return targets[name] and targets[name].windows == true
     end
@@ -339,6 +351,7 @@ local function helpers(os, io, path, hash, option, try, catch)
             end
         end
         if fresh and not target:is_rebuilt() and not option.get("rebuild") then
+            ensure_alias(absolute(builddir), "ftl-lzcc", "lzcc")
             log("host compiler is up to date")
             return
         end
@@ -492,6 +505,7 @@ local function helpers(os, io, path, hash, option, try, catch)
 
         os.tryrm(absolute(builddir .. "/lzcc"))
         os.cp(stage2, absolute(builddir .. "/lzcc"))
+        ensure_alias(absolute(builddir), "ftl-lzcc", "lzcc")
         io.writefile(stamp, signature)
         log("built host compiler successfully")
     end
@@ -515,6 +529,7 @@ local function helpers(os, io, path, hash, option, try, catch)
             host_signature(host_cxx) .. "\ntarget=" .. triple .. "\nplugins=" .. plugin_desc)
         local fresh = os.isfile(stamp) and io.readfile(stamp) == signature and os.isfile(output)
         if fresh and not option.get("rebuild") then
+            ensure_alias(path.directory(output), "ftl-lzcc", "lzcc")
             log("compiler for " .. triple .. " is up to date")
             return
         end
@@ -533,6 +548,7 @@ local function helpers(os, io, path, hash, option, try, catch)
         os.execv(mkimage, {gen .. "/libimage.bin", gen .. "/libimage_embed.cpp"}, {curdir = top})
         os.execv(stage2, join_args(flags, defines, {"-Isrc", "-I" .. gen}, pflags,
             {"src/unity.cpp", "-static", "-o", output}), {curdir = top})
+        ensure_alias(path.directory(output), "ftl-lzcc", "lzcc")
         io.writefile(stamp, signature)
         log("built compiler targeting " .. triple .. " successfully")
     end
@@ -552,6 +568,7 @@ local function helpers(os, io, path, hash, option, try, catch)
         local signature = tree_signature({"src/**", "plugins/**"},
             host_signature(host_cxx) .. "\ntarget=" .. triple .. "\nplugins=" .. plugin_desc .. "\ncuda=1")
         if os.isfile(stamp) and io.readfile(stamp) == signature and os.isfile(output) and not option.get("rebuild") then
+            ensure_alias(path.directory(output), "ftl-lzcc", "lzcc")
             log("compiler for " .. triple .. " is up to date")
             return
         end
@@ -622,6 +639,7 @@ local function helpers(os, io, path, hash, option, try, catch)
         end
         os.tryrm(output)
         os.cp(cuda_stage2, output)
+        ensure_alias(path.directory(output), "ftl-lzcc", "lzcc")
         io.writefile(stamp, signature)
         log("built CUDA compiler successfully")
     end
@@ -750,15 +768,15 @@ local function helpers(os, io, path, hash, option, try, catch)
         local bindir = target:installdir("bin")
         os.mkdir(bindir)
         local ext = host_is_windows() and ".exe" or ""
-        local ftlc_name = triple .. "-ftlc" .. ext
+        local ftl_name = triple .. "-ftl-lzcc" .. ext
         if triple == host then
             local lzcc_name = triple .. "-lzcc" .. ext
             local destination = path.join(bindir, lzcc_name)
             install_file(source, destination)
-            install_hardlink_or_copy(bindir, ftlc_name, lzcc_name)
+            install_hardlink_or_copy(bindir, ftl_name, lzcc_name)
             log("installed " .. destination)
         else
-            local destination = path.join(bindir, ftlc_name)
+            local destination = path.join(bindir, ftl_name)
             install_file(source, destination)
             log("installed " .. destination)
         end
@@ -794,13 +812,18 @@ local function helpers(os, io, path, hash, option, try, catch)
         for _, triple in ipairs(list) do
             if triple == host then host_selected = true end
         end
+        local bindir = target:installdir("bin")
+        local ext = host_is_windows() and ".exe" or ""
         if host_selected then
-            local bindir = target:installdir("bin")
-            local ext = host_is_windows() and ".exe" or ""
             local lzcc_name = host .. "-lzcc" .. ext
-            local ftlc_name = host .. "-ftlc" .. ext
+            local ftl_name = host .. "-ftl-lzcc" .. ext
             install_alias(bindir, "lzcc" .. ext, lzcc_name)
-            install_alias(bindir, "ftlc" .. ext, ftlc_name)
+            install_alias(bindir, "ftl-lzcc" .. ext, ftl_name)
+        elseif #list == 1 then
+            local triple = list[1]
+            local target_name = triple .. "-ftl-lzcc" .. ext
+            install_alias(bindir, "lzcc" .. ext, target_name)
+            install_alias(bindir, "ftl-lzcc" .. ext, target_name)
         end
 
         local include_dir = target:installdir("include")

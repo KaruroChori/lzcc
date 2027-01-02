@@ -303,7 +303,8 @@ inline String strip_comments(StringView s) {
     return out;
 }
 
-inline String runtime_embed(const fs::path& rt, StringView target, bool compress = false) {
+inline String runtime_embed(const fs::path& rt, StringView target, bool compress = false,
+                            const Vec<fs::path>& plugin_runtime = {}) {
     StringView arch = target.substr(0, target.rfind('-')), os = target.substr(target.rfind('-') + 1);
     if (arch == "amd64") arch = "x64";
     else if (arch == "arm64") arch = "a64";
@@ -315,7 +316,15 @@ inline String runtime_embed(const fs::path& rt, StringView target, bool compress
     for (StringView name : {"runtime_source", "prelude_source"}) {
         bool runtime = name == "runtime_source";
         fs::path path = library_source(rt, runtime ? "runtime" : "prelude", runtime ? ".c" : ".hpp");
-        String source = strip_comments(expand_marked_macros(runtime ? runtime_text(path, arch, os) : library_text(path, os)));
+        String raw = runtime ? runtime_text(path, arch, os) : library_text(path, os);
+        if (runtime)
+            for (const fs::path& file : plugin_runtime) {
+                if (!fs::is_regular_file(file))
+                    throw std::runtime_error(file.string() + ": plugin runtime source is missing");
+                raw += "\n";
+                raw += build_text(read(file), false, file.string());
+            }
+        String source = strip_comments(expand_marked_macros(raw));
         if (!runtime) hash *= prime;
         for (char c : source) hash = (hash ^ static_cast<u8>(c)) * prime;
         String n(name);

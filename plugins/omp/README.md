@@ -33,7 +33,7 @@ increment it with `++`, `--`, `+=`, or `-=`.
 
 ## Runtime
 
-The runtime lives in the shared FTLC runtime (`src/rt/runtime/omp.c`) and uses pthreads/atomics through FTLC's
+The runtime lives in the shared FTLC runtime via the plugin runtime source `plugins/omp/runtime.c` and uses pthreads/atomics through FTLC's
 runtime; there is no libgomp dependency. The plugin injects type definitions and declarations plus `<omp.h>`, so
 all translation units in a program share one thread pool and one state per thread.
 

@@ -69,6 +69,17 @@ Precompiled binaries for all supported targets (normal and plugin-enabled) are a
 [GitHub Releases](https://github.com/KaruroChori/lzcc/releases); see [Install](docs/install.md) for asset names.
 Each release includes a `checksums.txt`.
 
+The prebuilt `lzcc` driver uses the FTLC runtime object files (`libftlc.o`/`libftlc.a`). Before the first driver
+build, install the runtime with `xmake install` below, or point `LZCC_RUNTIME_DIR` at a writable cache directory
+where `lzcc` can create and reuse it:
+
+```sh
+LZCC_RUNTIME_DIR="$HOME/.cache/lzcc-runtime" lzcc main.c -o app
+```
+
+The first such build creates the runtime (about a second); later builds reuse it. The standalone `ftl-lzcc`
+personality includes its runtime and needs no prestep.
+
 With [xmake](https://xmake.io/):
 
 ```sh
@@ -83,7 +94,7 @@ for the manual staged bootstrap and cross-compiler builds.
 ## Quick examples
 
 ```sh
-# GCC/Clang-style driver
+# GCC/Clang-style driver (prebuilt release: set LZCC_RUNTIME_DIR once or install the runtime)
 lzcc main.c -o app
 lzcc -c util.c -o util.o
 lzcc -shared -fPIC -o libmod.so mod.c
@@ -101,6 +112,23 @@ ftl-lzcc -ffreestanding -e _start -Wl,--export=entry -Wl,--max-memory=65536 app.
 # C defer (TS 25755)
 lzcc -std=gnu23 demo.c -o demo
 ```
+
+## CMake
+
+A toolchain file is provided at [`cmake/lzcc-toolchain.cmake`](cmake/lzcc-toolchain.cmake):
+
+```sh
+cmake -S . -B build -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE=/path/to/lzcc/cmake/lzcc-toolchain.cmake \
+  -DLZCC_COMPILER=/path/to/lzcc
+cmake --build build
+```
+
+The toolchain enables `--allow-cross-tu-virtual` for C++ object builds and sets both C and C++ compilers to
+`lzcc`. It uses the same runtime prestep as the driver above; set `LZCC_RUNTIME_DIR` or install the runtime first.
+CMake's `FindOpenMP` works with lzcc's `-fopenmp`. Cross-TU C++ virtual/RTTI support is still an expert opt-in
+with known limits; see [interoperability](docs/interoperability.md). For virtual-heavy C++, prefer a whole-program
+`lzcc` or `ftl-lzcc` build.
 
 ## Documentation
 

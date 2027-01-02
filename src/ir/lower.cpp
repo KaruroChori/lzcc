@@ -355,6 +355,7 @@ struct LowerShared {
     }
     UnorderedMap<const Var*, i64> section_at{};
     UnorderedMap<i32, Function*> tls_helpers{};
+    UnorderedMap<const Func*, String> ir_names{};
 };
 
 static Function* ensure_tls_get_addr(Module& mod) {
@@ -448,6 +449,26 @@ class Lowerer {
     static Module run(Program& prog, const LowerOptions& opts) {
         LowerShared sh{prog, opts};
         Module& mod = sh.mod;
+        {
+            // Internal functions from different translation units may share a source name. Give
+            // duplicates distinct IR names so name-based address relocations select the right one.
+            UnorderedMap<String, usize> counts;
+            StringSet taken;
+            for (Func* f : prog.funcs) {
+                String n(interner().name(f->name));
+                ++counts[n];
+                taken.insert(n);
+            }
+            UnorderedMap<String, usize> seen;
+            for (Func* f : prog.funcs) {
+                String n(interner().name(f->name));
+                usize occurrence = ++seen[n];
+                if (!(f->attrs & FnAttr::Internal) || counts[n] < 2 || occurrence == 1) continue;
+                String unique;
+                for (usize k = occurrence; !taken.insert(unique = n + "." + std::to_string(k)).second;) ++k;
+                sh.ir_names[f] = std::move(unique);
+            }
+        }
         mod.strings = std::move(*prog.strings);
         mod.string_used.assign(mod.strings.size(), false);
         mod.global_uses_ready = true;
@@ -537,8 +558,13 @@ class Lowerer {
                     std::memcpy(gl.data.data() + r.offset, &v, target_ptr_size);
                     continue;
                 }
-                if (r.func_target)
-                    gl.relocs.push_back({r.offset, -1, -1, r.addend, String(interner().name(r.func_target->name))});
+                if (r.func_target) {
+                    const Func* target = r.func_target;
+                    while (target->link) target = target->link;
+                    String name(interner().name(target->name));
+                    if (auto it = sh.ir_names.find(target); it != sh.ir_names.end()) name = it->second;
+                    gl.relocs.push_back({r.offset, -1, -1, r.addend, std::move(name)});
+                }
                 else
                     gl.relocs.push_back(
                         {r.offset, r.target ? -1 : r.string_index, r.target ? r.target->id : -1, r.addend}
@@ -944,6 +970,7 @@ class Lowerer {
     Function* make_ir_function(Func* f) {
         Function* irf = arena().make<Function>();
         irf->name = String(interner().name(f->name));
+        if (auto it = sh_.ir_names.find(f); it != sh_.ir_names.end()) irf->name = it->second;
         if (f->link_name) irf->link_name = String(interner().name(f->link_name));
         irf->raw_jump_slot = f->raw_jump_slot ? f->raw_jump_slot->id : -1;
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);

@@ -28,6 +28,16 @@ Desktop binaries named `lzcc-*` select the GCC/Clang-compatible driver automatic
 (data: JSON/CSV/TOML, regex, omp, git, interp, layout). The WASI-hosted compilers have no `lzcc` driver, so they
 are named `ftl-lzcc-*`; pass them to a WASI runtime such as Wasmtime.
 
+The standalone `ftl-lzcc` personality carries its runtime; the `lzcc` driver needs the FTLC runtime object files
+(`libftlc.o`/`libftlc.a`). Either install the toolchain with `xmake install`, or let the driver build and reuse it
+in an explicit cache directory on first use:
+
+```sh
+LZCC_RUNTIME_DIR="$HOME/.cache/lzcc-runtime" lzcc main.c -o app
+```
+
+If no runtime is found, the driver's error message reports the missing file and the same two options.
+
 ## Fork build
 
 Build the compiler from the fork's source with [build from source](build.md). The compiler chooses its

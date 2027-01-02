@@ -915,7 +915,8 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     out.collect_errors.clear();
     if (lex_options.cxx) find_collects(out, raw, store), find_plugin_attributes(out, raw, store);
     if (before_output || lex_options.cxx) find_plugin_pragmas(out, raw, store);
-    if (!out.plugin_uses.empty()) prepend_support(out, raw);
+    if (!out.plugin_uses.empty() || (lex_options.files && !lex_options.files->file_plugins.empty()))
+        prepend_support(out, raw);
     TokenSpan in =
         store.empty() ? TokenSpan(raw) : TokenSpan(reinterpret_cast<const Token*>(store.data()), store.size());
     bool has_directives = !out.includes.empty() || lex_options.unit_langs;

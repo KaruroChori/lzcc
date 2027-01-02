@@ -2426,7 +2426,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (g.tls || g.imported) return false;
         if (g.external) return true;
         if (g.common) return true;
-        return g.weak && g.runtime && !g.exported;
+        return g.weak;
     }
     void got_addr(u32 r, i32 index) {
         out_.data.push_back({u32(a_.pos()), index, 0, false, RelocKind::A64AdrGotPage});

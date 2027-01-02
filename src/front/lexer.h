@@ -445,6 +445,7 @@ struct ProgramFiles {
     i32 (*late)(void*, u32, StringView, bool, bool) = nullptr;
     Vec<Pair<StringView, u32>> late_files;
     Vec<u32> late_end;
+    Vec<Pair<u32, const Plugin::Plugin*>> file_plugins;
     Vec<LineMapEntry> map;
     u32 next_line = 1;
     bool share = false;

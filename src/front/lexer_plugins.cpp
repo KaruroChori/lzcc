@@ -83,6 +83,15 @@ static void prepend_support(LexResult& out, Vec<Token>& raw) {
         }
     }
     const ProgramFiles* pf = lex_options.files;
+    Vec<LexResult::PluginUse> uses = out.plugin_uses;
+    if (pf)
+        for (const auto& [file, pl] : pf->file_plugins) {
+            if (!pl || file >= pf->first_line.size()) continue;
+            u32 line = pf->first_line[file];
+            auto it = std::ranges::lower_bound(raw, line, {}, &Token::line);
+            SrcLoc at{line, 1};
+            uses.push_back({pl, usize(it - raw.begin()), at});
+        }
     Vec<Vec<u8>> reach;
     auto file_at = [&](u32 line) {
         return std::ranges::upper_bound(pf->first_line, line) - pf->first_line.begin() - 1;
@@ -111,7 +120,7 @@ static void prepend_support(LexResult& out, Vec<Token>& raw) {
                 }
         Vec<const Plugin::Plugin*> pls;
         if (!all.empty())
-            for (const LexResult::PluginUse& pu : out.plugin_uses)
+            for (const LexResult::PluginUse& pu : uses)
                 if (pu.plugin->support && *pu.plugin->support && !contains(pls, pu.plugin))
                     pls.push_back(pu.plugin);
         for (const Plugin::Plugin* pl : pls) {
@@ -135,17 +144,17 @@ static void prepend_support(LexResult& out, Vec<Token>& raw) {
             for (usize k = 0; k < reach.size(); ++k) {
                 bool used = false, named = false;
                 for (usize g = 0; g < in_file.size(); ++g) named |= (reach[k][g] && in_file[g]) || (all[k][g] && in_file[g] & 2);
-                for (usize i = 0; named && !used && i < out.plugin_uses.size(); ++i)
-                    used = out.plugin_uses[i].plugin == pl && all[k][file_at(out.plugin_uses[i].at.line)];
+                for (usize i = 0; named && !used && i < uses.size(); ++i)
+                    used = uses[i].plugin == pl && all[k][file_at(uses[i].at.line)];
                 need[k] = used && cxx_unit(k);
             }
             later.push_back({pl, std::move(need)});
         }
     }
-    usize u = out.plugin_uses.size();
+    usize u = uses.size();
     Vec<u32> use_file;
     if (!reach.empty())
-        for (const LexResult::PluginUse& pu : out.plugin_uses) use_file.push_back(u32(file_at(pu.at.line)));
+        for (const LexResult::PluginUse& pu : uses) use_file.push_back(u32(file_at(pu.at.line)));
     Vec<Pair<usize, Vec<Token>>> blocks;
     usize added = 0;
     for (usize s = starts.size(); s-- > 0;) {
@@ -157,10 +166,10 @@ static void prepend_support(LexResult& out, Vec<Token>& raw) {
             if (pu.collect) collected.push_back(pu.plugin);
         };
         if (!reach.empty()) {
-            for (usize k = out.plugin_uses.size(); k-- > 0;)
-                if (reach[s][use_file[k]]) take(out.plugin_uses[k]);
+            for (usize k = uses.size(); k-- > 0;)
+                if (reach[s][use_file[k]]) take(uses[k]);
         } else {
-            while (u > 0 && out.plugin_uses[u - 1].index >= starts[s]) take(out.plugin_uses[--u]);
+            while (u > 0 && uses[u - 1].index >= starts[s]) take(uses[--u]);
         }
         for (const auto& [pl, need] : later)
             if (need[s] && !contains(used, pl)) {

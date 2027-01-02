@@ -207,6 +207,7 @@ bool file_exists(const String& path) { return !file_id(path).empty(); }
 struct IncludeFiles {
     Vec<String> dirs;
     usize quote_dirs = 0;
+    UnorderedMap<String, const Ftl::Plugin::Plugin*> plugin_paths{};
     UnorderedMap<String, String> exists_cache{};
     UnorderedMap<String, String> canon_cache{};
     UnorderedMap<String, usize> sizes{};
@@ -281,6 +282,7 @@ struct IncludeFiles {
             if (out.path.empty()) return "";
             if (!exists(out.path))
                 Ftl::fatal("plugin '%s' resolved include '%s' to missing file '%s'", pl->name, n.c_str(), out.path.c_str());
+            plugin_paths[out.path] = pl;
             for (const String& d : out.dirs)
                 if (none_of(dirs, [&](const String& x) { return x == d; })) dirs.push_back(d);
             return out.path;
@@ -786,6 +788,9 @@ struct IncludePlan : Ftl::ProgramFiles {
         if (fresh) {
             paths.push_back(found), found_in.push_back(dir_at), search_of.push_back(s);
             system.push_back(in_system || (dir_at >= 0 && usize(dir_at) >= system_from));
+            if (files)
+                if (auto it = files->plugin_paths.find(found); it != files->plugin_paths.end())
+                    file_plugins.push_back({u32(paths.size() - 1), it->second});
             auto [c, first] = canon_ids.try_emplace(files->identity(found), u32(id_file.size()));
             if (first) id_file.push_back(it->second);
             id.push_back(c->second);

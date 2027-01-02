@@ -147,10 +147,11 @@ jobs:
             notes=$(printf '%s\n' \
               "lzcc $VERSION" \
               "" \
-              "Precompiled binaries for x64-linux, a64-linux, a64-macos, x64-windows, wasm32-wasi and wasm64-wasi." \
+              "Precompiled binaries for amd64-linux, amd64-linux-cuda, arm64-linux, arm64-macos, amd64-windows, wasm32-wasi and wasm64-wasi." \
               "" \
-              "- lzcc-<target>: GCC/Clang-compatible lzcc driver (default plugins included)." \
-              "- ftl-lzcc-wasm32-wasi.wasm / ftl-lzcc-wasm64-wasi.wasm: WASI-hosted compilers." \
+              "- lzcc-amd64-linux / lzcc-arm64-linux / lzcc-arm64-macos / lzcc-amd64-windows.exe: GCC/Clang-compatible lzcc driver (default plugins included)." \
+              "- Every target also has a -compact variant with LZ4-compressed embedded runtime sources and library image." \
+              "- ftl-lzcc-amd64-linux-cuda and ftl-lzcc-wasm32-wasi.wasm / ftl-lzcc-wasm64-wasi.wasm: standalone compilers." \
               "- Copy or rename a desktop lzcc-<target> binary to ftl-lzcc to select the standalone built-in FTL runtime personality." \
               "- checksums.txt contains the SHA-256 of every uploaded binary.")
             gh release create "$TAG" dist/* LICENSE LICENSES/apache-2.0.txt \

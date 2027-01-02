@@ -11,15 +11,17 @@ Precompiled binaries for every supported target are attached to the fork's
 [GitHub Releases](https://github.com/KaruroChori/lzcc/releases). Each release includes `checksums.txt` with the
 SHA-256 of every uploaded binary.
 
-| Target | Assets | Notes |
-|---|---|---|
-| `x64-linux` | `lzcc-x64-linux` | Primary target. |
-| `x64-linux-cuda` | `ftl-lzcc-x64-linux-cuda` | Experimental CUDA compiler. |
-| `a64-linux` | `lzcc-a64-linux` | Experimental. |
-| `a64-macos` | `lzcc-a64-macos` | Experimental; Apple silicon. |
-| `x64-windows` | `lzcc-x64-windows.exe` | Experimental. |
-| `wasm32-wasi` | `ftl-lzcc-wasm32-wasi.wasm` | WASI-hosted compiler module; needs a runtime with simd128, tail calls and exception handling. |
-| `wasm64-wasi` | `ftl-lzcc-wasm64-wasi.wasm` | As wasm32-wasi, plus memory64. |
+| Target | Standard | Compact | Notes |
+|---|---|---|---|
+| `amd64-linux` | `lzcc-amd64-linux` | `lzcc-amd64-linux-compact` | Primary target. |
+| `amd64-linux-cuda` | `ftl-lzcc-amd64-linux-cuda` | `ftl-lzcc-amd64-linux-cuda-compact` | Experimental CUDA compiler. |
+| `arm64-linux` | `lzcc-arm64-linux` | `lzcc-arm64-linux-compact` | Experimental. |
+| `arm64-macos` | `lzcc-arm64-macos` | `lzcc-arm64-macos-compact` | Experimental; Apple silicon. |
+| `amd64-windows` | `lzcc-amd64-windows.exe` | `lzcc-amd64-windows-compact.exe` | Experimental. |
+| `wasm32-wasi` | `ftl-lzcc-wasm32-wasi.wasm` | `ftl-lzcc-wasm32-wasi-compact.wasm` | WASI-hosted compiler module; needs a runtime with simd128, tail calls and exception handling. |
+| `wasm64-wasi` | `ftl-lzcc-wasm64-wasi.wasm` | `ftl-lzcc-wasm64-wasi-compact.wasm` | As wasm32-wasi, plus memory64. |
+
+`-compact` binaries use LZ4 compression for the embedded runtime sources and pre-lexed library image: they are roughly 30% smaller, at the cost of slower startup and higher peak memory.
 
 Desktop binaries named `lzcc-*` select the GCC/Clang-compatible driver automatically. Copy or rename one to
 `ftl-lzcc` to select the standalone `ftl-lzcc` personality. Every release binary includes the default plugin set

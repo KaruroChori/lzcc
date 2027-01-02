@@ -30,7 +30,7 @@ build/stage1 $flags $memo -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage
 build/stage2 $flags $memo -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage3 && cmp build/stage2 build/stage3
 ```
 
-`build/stage2` is the x64-linux compiler; stages 2 and 3 are compared to verify the self-hosted build is
+`build/stage2` is the amd64-linux compiler; stages 2 and 3 are compared to verify the self-hosted build is
 reproducible. Without an `ftl-lzcc`, build the first compiler with GCC 14 or later:
 `g++ -std=c++23 -O0 -w -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage0` (and `mkembed`, `mkimage` with g++
 the same way), then use `build/stage0` for stage 1.
@@ -70,9 +70,9 @@ xmake f --embed-compression=y
 xmake
 ```
 
-For a manual build, pass `--compress-embedded` to both `mkembed` and `mkimage`; for release builds pass
-`--compress-embedded` to `tools/build-release.sh`. It reduces the x64 compiler by roughly 30%, but decompresses
-about 17 MB at startup, adding roughly 10% to small compile times and ~35 MB to peak RSS.
+For a manual build, pass `--compress-embedded` to both `mkembed` and `mkimage`; `tools/build-release.sh`
+automatically builds both the normal and `-compact` variants. Compression reduces the amd64 compiler by roughly
+30%, but decompresses about 17 MB at startup, adding roughly 10% to small compile times and ~35 MB to peak RSS.
 
 ### Cross targets with xmake
 
@@ -131,7 +131,7 @@ record the runtime memo from `src/tools/train/*` and `src/cuda/train/*.cu`, then
 ## Other targets
 
 ```sh
-defines="-DFTL_ARCH_A64 -DFTL_OS_LINUX"; target=a64-linux; gen=build/gen/$target
+defines="-DFTL_ARCH_A64 -DFTL_OS_LINUX"; target=arm64-linux; gen=build/gen/$target
 build/mkembed src $gen $target
 build/stage2 -std=c++23 -O3 $defines -Isrc -I$gen src/tools/mkimage.cpp -o build/mkimage-$target
 build/mkimage-$target $gen/libimage.bin $gen/libimage_embed.cpp
@@ -144,9 +144,9 @@ On an arm64 machine, build for that target from the start: use the installed `ft
 last command is not needed: `build/cross-$target` runs there. On arm64 Linux give `-fsigned-char` to every one of these
 commands, also to the one that builds `mkembed`; on macOS leave out `-static`.
 
-`-fsigned-char` is needed for a compiler that runs on arm64 Linux. With `target=a64-macos`
+`-fsigned-char` is needed for a compiler that runs on arm64 Linux. With `target=arm64-macos`
 (`-DFTL_ARCH_A64 -DFTL_OS_MACOS`, no `-fsigned-char`) the hosted compiler runs on Apple silicon. The other cross
-compilers take `-DFTL_ARCH_X64 -DFTL_OS_WINDOWS` (`x64-windows`), `-DFTL_ARCH_WASM64 -DFTL_OS_WASI` (`wasm64-wasi`)
+compilers take `-DFTL_ARCH_X64 -DFTL_OS_WINDOWS` (`amd64-windows`), `-DFTL_ARCH_WASM64 -DFTL_OS_WASI` (`wasm64-wasi`)
 and `-DFTL_ARCH_WASM32 -DFTL_OS_WASI` (`wasm32-wasi`).
 
 ## Release builds
@@ -160,8 +160,9 @@ workflow manually with that tag to upload the assets to it. The workflow builds 
 bash tools/build-release.sh --stage2 build/stage2 --mkembed build/mkembed --out dist
 ```
 
-It produces `lzcc-<target>` desktop binaries (with the default plugins), `lzcc-x64-windows.exe` for Windows,
-`ftl-lzcc-x64-linux-cuda` for CUDA, and `ftl-lzcc-wasm32-wasi.wasm` / `ftl-lzcc-wasm64-wasi.wasm` for WASI, plus
-`latest.txt` and a generated `checksums.txt`. The WASI-hosted binaries are named `ftl-lzcc-*` because the `lzcc`
-driver is not available in WebAssembly-hosted builds. Pass `--compress-embedded` to `tools/build-release.sh` (and to
-the initial `mkembed`/`mkimage` stage2 build) to produce compressed release binaries.
+It produces `lzcc-<target>` desktop binaries for `amd64-linux`, `arm64-linux`, `arm64-macos`, and
+`amd64-windows.exe`, `ftl-lzcc-amd64-linux-cuda` for CUDA, and `ftl-lzcc-wasm32-wasi.wasm` /
+`ftl-lzcc-wasm64-wasi.wasm` for WASI, plus matching `-compact` variants, `latest.txt`, and a generated
+`checksums.txt`. All assets include the default plugins. The `-compact` variants compress the embedded runtime
+sources and pre-lexed library image. The WASI-hosted binaries are named `ftl-lzcc-*` because the `lzcc` driver is
+not available in WebAssembly-hosted builds.

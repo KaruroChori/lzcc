@@ -26,29 +26,29 @@ local function helpers(os, io, path, hash, option, try, catch)
 
     local targets = {
         ["x86_64-linux-gnu"] = {
-            short = "x64-linux",
+            short = "amd64-linux",
             defines = {"-DFTL_ARCH_X64", "-DFTL_OS_LINUX"},
             unix = true,
             native = true,
         },
         ["x86_64-linux-gnu-cuda"] = {
-            short = "x64-linux-cuda",
+            short = "amd64-linux-cuda",
             defines = {"-DFTL_ARCH_X64", "-DFTL_OS_LINUX"},
             unix = true,
             cuda = true,
         },
         ["aarch64-linux-gnu"] = {
-            short = "a64-linux",
+            short = "arm64-linux",
             defines = {"-DFTL_ARCH_A64", "-DFTL_OS_LINUX"},
             unix = true,
         },
         ["arm64-apple-darwin"] = {
-            short = "a64-macos",
+            short = "arm64-macos",
             defines = {"-DFTL_ARCH_A64", "-DFTL_OS_MACOS"},
             unix = true,
         },
         ["x86_64-w64-mingw32"] = {
-            short = "x64-windows",
+            short = "amd64-windows",
             defines = {"-DFTL_ARCH_X64", "-DFTL_OS_WINDOWS"},
         },
         ["wasm32-wasi"] = {
@@ -66,6 +66,11 @@ local function helpers(os, io, path, hash, option, try, catch)
                           "x86_64-w64-mingw32", "wasm32-wasi", "wasm64-wasi"}
     -- Legacy short target names are accepted for now; they will be deprecated shortly.
     local target_aliases = {
+        ["amd64-linux"] = "x86_64-linux-gnu",
+        ["amd64-linux-cuda"] = "x86_64-linux-gnu-cuda",
+        ["arm64-linux"] = "aarch64-linux-gnu",
+        ["arm64-macos"] = "arm64-apple-darwin",
+        ["amd64-windows"] = "x86_64-w64-mingw32",
         ["x64-linux"] = "x86_64-linux-gnu",
         ["x86_64-linux"] = "x86_64-linux-gnu",
         ["x64-linux-cuda"] = "x86_64-linux-gnu-cuda",

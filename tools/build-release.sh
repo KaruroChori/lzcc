@@ -1,22 +1,19 @@
 #!/usr/bin/env bash
-# Build release binaries for every supported target, with the default plugins included.
-# Usage: tools/build-release.sh [--stage2 PATH] [--mkembed PATH] [--out DIR] [--gen-root DIR] [--compress-embedded]
-# Run from any directory in the repository. The stage2 compiler must target x64-linux.
+# Build normal and compact release binaries for every supported target, with the default plugins included.
+# Usage: tools/build-release.sh [--stage2 PATH] [--mkembed PATH] [--out DIR] [--gen-root DIR]
+# Run from any directory in the repository. The stage2 compiler must target amd64-linux.
 set -euo pipefail
 
 stage2="build/stage2"
 mkembed="build/mkembed"
 out="dist"
 gen_root="build/release-gen"
-embed_flags=()
-
 while [ $# -gt 0 ]; do
     case "$1" in
         --stage2) stage2=${2:?}; shift 2 ;;
         --mkembed) mkembed=${2:?}; shift 2 ;;
         --out) out=${2:?}; shift 2 ;;
         --gen-root) gen_root=${2:?}; shift 2 ;;
-        --compress-embedded) embed_flags=(--compress-embedded); shift ;;
         -h|--help) sed -n '2,4p' "$0"; exit 0 ;;
         *) echo "build-release: unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -48,10 +45,10 @@ EOF
 
 target_defines() {
     case "$1" in
-        x64-linux|x64-linux-cuda) echo "-DFTL_ARCH_X64 -DFTL_OS_LINUX" ;;
-        a64-linux) echo "-DFTL_ARCH_A64 -DFTL_OS_LINUX" ;;
-        a64-macos) echo "-DFTL_ARCH_A64 -DFTL_OS_MACOS" ;;
-        x64-windows) echo "-DFTL_ARCH_X64 -DFTL_OS_WINDOWS" ;;
+        amd64-linux|amd64-linux-cuda) echo "-DFTL_ARCH_X64 -DFTL_OS_LINUX" ;;
+        arm64-linux) echo "-DFTL_ARCH_A64 -DFTL_OS_LINUX" ;;
+        arm64-macos) echo "-DFTL_ARCH_A64 -DFTL_OS_MACOS" ;;
+        amd64-windows) echo "-DFTL_ARCH_X64 -DFTL_OS_WINDOWS" ;;
         wasm32-wasi) echo "-DFTL_ARCH_WASM32 -DFTL_OS_WASI" ;;
         wasm64-wasi) echo "-DFTL_ARCH_WASM64 -DFTL_OS_WASI" ;;
         *) echo "build-release: unknown target: $1" >&2; return 1 ;;
@@ -61,27 +58,27 @@ target_defines() {
 target_ext() {
     case "$1" in
         wasm32-wasi|wasm64-wasi) echo ".wasm" ;;
-        x64-windows) echo ".exe" ;;
+        amd64-windows) echo ".exe" ;;
         *) echo "" ;;
     esac
 }
 
 target_prefix() {
     case "$1" in
-        wasm32-wasi|wasm64-wasi|x64-linux-cuda) echo "ftl-lzcc" ;;
+        wasm32-wasi|wasm64-wasi|amd64-linux-cuda) echo "ftl-lzcc" ;;
         *) echo "lzcc" ;;
     esac
 }
 
 hosted_flags() {
     case "$1" in
-        a64-linux) echo "-fsigned-char" ;;
+        arm64-linux) echo "-fsigned-char" ;;
         wasm64-wasi) echo "-Wno-unused-function" ;;
         *) echo "" ;;
     esac
 }
 
-prepare_x64_memo() {
+prepare_amd64_memo() {
     local gen_dir=$1
     [ ${#memo[@]} -gt 0 ] || return 0
     [ -f "$gen_dir/rtmemo.inc" ] && return 0
@@ -95,12 +92,14 @@ prepare_x64_memo() {
     memo=()
 }
 
-targets=(x64-linux a64-linux a64-macos x64-windows wasm32-wasi wasm64-wasi x64-linux-cuda)
+targets=(amd64-linux arm64-linux arm64-macos amd64-windows wasm32-wasi wasm64-wasi amd64-linux-cuda)
 assets=()
 
 build_cuda_release() {
-    local gen="$1" normal="$2"
-    local tdir=build/release/cuda
+    local gen="$1" output="$2" suffix="$3"
+    local embed_flags=()
+    if [ -n "$suffix" ]; then embed_flags=(--compress-embedded); fi
+    local tdir="build/release/cuda$suffix"
     mkdir -p "$tdir" "$gen"
     local cuda_flags=(-DFTLC_CUDA=1 -include src/cuda/core_includes.h)
     local defines=(-DFTL_ARCH_X64 -DFTL_OS_LINUX)
@@ -149,8 +148,8 @@ build_cuda_release() {
     "$s2" "${flags[@]}" "${defines[@]}" "${cuda_flags[@]}" "${memo[@]}" "${pflags[@]}" \
         -Isrc -I"$gen" src/unity.cpp -static -o "$s3"
     cmp "$s2" "$s3"
-    cp "$s2" "$out/$normal"
-    chmod +x "$out/$normal"
+    cp "$s2" "$out/$output"
+    chmod +x "$out/$output"
 }
 ensure_plugin_manifest
 rm -rf "$out" "$gen_root"
@@ -158,42 +157,52 @@ mkdir -p "$out" "$gen_root" build/release
 
 for target in "${targets[@]}"; do
     echo "==> $target"
-    if [ "$target" = x64-linux-cuda ]; then
-        normal="ftl-lzcc-$target"
-        build_cuda_release "$gen_root/$target" "$normal"
-        test -s "$out/$normal"
-        assets+=("$normal")
-        echo "    built $normal"
+    if [ "$target" = amd64-linux-cuda ]; then
+        for compact in 0 1; do
+            suffix=""
+            [ "$compact" = 1 ] && suffix="-compact"
+            output="ftl-lzcc-$target$suffix"
+            build_cuda_release "$gen_root/$target$suffix" "$output" "$suffix"
+            test -s "$out/$output"
+            assets+=("$output")
+            echo "    built $output"
+        done
         continue
     fi
     read -r -a defines <<< "$(target_defines "$target")"
     read -r -a hosted <<< "$(hosted_flags "$target")"
     ext=$(target_ext "$target")
     prefix=$(target_prefix "$target")
-    normal="$prefix-$target$ext"
-    gen="$gen_root/$target"
-    mkdir -p "$gen"
+    cross="build/release/cross-$target"
+    for compact in 0 1; do
+        suffix=""
+        embed_flags=()
+        if [ "$compact" = 1 ]; then suffix="-compact"; embed_flags=(--compress-embedded); fi
+        output="$prefix-$target$suffix$ext"
+        gen="$gen_root/$target$suffix"
+        mkdir -p "$gen"
 
-    "$mkembed" "${embed_flags[@]}" src "$gen" "$target"
-    mkimage="build/release/mkimage-$target"
-    "$stage2" "${flags[@]}" "${defines[@]}" -Isrc -I"$gen" src/tools/mkimage.cpp -o "$mkimage"
-    "$mkimage" "${embed_flags[@]}" "$gen/libimage.bin" "$gen/libimage_embed.cpp"
+        "$mkembed" "${embed_flags[@]}" src "$gen" "$target"
+        mkimage="build/release/mkimage-$target$suffix"
+        "$stage2" "${flags[@]}" "${defines[@]}" -Isrc -I"$gen" src/tools/mkimage.cpp -o "$mkimage"
+        "$mkimage" "${embed_flags[@]}" "$gen/libimage.bin" "$gen/libimage_embed.cpp"
 
-    if [ "$target" = x64-linux ]; then
-        prepare_x64_memo "$gen"
-        "$stage2" "${flags[@]}" "${memo[@]}" "${defines[@]}" -DFTLC_PLUGINS \
-            -Iplugins -Isrc -I"$gen" src/unity.cpp -static -o "$out/$normal"
-        chmod +x "$out/$normal"
-    else
-        cross="build/release/cross-$target"
-        "$stage2" "${flags[@]}" "${defines[@]}" -Isrc -I"$gen" src/unity.cpp -static -o "$cross"
-        "$cross" "${flags[@]}" "${hosted[@]}" "${defines[@]}" -DFTLC_PLUGINS \
-            -Iplugins -Isrc -I"$gen" src/unity.cpp -o "$out/$normal"
-    fi
-
-    test -s "$out/$normal"
-    assets+=("$normal")
-    echo "    built $normal"
+        if [ "$target" = amd64-linux ]; then
+            prepare_amd64_memo "$gen"
+            "$stage2" "${flags[@]}" "${memo[@]}" "${defines[@]}" -DFTLC_PLUGINS \
+                -Iplugins -Isrc -I"$gen" src/unity.cpp -static -o "$out/$output"
+            chmod +x "$out/$output"
+        else
+            if [ ! -x "$cross" ]; then
+                "$stage2" "${flags[@]}" "${defines[@]}" -Isrc -I"$gen" src/unity.cpp -static -o "$cross"
+            fi
+            "$cross" "${flags[@]}" "${hosted[@]}" "${defines[@]}" -DFTLC_PLUGINS \
+                -Iplugins -Isrc -I"$gen" src/unity.cpp -o "$out/$output"
+        fi
+        test -s "$out/$output"
+        assets+=("$output")
+        echo "    built $output"
+    done
 done
 
 version=$(sed -n 's/.*ftlc_public_version = "\([^"]*\)".*/\1/p' src/version.h)

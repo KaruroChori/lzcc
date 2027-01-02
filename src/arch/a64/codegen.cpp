@@ -2421,7 +2421,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     void data_addr(u32 r, i32 index, bool is_string) { mov_addr(a_, out_.data, r, index, is_string, false); }
     bool got_global(i32 index) const {
-        if (!pie_output || index < 0 || usize(index) >= mod_.globals.size()) return false;
+        if (!pie_output || !target_os_linux || index < 0 || usize(index) >= mod_.globals.size()) return false;
         const Global& g = mod_.globals[index];
         if (g.tls || g.imported) return false;
         if (g.external) return true;

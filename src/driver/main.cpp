@@ -732,10 +732,10 @@ String target_topic() {
          "-fhardened\tgcc's hardening: -fstack-protector-strong and\n"
          "\tthe library's checks\n"
          "@Targets\n"
-         "x86-64 Linux\tlzcc (stable)\n"
-         "arm64 Linux\ta64-linux (experimental)\n"
-         "arm64 macOS\ta64-macos (experimental)\n"
-         "x86-64 Windows\tx64-windows (experimental)\n"
+         "amd64 Linux\tlzcc (stable)\n"
+         "arm64 Linux\tarm64-linux (experimental)\n"
+         "arm64 macOS\tarm64-macos (experimental)\n"
+         "amd64 Windows\tamd64-windows (experimental)\n"
          "WebAssembly\tftl-lzcc-wasm64-wasi, ftl-lzcc-wasm32-wasi (experimental)\n";
     return t;
 }

@@ -305,6 +305,8 @@ inline String strip_comments(StringView s) {
 
 inline String runtime_embed(const fs::path& rt, StringView target, bool compress = false) {
     StringView arch = target.substr(0, target.rfind('-')), os = target.substr(target.rfind('-') + 1);
+    if (arch == "amd64") arch = "x64";
+    else if (arch == "arm64") arch = "a64";
     String text = compress ? "#include \"support/embed_unpack.h\"\n#include <cstdlib>\n\nnamespace Ftl {\n"
                            : "namespace Ftl {\n";
     u64 hash = 1469598103934665603ull;

@@ -228,6 +228,7 @@ Expr* Parser::func_address(Func* f, SrcLoc loc) {
             g->relocs().push_back({0, -1, nullptr, 0, f});
             f->set_cxx_address_var(g);
         }
+        fp_raw_.insert(sig_key(vt));
         Expr* e = int_lit(id, ptr(vt), loc);
         e->bit_offset = 0x80;
         e->fn = f;
@@ -2390,7 +2391,9 @@ bool Parser::build_fn_dispatchers() {
         };
         bool wide = (open || (data_other && info.fty->variadic)) && !info.noproto && !info.wrapper && !(open ? fp_wide_fns_ : fp_data_fns_).empty()
             && fp_words(info.fty);
-        Func* raw_jump = !info.wrapper && Ftl::host_fp_bridge() && !info.fty->variadic && !raw_fn
+        bool needs_raw_bridge = Ftl::host_fp_bridge()
+            || (Ftl::native_object && Ftl::external_runtime && Ftl::pic && fp_raw_.contains(sk));
+        Func* raw_jump = !info.wrapper && needs_raw_bridge && !info.fty->variadic && !raw_fn
             ? raw_jump_trampoline(info.fty, loc) : nullptr;
         auto real_address = [&](Stmt* to) {
             if (raw_fn) to->list().push_back(fp_raw_test(raw_fn, fn_, info.fty->base, loc,

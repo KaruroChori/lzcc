@@ -14,7 +14,7 @@ String lzcc_self_exe() {
     ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
     if (n > 0) return String(buf, usize(n));
     if (main_argv && main_argv[0]) return String(main_argv[0]);
-    return String("ftlc");
+    return String("ftl-lzcc");
 }
 
 int lzcc_run(const Vec<String>& args, String* captured_err = nullptr) {
@@ -536,6 +536,140 @@ String lzcc_static_runtime() {
     String found;
     if (lzcc_find_runtime({"libftlc.o", "libftlc.a"}, found)) return found;
     lzcc_missing_runtime("libftlc.o or libftlc.a", target_triple());
+}
+
+
+enum class MarchFamily { Unknown, X86, A64 };
+
+MarchFamily classify_march_value(StringView v, bool cpu) {
+    if (v.empty() || v == "native") return MarchFamily::Unknown;
+    if (v.starts_with("armv") || v.starts_with("aarch64") || v.starts_with("arm64") || v.starts_with("apple-"))
+        return MarchFamily::A64;
+    if (cpu && (v.starts_with("cortex-") || v.starts_with("neoverse-") || v.starts_with("a64fx") ||
+                v.starts_with("thunderx") || v.starts_with("xgene") || v.starts_with("generic") ||
+                v.starts_with("exynos-") || v.starts_with("kryo") || v.starts_with("falkor") ||
+                v.starts_with("saphira") || v.starts_with("oryon-") || v.starts_with("c1-")))
+        return MarchFamily::A64;
+    IsaState isa;
+    if (isa.apply(String("-march=") + String(v))) return MarchFamily::X86;
+    if (cpu && isa.apply(String("-mcpu=") + String(v))) return MarchFamily::X86;
+    return MarchFamily::Unknown;
+}
+
+MarchFamily current_march_family() {
+    if (Ftl::target_is_x64) return MarchFamily::X86;
+    if (Ftl::arch_info.arch == Ftl::Arch::A64) return MarchFamily::A64;
+    return MarchFamily::Unknown;
+}
+
+String alternate_triple_for(MarchFamily wanted) {
+    if (wanted == MarchFamily::A64) {
+        if (Ftl::target_os_linux) return "aarch64-linux-gnu";
+        if (Ftl::target_os_macos) return "arm64-apple-darwin";
+    } else if (wanted == MarchFamily::X86) {
+        if (Ftl::target_os_linux) return "x86_64-linux-gnu";
+        if (Ftl::target_os_windows) return "x86_64-w64-mingw32";
+    }
+    return {};
+}
+
+String find_alternate_toolchain(const String& triple, bool prefer_lzcc, String& first_name, String& second_name) {
+    String ext;
+#if defined(_WIN32)
+    ext = ".exe";
+#endif
+    first_name = triple + (prefer_lzcc ? "-lzcc" : "-ftl-lzcc") + ext;
+    second_name = triple + (prefer_lzcc ? "-ftl-lzcc" : "-lzcc") + ext;
+    Vec<String> dirs;
+    String exe = lzcc_self_exe();
+    usize slash = exe.rfind('/');
+    dirs.push_back(slash == String::npos ? String(".") : exe.substr(0, slash));
+    const char* path = std::getenv("PATH");
+    if (path && *path) {
+        StringView rest(path);
+        while (!rest.empty()) {
+            usize colon = rest.find(':');
+            StringView part = colon == StringView::npos ? rest : rest.substr(0, colon);
+            if (!part.empty()) dirs.push_back(String(part));
+            if (colon == StringView::npos) break;
+            rest.remove_prefix(colon + 1);
+        }
+    }
+    for (const String& dir : dirs) {
+        for (const String& name : {first_name, second_name}) {
+            String candidate = dir;
+            if (!candidate.empty() && candidate.back() != '/') candidate += '/';
+            candidate += name;
+#ifdef _WIN32
+            if (access(candidate.c_str(), 0) == 0) return candidate;
+#else
+            if (access(candidate.c_str(), X_OK) == 0) return candidate;
+#endif
+        }
+    }
+    return {};
+}
+
+void maybe_forward_arch_mismatch(int argc, char** argv, bool prefer_lzcc) {
+    if (Ftl::library_mode || argc <= 1) return;
+    if (std::getenv("LZCC_BACKEND") && *std::getenv("LZCC_BACKEND")) return;
+    String requested_opt;
+    MarchFamily requested = MarchFamily::Unknown;
+    for (int i = 1; i < argc; ++i) {
+        StringView a(argv[i]);
+        if (a == "--") break;
+        if (a == "--help" || a == "-h" || a == "help" || a == "--version" || a == "-V" ||
+            a == "-dumpmachine" || a == "-dumpversion" || a == "--plugins")
+            return;
+        if (i == 1 && (a == "daemon" || a == "upgrade" || a == "help")) return;
+        if (a.starts_with("-march=") || a.starts_with("-mcpu=")) {
+            bool cpu = a.starts_with("-mcpu=");
+            StringView v = a.substr(a.find('=') + 1);
+            MarchFamily f = classify_march_value(v, cpu);
+            if (f != MarchFamily::Unknown) {
+                requested_opt = String(a);
+                requested = f;
+                break;
+            }
+        } else if ((a == "-march" || a == "-mcpu") && i + 1 < argc) {
+            bool cpu = a == "-mcpu";
+            StringView v(argv[++i]);
+            MarchFamily f = classify_march_value(v, cpu);
+            if (f != MarchFamily::Unknown) {
+                requested_opt = String(a) + " " + String(v);
+                requested = f;
+                break;
+            }
+        }
+    }
+    if (requested == MarchFamily::Unknown || requested == current_march_family()) return;
+    String triple = alternate_triple_for(requested);
+    String name1, name2;
+    String found = triple.empty() ? String() : find_alternate_toolchain(triple, prefer_lzcc, name1, name2);
+    if (!found.empty()) {
+        if (std::getenv("LZCC_ARCH_FORWARDED") && *std::getenv("LZCC_ARCH_FORWARDED")) {
+            std::fprintf(stderr, "%s: error: recursive -march forwarding detected for %s\n",
+                         lzcc_cli_mode ? "lzcc" : "ftlc", requested_opt.c_str());
+            std::exit(1);
+        }
+        setenv("LZCC_ARCH_FORWARDED", "1", 1);
+        std::fflush(nullptr);
+        execv(found.c_str(), argv);
+        std::fprintf(stderr, "%s: error: cannot execute %s: %s\n", lzcc_cli_mode ? "lzcc" : "ftlc",
+                     found.c_str(), std::strerror(errno));
+        std::exit(1);
+    }
+    const char* fam = requested == MarchFamily::A64 ? "arm64" : "x86-64";
+    std::fprintf(stderr, "%s: error: '%s' targets %s, but this compiler targets %s and no %s toolchain was found\n",
+                 lzcc_cli_mode ? "lzcc" : "ftlc", requested_opt.c_str(), fam, Ftl::target_name().c_str(),
+                 triple.empty() ? String("matching").c_str() : triple.c_str());
+    if (triple.empty()) {
+        std::fprintf(stderr, "  no alternate compiler target is available for this operating system\n");
+    } else {
+        std::fprintf(stderr, "  looked for %s and %s next to this executable and in PATH\n",
+                     name1.c_str(), name2.c_str());
+    }
+    std::exit(1);
 }
 
 }  // namespace

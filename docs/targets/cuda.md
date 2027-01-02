@@ -29,7 +29,7 @@ int main() {
 ```
 
 ```sh
-x86_64-linux-gnu-cuda-ftlc -arch=sm_90 saxpy.cu -o saxpy && ./saxpy
+x86_64-linux-gnu-cuda-ftl-lzcc -arch=sm_90 saxpy.cu -o saxpy && ./saxpy
 ```
 
 ## Good to know

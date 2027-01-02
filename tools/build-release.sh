@@ -68,7 +68,7 @@ target_ext() {
 
 target_prefix() {
     case "$1" in
-        wasm32-wasi|wasm64-wasi) echo "ftlc" ;;
+        wasm32-wasi|wasm64-wasi|x64-linux-cuda) echo "ftl-lzcc" ;;
         *) echo "lzcc" ;;
     esac
 }
@@ -165,7 +165,7 @@ mkdir -p "$out" "$gen_root" build/release
 for target in "${targets[@]}"; do
     echo "==> $target"
     if [ "$target" = x64-linux-cuda ]; then
-        normal="lzcc-$target"
+        normal="ftl-lzcc-$target"
         plugins="$normal-plugins"
         build_cuda_release "$gen_root/$target" "$normal" "$plugins"
         test -s "$out/$normal"

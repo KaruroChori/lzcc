@@ -1,3 +1,6 @@
+> [!NOTE]  
+> This document is about upstream fltc, it does not fully apply to us. It will be reviewed at a later time.
+
 # Install, upgrade, remove
 
 The fork disables self-update: `ftlc upgrade` reports that lzcc is updated from the fork.
@@ -55,5 +58,4 @@ ftlc upgrade   # the newest upstream release (disabled in the fork)
 rm -rf ~/.ftlc ~/.cache/ftlc   # remove FTLC and its compile cache
 ```
 
-`curl -fsSL https://ftlc.sh | FTLC_INSTALL=<dir> bash` installs in `<dir>/bin` instead. The cache is in
-`$FTLC_CACHE_DIR` when that is set, else in `$XDG_CACHE_HOME/ftlc` when that is.
+

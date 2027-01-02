@@ -128,13 +128,15 @@ ftlc --diagnostics-format=json main.c   # one JSON object per diagnostic
 
 See [diagnostics](diagnostics.md).
 
-## Other commands
+## Daemonized compiler
 
 ```sh
-ftlc upgrade                    # install the newest release (x86-64 or arm64 Linux, macOS on Apple silicon)
-ftlc upgrade --check            # only say whether there is one
-```
+# Start the daemon in the background
+lzcc daemon
+lzcc daemon --socket /tmp/lzccd.sock --jobs 4
+lzcc daemon --foreground --socket /tmp/lzccd.sock   # debug/foreground mode
 
-`ftlc upgrade <version>` installs that upstream release, newer or older. `--force` reinstalls this version,
-or installs the latest release when it is older than this one. The fork disables self-update; see the
-[fork guide](fork.md#fork-update-policy).
+# Compile through it using an explicit socket or LZCCD_SOCKET
+lzcc --socket /tmp/lzccd.sock -O2 main.c -o app
+LZCCD_SOCKET=/tmp/lzccd.sock lzcc -O2 main.c -o app
+```

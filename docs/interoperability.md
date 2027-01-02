@@ -1,3 +1,12 @@
+<!--
+SPDX-License-Identifier: LGPL-3.0-or-later
+Copyright (c) 2026 karurochari
+Copyright (c) 2026 lazy-eggplant
+-->
+
+> [!NOTE]  
+> This document is most surely correct but LLM written slop. It will be made readable by humans soon TM
+
 # C and C++ interoperability compatibility
 
 This page defines the tested compatibility contract for the native-object workflows.

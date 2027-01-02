@@ -1,3 +1,7 @@
+
+> [!NOTE]  
+> This document is about upstream fltc, it does not fully apply to us. It will be reviewed at a later time.
+
 # Start here
 
 ## Install

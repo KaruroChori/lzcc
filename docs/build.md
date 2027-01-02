@@ -1,4 +1,4 @@
-# Build from source
+# Raw build
 
 With an installed `ftlc` on x86-64 Linux, from the release's top directory (on another machine see
 [other targets](#other-targets)):
@@ -12,7 +12,10 @@ build/mkimage build/gen/libimage.bin build/gen/libimage_embed.cpp
 ftlc $flags -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage1
 ```
 
-The compiler chooses its CLI personality from `argv[0]`: `ftlc` keeps the standalone static default, while a symlink/copy named `lzcc` (`ln -sf build/stage2 build/lzcc`) selects the GCC/Clang-compatible driver. See the [fork guide](fork.md) for the `lzcc`, native-object, runtime-forwarding, and freestanding workflows.
+The compiler chooses its CLI personality from `argv[0]`: `ftlc` keeps the standalone static default, 
+while a symlink/copy named `lzcc` (`ln -sf build/stage2 build/lzcc`) selects the GCC/Clang-compatible driver.  
+
+See the [fork guide](fork.md) for the `lzcc`, native-object, runtime-forwarding, and freestanding workflows.
 
 `build/stage1` is a working compiler. The published binary also carries a cache of precompiled runtime code,
 recorded by compiling the programs in `src/tools/train`, and is built twice:
@@ -38,7 +41,7 @@ A stock xmake 3.x installation can build and install the compiler from a fresh c
 `lzcc` or `ftlc`:
 
 ```sh
-xmake
+xmake #Optionally specify which architectures to cross-build for.
 xmake install -o ~/.local
 ```
 
@@ -53,18 +56,13 @@ equivalent C++23 Clang). It builds one compiler with the default plugins compile
 - for the native-object Linux target (`x86_64-linux-gnu`), `lib/x86_64-linux-gnu/` contains `libftlc.so`, `libftlc.a`, `libftlc.o`, and `libftlc-pic.o`, plus `liblzcc.so`, `liblzcc.a`, and `lzcc-lib.o`;
 - on Unix hosts, `share/lzcc/lzccd.{service,plist}` and `bin/lzcc-daemon-setup`.
 
-Use `xmake f --plugins=n` for a compiler without plugins. The default plugin set is `data` (JSON, CSV,
-TOML), `regex`, `omp`, `git`, `interp`, and `layout`; `xmake f --plugin_set=all` includes `sql`, `si`, and
-`soa`, and `--plugin_set=data,regex,...` selects an explicit list. `xmake -r` forces a full rebuild and
-`xmake clean` removes `build/xmake`. Existing builds are skipped when the sources, host compiler, target, and
-plugin selection are unchanged.
+Use `xmake f --plugins=n` for a compiler without plugins. By default a selection of plugins is picked; `xmake f --plugin_set=all` or and `--plugin_set=data,regex,...` for a specific list are options. `xmake -r` forces a full rebuild and `xmake clean` removes `build/xmake`. Existing builds are skipped when the sources, host compiler, target, and plugin selection are unchanged.
 
 ### Cross targets with xmake
 
 Select one or more targets with `xmake f --lzcc_targets=<list>`; the default is `host`, and `all` selects
 every target. Target names are GCC triples: `x86_64-linux-gnu`, `aarch64-linux-gnu`, `arm64-apple-darwin`,
-`x86_64-w64-mingw32`, `wasm32-wasi`, and `wasm64-wasi`. Legacy short aliases such as `x64-linux` and
-`a64-linux` are accepted for now, but will be deprecated shortly.
+`x86_64-w64-mingw32`, `wasm32-wasi`, and `wasm64-wasi`. 
 
 For each selected target, `xmake build` builds a compiler that runs on the build host and emits code for that
 target. `xmake install -o <prefix>` installs the host target as `bin/<host-triple>-lzcc` plus a
@@ -111,12 +109,8 @@ The manual bootstrap sequence is the standard one with `-DFTLC_CUDA=1 -include s
 build `mkembed`/`mkimage` with that define, run `mkembed src build/gen/cuda`, build `cuda-stage1`, build the two
 GPU runtime images with `--cuda-image=0x10000000`/`0x20000000`, run `mkembed --cuda`, build the prebuilt stage1c,
 record the runtime memo from `src/tools/train/*` and `src/cuda/train/*.cu`, then build and compare stages 2 and 3.
-The FTL libraries and TypeScript tooling are intentionally not part of the fork.
 
 ## Other targets
-
-Targets: `x64-linux`, `x64-linux-cuda`, `a64-linux`, `a64-macos`, `x64-windows`, `wasm64-wasi`, `wasm32-wasi`. For example
-`a64-linux`:
 
 ```sh
 defines="-DFTL_ARCH_A64 -DFTL_OS_LINUX"; target=a64-linux; gen=build/gen/$target
@@ -136,23 +130,3 @@ commands, also to the one that builds `mkembed`; on macOS leave out `-static`.
 (`-DFTL_ARCH_A64 -DFTL_OS_MACOS`, no `-fsigned-char`) the hosted compiler runs on Apple silicon. The other cross
 compilers take `-DFTL_ARCH_X64 -DFTL_OS_WINDOWS` (`x64-windows`), `-DFTL_ARCH_WASM64 -DFTL_OS_WASI` (`wasm64-wasi`)
 and `-DFTL_ARCH_WASM32 -DFTL_OS_WASI` (`wasm32-wasi`).
-
-`-fsigned-char` is needed for a compiler that runs on arm64 Linux. With `target=a64-macos`
-(`-DFTL_ARCH_A64 -DFTL_OS_MACOS`, no `-fsigned-char`) the hosted compiler runs on Apple silicon. The other cross
-compilers take `-DFTL_ARCH_X64 -DFTL_OS_WINDOWS` (`x64-windows`), `-DFTL_ARCH_WASM64 -DFTL_OS_WASI` (`wasm64-wasi`)
-and `-DFTL_ARCH_WASM32 -DFTL_OS_WASI` (`wasm32-wasi`).
-
-## Release builds
-
-Releases are published by pushing a `v<version>` tag that matches `src/version.h` (for example `v0.5.3` when
-`ftlc_public_version` is `0.5.3`). If the GitHub release was created first through the web UI, run the `release`
-workflow manually with that tag to upload the assets to it. The workflow builds every target and plugin variant
-through `tools/build-release.sh`:
-
-```sh
-bash tools/build-release.sh --stage2 build/stage2 --mkembed build/mkembed --out dist
-```
-
-It produces `lzcc-<target>` and `lzcc-<target>-plugins` desktop binaries (including `lzcc-x64-linux-cuda*`), `lzcc-x64-windows*.exe` for Windows, and
-`ftlc-wasm32-wasi*.wasm` / `ftlc-wasm64-wasi*.wasm` for WASI, plus `latest.txt` and a generated `checksums.txt`.
-The WASI-hosted binaries are named `ftlc-*` because the `lzcc` driver is not available in WebAssembly-hosted builds.

@@ -1,4 +1,7 @@
-# CUDA benchmarks
+> [!NOTE]  
+> This document is about upstream fltc, it does not fully apply to us. It will be reviewed at a later time.
+
+# CUDA benchmarks from upstream
 
 Clean builds and kernel speed on one GPU, from the same unchanged source with nvcc and CUDA target. Speed is nvcc's time divided by CUDA target's: above 1.00x, CUDA target is faster. Over these rows, builds are 27x faster and speed is 1.07x (geometric means). [CUDA support](cuda.md) is experimental: other programs gain less, can be slower, or fail.
 

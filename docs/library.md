@@ -1,3 +1,6 @@
+> [!NOTE]  
+> This document is about upstream fltc, it does not fully apply to us. It will be reviewed at a later time.
+
 # Library additions
 
 FTLC's C and C++ libraries are the standard ones. These are the extras; other compilers do not have them.

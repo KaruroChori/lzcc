@@ -1,3 +1,6 @@
+> [!NOTE]  
+> This document is about upstream fltc, and it probably does not apply fully as we already have our shared libraries support.
+
 # Shared libraries (experimental)
 
 A program can open a shared library with `dlopen` and call its functions: a graphics driver, BLAS, a plugin, a library

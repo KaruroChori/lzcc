@@ -1,3 +1,6 @@
+> [!NOTE]  
+> This document is about upstream fltc, it does not fully apply to us. It will be reviewed at a later time.
+
 # How FTLC differs from GCC and Clang
 
 FTLC compiles ordinary C23 and C++23 as GCC and Clang do. The differences below are deliberate. A feature FTLC

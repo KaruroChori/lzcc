@@ -1,3 +1,6 @@
+> [!NOTE]  
+> This document is most surely correct but LLM written slop. It will be made readable by humans soon TM
+
 # Plugins
 
 A plugin adds to the language. It runs inside the compiler while your program builds: it reads a data file,

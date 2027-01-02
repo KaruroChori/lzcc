@@ -4,6 +4,9 @@ Copyright (c) 2026 karurochari
 Copyright (c) 2026 lazy-eggplant
 -->
 
+> [!NOTE]  
+> This document is most surely correct but LLM written slop. It will be made readable by humans soon TM
+
 # Compiler library API
 
 The compiler core can be used in-process through a small C ABI. It is declared in

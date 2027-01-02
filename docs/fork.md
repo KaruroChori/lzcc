@@ -1,3 +1,12 @@
+<!--
+SPDX-License-Identifier: LGPL-3.0-or-later
+Copyright (c) 2026 karurochari
+Copyright (c) 2026 lazy-eggplant
+-->
+
+> [!NOTE]  
+> This document is LLM generated, it will be reviewed soon TM
+
 # Fork guide: `lzcc`, native objects, and freestanding builds
 
 This fork keeps the original FTLC compiler and runtime, and adds workflows for building native objects, linking with system libraries, sharing the runtime, and compiling freestanding programs.

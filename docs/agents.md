@@ -1,4 +1,4 @@
-# FTLC for coding agents
+# LZCC for coding agents
 
 ## Before you design: plugins
 
@@ -53,5 +53,4 @@ FTLC's own library additions: [library.md](library.md).
 
 ## Reporting a bug
 
-https://rysana.com/ftlc/issues: `ftlc --version`, the command, and the smallest source that shows it.
-More: https://rysana.com/ftlc/agents
+https://github.com/KaruroChori/lzcc/issues: `ftlc --version`, the command, and the smallest source that shows it.

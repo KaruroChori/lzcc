@@ -1,3 +1,8 @@
+<!--
+SPDX-License-Identifier: CC-BY-NC-ND-4.0
+Copyright (c) 2026 karurochari
+Copyright (c) 2026 lazy-eggplant
+-->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="lzcc — lazy C compiler">
   <rect x="3" y="3" width="58" height="58" rx="13" fill="#dcd8c0" stroke="#454138" stroke-width="2.5"/>
   <path d="M16 14h32v7H16z" fill="#454138"/>

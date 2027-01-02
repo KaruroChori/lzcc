@@ -15,6 +15,7 @@
 #include "ir/util.h"
 #endif
 #include "ir/x86_vops.h"
+#include "ir/neon_vops.h"
 
 #include <atomic>
 #include <deque>
@@ -2777,8 +2778,12 @@ class Lowerer {
                     case 1: bin(Op::FSub, Ty::F32); break;
                     case 2: bin(Op::FMul, Ty::F32); break;
                     case 3: bin(Op::FDiv, Ty::F32); break;
-                    case 4: bin(Op::FMin, Ty::F32); break;
-                    case 5: bin(Op::FMax, Ty::F32); break;
+                    case 4:
+                    case 5:
+                        r = emit(Op::VOp, Ty::V128, {a, b});
+                        r->mem = Ty::F32;
+                        r->imm = neon_vop_misc(op == 4, 2, 16);
+                        break;
                     case 6:
                     case 7: {
                         r = emit(op == 6 ? Op::FAbs : Op::FNeg, Ty::V128, {a});

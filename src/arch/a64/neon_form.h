@@ -39,6 +39,7 @@ struct NeonForm {
             if (opc == 10) return {F::DupLane, u8(size)};
             if (opc == 11 || opc == 12) return {F::Reverse, u8(size), u8(opc == 11 ? 3 : 2)};
             if (opc > 16 && opc < 24) return {F::Bin, u8(size), 0, false, neon_permute(size, opc - 16)};
+            if (opc == 16) return {F::Bin, u8(size), 0, false, (u ? 0x4EA0F400u : 0x4E20F400u) | ((size & 1) << 22)};
             if (opc == 24) return {F::Across, u8(size), 0, u != 0, 0x0E617800u | u << 30};
             if (opc >= 26 && opc <= 28)
                 return {F::Bin, u8(size), 0, false, (opc == 26 ? 0x6EA0E400u : opc == 27 ? 0x6E20E400u : 0x4E20E400u) | (size & 1) << 22};

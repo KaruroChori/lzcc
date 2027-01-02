@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build release binaries for every supported target, including plugin variants.
+# Build release binaries for every supported target, with the default plugins included.
 # Usage: tools/build-release.sh [--stage2 PATH] [--mkembed PATH] [--out DIR] [--gen-root DIR]
 # Run from any directory in the repository. The stage2 compiler must target x64-linux.
 set -euo pipefail
@@ -32,8 +32,7 @@ if [ -n "${MEMO:-}" ]; then
 fi
 
 ensure_plugin_manifest() {
-    if [ ! -f plugins/ftlc_plugins.inc ]; then
-        cat > plugins/ftlc_plugins.inc <<'EOF'
+    cat > plugins/ftlc_plugins.inc <<'EOF'
 #include "data/json.cpp"
 #include "data/csv.cpp"
 #include "data/toml.cpp"
@@ -43,7 +42,6 @@ ensure_plugin_manifest() {
 #include "git/git.cpp"
 #include "interp/interp.cpp"
 EOF
-    fi
 }
 
 target_defines() {
@@ -99,7 +97,7 @@ targets=(x64-linux a64-linux a64-macos x64-windows wasm32-wasi wasm64-wasi x64-l
 assets=()
 
 build_cuda_release() {
-    local gen="$1" normal="$2" plugins="$3"
+    local gen="$1" normal="$2"
     local tdir=build/release/cuda
     mkdir -p "$tdir" "$gen"
     local cuda_flags=(-DFTLC_CUDA=1 -include src/cuda/core_includes.h)
@@ -142,21 +140,15 @@ build_cuda_release() {
     local memohash
     memohash=$(sha256sum "$gen/rtmemo.inc" | cut -c1-64)
     local memo=(-DFTLC_CUDA_PREBUILT "-DFTLC_RTMEMO_IMAGE=$memohash")
-    for variant in normal plugins; do
-        local target_out="$normal" pflags=()
-        if [ "$variant" = plugins ]; then
-            target_out="$plugins"
-            pflags=(-DFTLC_PLUGINS -Iplugins)
-        fi
-        local s2="$tdir/cuda-stage2-$variant" s3="$tdir/cuda-stage3-$variant"
-        "$stage1" "${flags[@]}" "${defines[@]}" "${cuda_flags[@]}" "${memo[@]}" "${pflags[@]}" \
-            -Isrc -I"$gen" src/unity.cpp -static -o "$s2"
-        "$s2" "${flags[@]}" "${defines[@]}" "${cuda_flags[@]}" "${memo[@]}" "${pflags[@]}" \
-            -Isrc -I"$gen" src/unity.cpp -static -o "$s3"
-        cmp "$s2" "$s3"
-        cp "$s2" "$out/$target_out"
-        chmod +x "$out/$target_out"
-    done
+    local pflags=(-DFTLC_PLUGINS -Iplugins)
+    local s2="$tdir/cuda-stage2" s3="$tdir/cuda-stage3"
+    "$stage1" "${flags[@]}" "${defines[@]}" "${cuda_flags[@]}" "${memo[@]}" "${pflags[@]}" \
+        -Isrc -I"$gen" src/unity.cpp -static -o "$s2"
+    "$s2" "${flags[@]}" "${defines[@]}" "${cuda_flags[@]}" "${memo[@]}" "${pflags[@]}" \
+        -Isrc -I"$gen" src/unity.cpp -static -o "$s3"
+    cmp "$s2" "$s3"
+    cp "$s2" "$out/$normal"
+    chmod +x "$out/$normal"
 }
 ensure_plugin_manifest
 rm -rf "$out" "$gen_root"
@@ -166,12 +158,10 @@ for target in "${targets[@]}"; do
     echo "==> $target"
     if [ "$target" = x64-linux-cuda ]; then
         normal="ftl-lzcc-$target"
-        plugins="$normal-plugins"
-        build_cuda_release "$gen_root/$target" "$normal" "$plugins"
+        build_cuda_release "$gen_root/$target" "$normal"
         test -s "$out/$normal"
-        test -s "$out/$plugins"
-        assets+=("$normal" "$plugins")
-        echo "    built $normal and $plugins"
+        assets+=("$normal")
+        echo "    built $normal"
         continue
     fi
     read -r -a defines <<< "$(target_defines "$target")"
@@ -179,7 +169,6 @@ for target in "${targets[@]}"; do
     ext=$(target_ext "$target")
     prefix=$(target_prefix "$target")
     normal="$prefix-$target$ext"
-    plugins="$prefix-$target-plugins$ext"
     gen="$gen_root/$target"
     mkdir -p "$gen"
 
@@ -189,23 +178,20 @@ for target in "${targets[@]}"; do
     "$mkimage" "$gen/libimage.bin" "$gen/libimage_embed.cpp"
 
     if [ "$target" = x64-linux ]; then
-        cp "$stage2" "$out/$normal"
-        chmod +x "$out/$normal"
         prepare_x64_memo "$gen"
         "$stage2" "${flags[@]}" "${memo[@]}" "${defines[@]}" -DFTLC_PLUGINS \
-            -Iplugins -Isrc -I"$gen" src/unity.cpp -static -o "$out/$plugins"
+            -Iplugins -Isrc -I"$gen" src/unity.cpp -static -o "$out/$normal"
+        chmod +x "$out/$normal"
     else
         cross="build/release/cross-$target"
         "$stage2" "${flags[@]}" "${defines[@]}" -Isrc -I"$gen" src/unity.cpp -static -o "$cross"
-        "$cross" "${flags[@]}" "${hosted[@]}" "${defines[@]}" -Isrc -I"$gen" src/unity.cpp -o "$out/$normal"
         "$cross" "${flags[@]}" "${hosted[@]}" "${defines[@]}" -DFTLC_PLUGINS \
-            -Iplugins -Isrc -I"$gen" src/unity.cpp -o "$out/$plugins"
+            -Iplugins -Isrc -I"$gen" src/unity.cpp -o "$out/$normal"
     fi
 
     test -s "$out/$normal"
-    test -s "$out/$plugins"
-    assets+=("$normal" "$plugins")
-    echo "    built $normal and $plugins"
+    assets+=("$normal")
+    echo "    built $normal"
 done
 
 version=$(sed -n 's/.*ftlc_public_version = "\([^"]*\)".*/\1/p' src/version.h)

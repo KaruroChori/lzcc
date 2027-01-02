@@ -8,18 +8,6 @@
 
 set_project("lzcc")
 
-option("plugins")
-    set_default(true)
-    set_showmenu(true)
-    set_description("Compile plugins into the compiler (use --plugins=n to disable)")
-option_end()
-
-option("plugin_set")
-    set_default("default")
-    set_showmenu(true)
-    set_description("Plugins to compile in: default, all, or a comma list (data,regex,omp,git,interp,layout,sql,si,soa)")
-option_end()
-
 option("lzcc_targets")
     set_default("host")
     set_showmenu(true)
@@ -96,7 +84,6 @@ local function helpers(os, io, path, hash, option, try, catch)
         soa = {"soa/soa.cpp"},
     }
     local default_plugin_order = {"data", "regex", "omp", "git", "interp", "layout"}
-    local all_plugin_order = {"data", "regex", "omp", "git", "interp", "layout", "sql", "si", "soa"}
 
     local function log(message)
         print("[lzcc] " .. message)
@@ -214,39 +201,10 @@ local function helpers(os, io, path, hash, option, try, catch)
     end
 
     local function selected_plugins()
-        local enabled = config_value("plugins", true)
-        if enabled == false or enabled == "n" or enabled == "no" or enabled == "0" then
-            return nil
-        end
-        local spec = config_value("plugin_set", "default")
-        local order = {}
-        if spec == "default" then
-            order = default_plugin_order
-        elseif spec == "all" then
-            order = all_plugin_order
-        else
-            for raw in string.gmatch(spec, "[^,]+") do
-                local name = raw:gsub("^%s+", ""):gsub("%s+$", "")
-                if name ~= "" then
-                    if not plugin_groups[name] then
-                        fail("unknown plugin group '" .. name .. "' in --plugin_set (expected " ..
-                            table.concat(all_plugin_order, ", ") .. ")")
-                    end
-                    order[#order + 1] = name
-                end
-            end
-            if #order == 0 then
-                fail("--plugin_set is empty (use --plugins=n to disable plugins)")
-            end
-        end
         local files = {}
-        local seen = {}
-        for _, name in ipairs(order) do
-            if not seen[name] then
-                seen[name] = true
-                for _, filepath in ipairs(plugin_groups[name]) do
-                    files[#files + 1] = filepath
-                end
+        for _, name in ipairs(default_plugin_order) do
+            for _, filepath in ipairs(plugin_groups[name]) do
+                files[#files + 1] = filepath
             end
         end
         return files
@@ -268,17 +226,11 @@ local function helpers(os, io, path, hash, option, try, catch)
     end
 
     local function plugin_flags(files)
-        if not files then
-            return {}
-        end
         write_plugin_manifest(files)
         return {"-DFTLC_PLUGINS", "-I" .. builddir .. "/gen", "-Iplugins"}
     end
 
     local function plugin_description(files)
-        if not files then
-            return "none"
-        end
         return table.concat(files, ",")
     end
 

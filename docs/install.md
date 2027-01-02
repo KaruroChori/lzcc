@@ -13,18 +13,18 @@ SHA-256 of every uploaded binary.
 
 | Target | Assets | Notes |
 |---|---|---|
-| `x64-linux` | `lzcc-x64-linux`, `lzcc-x64-linux-plugins` | Primary target. |
-| `x64-linux-cuda` | `ftl-lzcc-x64-linux-cuda`, `ftl-lzcc-x64-linux-cuda-plugins` | Experimental CUDA compiler. |
-| `a64-linux` | `lzcc-a64-linux`, `lzcc-a64-linux-plugins` | Experimental. |
-| `a64-macos` | `lzcc-a64-macos`, `lzcc-a64-macos-plugins` | Experimental; Apple silicon. |
-| `x64-windows` | `lzcc-x64-windows.exe`, `lzcc-x64-windows-plugins.exe` | Experimental. |
-| `wasm32-wasi` | `ftl-lzcc-wasm32-wasi.wasm`, `ftl-lzcc-wasm32-wasi-plugins.wasm` | WASI-hosted compiler module; needs a runtime with simd128, tail calls and exception handling. |
-| `wasm64-wasi` | `ftl-lzcc-wasm64-wasi.wasm`, `ftl-lzcc-wasm64-wasi-plugins.wasm` | As wasm32-wasi, plus memory64. |
+| `x64-linux` | `lzcc-x64-linux` | Primary target. |
+| `x64-linux-cuda` | `ftl-lzcc-x64-linux-cuda` | Experimental CUDA compiler. |
+| `a64-linux` | `lzcc-a64-linux` | Experimental. |
+| `a64-macos` | `lzcc-a64-macos` | Experimental; Apple silicon. |
+| `x64-windows` | `lzcc-x64-windows.exe` | Experimental. |
+| `wasm32-wasi` | `ftl-lzcc-wasm32-wasi.wasm` | WASI-hosted compiler module; needs a runtime with simd128, tail calls and exception handling. |
+| `wasm64-wasi` | `ftl-lzcc-wasm64-wasi.wasm` | As wasm32-wasi, plus memory64. |
 
 Desktop binaries named `lzcc-*` select the GCC/Clang-compatible driver automatically. Copy or rename one to
-`ftl-lzcc` to select the standalone `ftl-lzcc` personality. The `-plugins` assets include the bundled plugins (JSON, CSV,
-TOML, SQL, regex, si, soa, layout, OpenMP, git includes and interpolation). The WASI-hosted compilers have no
-`lzcc` driver, so they are named `ftl-lzcc-*`; pass them to a WASI runtime such as Wasmtime.
+`ftl-lzcc` to select the standalone `ftl-lzcc` personality. Every release binary includes the default plugin set
+(data: JSON/CSV/TOML, regex, omp, git, interp, layout). The WASI-hosted compilers have no `lzcc` driver, so they
+are named `ftl-lzcc-*`; pass them to a WASI runtime such as Wasmtime.
 
 ## Fork build
 

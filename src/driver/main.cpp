@@ -1549,7 +1549,7 @@ Options parse_args(int argc, char** argv) {
             if (a == "-framework") option_error("'-framework': FTLC does not support Objective-C and Apple's frameworks yet");
             if (a == "-fopenmp") {
                 if (!Ftl::Plugin::find("omp"))
-                    option_error("'%s': this compiler is built without the omp plugin; use ftlc-plugins or lzcc-plugins",
+                    option_error("'%s': this compiler is built without the omp plugin; rebuild with the default plugin set",
                                  a.c_str());
                 o.openmp = true;
                 continue;
@@ -3573,7 +3573,7 @@ struct ProviderPass {
             for (const Ftl::Plugin::Plugin* p : Ftl::Plugin::all())
                 for (const char* e : p->providers)
                     if (e) list += String(list.empty() ? "" : ", ") + e;
-            if (list.empty()) list = "none: this ftlc is built without plugins; ftlc-plugins has them";
+            if (list.empty()) list = "none: this compiler is built without plugins";
             error(at, "no plugin provides declarations for '" + found + "' (providers: " + list + ")");
             return "";
         }

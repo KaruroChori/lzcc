@@ -58,7 +58,7 @@ compiled in and installs:
 - for the native-object Linux target (`x86_64-linux-gnu`), `lib/x86_64-linux-gnu/` contains `libftlc.so`, `libftlc.a`, `libftlc.o`, and `libftlc-pic.o`, plus `liblzcc.so`, `liblzcc.a`, and `lzcc-lib.o`;
 - on Unix hosts, `share/lzcc/lzccd.{service,plist}` and `bin/lzcc-daemon-setup`.
 
-Use `xmake f --plugins=n` for a compiler without plugins. By default a selection of plugins is picked; `xmake f --plugin_set=all` or and `--plugin_set=data,regex,...` for a specific list are options. `xmake -r` forces a full rebuild and `xmake clean` removes `build/xmake`. Existing builds are skipped when the sources, host compiler, target, and plugin selection are unchanged.
+Every build includes the default plugin set (data: JSON/CSV/TOML, regex, omp, git, interp, layout). `xmake -r` forces a full rebuild and `xmake clean` removes `build/xmake`. Existing builds are skipped when the sources, host compiler, and target are unchanged.
 
 ### Cross targets with xmake
 

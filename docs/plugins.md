@@ -12,9 +12,9 @@ the build, and what is left goes through the same optimizer as the rest of your 
 (``re`[a-z]+` ``), load a file as typed constants (`__load("config.toml")`), import a file as code
 (`__import("schema.sql")`) or act on an attribute (`[[soa::layout]]`).
 
-The default `ftl-lzcc` has no plugins. `plugins/` has data (JSON, CSV, TOML), regex, omp, git, interp, layout,
-sql, si, and soa. The default build includes data, regex, omp, git, interp, and layout; sql, si, and soa are
-opt-in. Plugins are experimental: how they are written may change between releases.
+`plugins/` has data (JSON, CSV, TOML), regex, omp, git, interp, layout, sql, si, and soa. Every standard build
+includes the default plugin set: data, regex, omp, git, interp, and layout. Custom builds can change the manifest
+as described below. Plugins are experimental: how they are written may change between releases.
 
 ## Build a compiler with plugins
 
@@ -30,9 +30,8 @@ is used like `ftl-lzcc`, and is as fast; it can also be copied or symlinked as `
 runtime code that the second one carries, as in [build from source](build.md). Set `FTLC` to build with an
 `ftl-lzcc` that is not on the `PATH`.
 
-Building with xmake installs one `lzcc`/`ftl-lzcc` with the default plugins compiled in; use
-`xmake f --plugins=n` to disable plugins, `xmake f --plugin_set=all` for every plugin, or
-`xmake f --plugin_set=data,regex,...` for an explicit list. See [build from source](build.md#with-xmake).
+Building with xmake installs `lzcc`/`ftl-lzcc` with the default plugins compiled in. See
+[build from source](build.md#with-xmake).
 
 For the manual plugin build, `plugins/ftlc_plugins.inc` lists the plugins to build in. It is written with the
 default set (json, csv, toml, re, omp, git, layout, interp) when missing: leave some out, or add your own, and

@@ -1,7 +1,7 @@
 # CMake toolchain file for the lzcc GCC/Clang-compatible driver.
 #
 # Usage:
-#   cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=/path/to/lzcc/cmake/lzcc-toolchain.cmake \
+#   cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=/path/to/lzcc/tools/cmake/lzcc-toolchain.cmake \
 #         -DLZCC_COMPILER=/path/to/lzcc
 #
 # If LZCC_COMPILER is omitted, lzcc is searched in PATH.

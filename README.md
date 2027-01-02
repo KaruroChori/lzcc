@@ -115,11 +115,11 @@ lzcc -std=gnu23 demo.c -o demo
 
 ## CMake
 
-A toolchain file is provided at [`cmake/lzcc-toolchain.cmake`](cmake/lzcc-toolchain.cmake):
+A toolchain file is provided at [`tools/cmake/lzcc-toolchain.cmake`](tools/cmake/lzcc-toolchain.cmake):
 
 ```sh
 cmake -S . -B build -G Ninja \
-  -DCMAKE_TOOLCHAIN_FILE=/path/to/lzcc/cmake/lzcc-toolchain.cmake \
+  -DCMAKE_TOOLCHAIN_FILE=/path/to/lzcc/tools/cmake/lzcc-toolchain.cmake \
   -DLZCC_COMPILER=/path/to/lzcc
 cmake --build build
 ```

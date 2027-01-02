@@ -49,8 +49,8 @@ int compare_nodes(Node* n1, Node* n2) {
     if (!n1) return 1;
     if (!n2) return -1;
     if (n1->parent && n1->parent == n2->parent) return n1->pos() - n2->pos();
-    auto s1 = get_source_file_of_node(n1);
-    auto s2 = get_source_file_of_node(n2);
+    auto s1 = get_file_of(n1);
+    auto s2 = get_file_of(n2);
     if (s1 == s2) return n1->pos() - n2->pos();
     return (s1 ? s1->index_in_program : 0) - (s2 ? s2->index_in_program : 0);
 }
@@ -123,13 +123,13 @@ bool call_like_expression_may_have_type_arguments(Node* node) {
 }
 
 bool is_unchecked_js_suggestion(Node* node, Symbol* suggestion, bool exclude_classes) {
-    if (auto file = get_source_file_of_node(node)) {
+    if (auto file = get_file_of(node)) {
         if (compiler_options->check_js == TSUnknown && !file->check_js_directive
             && (file->script_kind == ScriptKindJS || file->script_kind == ScriptKindJSX)) {
             SourceFile* declaration_file{};
             if (suggestion) {
                 if (auto first_declaration = first_or_nil(suggestion->declarations()); first_declaration)
-                    declaration_file = get_source_file_of_node(first_declaration);
+                    declaration_file = get_file_of(first_declaration);
             }
             auto suggestion_has_no_extends_or_decorators = !suggestion || !suggestion->value_declaration()
                 || !is_class_like(suggestion->value_declaration())

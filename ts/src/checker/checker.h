@@ -221,6 +221,13 @@ struct FlowLoopKey {
     u64 hash() const { return hash_all(flow_node, ref_key); }
 };
 
+struct FlowStateKey {
+    P<FlowNode> flow_node{};
+    u64 state{};
+    bool operator==(const FlowStateKey&) const = default;
+    u64 hash() const { return hash_all(flow_node, state); }
+};
+
 struct KnownFlowType {
     P<Type> t{};
     int depth{};
@@ -315,6 +322,7 @@ struct WideningContext {
     Str property_name{};
     Slice<Type*> siblings{};
     Slice<Symbol*> resolved_properties{};
+    bool has_properties{};
     HashMap<Str, WideningContext*> child_contexts{};
     HashMap<Type*, Type*> widened_types{};
     WideningContext* get_child_context(Str property_name);
@@ -496,6 +504,7 @@ struct MappedType : ObjectType {
 
 struct UnionOrIntersectionType : StructuredType {
     Arr<Type*> types_{};
+    TypeFlags flags_within{};
     P<SymbolMap> property_cache{};
     P<SymbolMap> property_cache_without_function_property_augment{};
     Arr<Symbol*> resolved_properties{};
@@ -506,6 +515,7 @@ struct UnionType : UnionOrIntersectionType {
     P<Type> regular_type{};
     P<Type> origin{};
     Str key_property_name{};
+    bool no_subtypes{};
     HashMap<Type*, Type*> constituent_map{};
 };
 
@@ -925,7 +935,9 @@ struct FlowState {
     int depth{}, deepest{};
     u32 start_doubts{};
     int shared_flow_start{};
+    u32 walk{};
     Slice<FlowReduceLabelData*> reduce_labels{};
+    u64 labels{};
     P<FlowState> next{};
 };
 

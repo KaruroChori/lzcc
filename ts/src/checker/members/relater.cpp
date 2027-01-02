@@ -469,7 +469,7 @@ bool elaborate_element(Type* source, Type* target, Relation* relation, Node* pro
     if (!target_prop) {
         auto index_info = get_applicable_index_info(target, name_type);
         if (index_info && index_info->declaration
-            && !program->is_source_file_default_library(get_source_file_of_node(index_info->declaration)->path_key())) {
+            && !program->is_source_file_default_library(get_file_of(index_info->declaration)->path_key())) {
             issued_elaboration = true;
             diagnostic->add_related_info(new_diagnostic_for_node(
                 index_info->declaration, The_expected_type_comes_from_this_index_signature, nullptr));
@@ -480,7 +480,7 @@ bool elaborate_element(Type* source, Type* target, Relation* relation, Node* pro
     if (!issued_elaboration && target_node) {
         if (property_name == "" || (name_type->flags_ & TypeFlagsUniqueESSymbol))
             property_name = type_to_string(name_type);
-        if (!program->is_source_file_default_library(get_source_file_of_node(target_node)->path_key())) {
+        if (!program->is_source_file_default_library(get_file_of(target_node)->path_key())) {
             diagnostic->add_related_info(new_diagnostic_for_node(
                 target_node, The_expected_type_comes_from_property_0_which_is_declared_here_on_type_1,
                 Args(property_name, type_to_string(target))));
@@ -559,7 +559,10 @@ Slice<Symbol*> without_optional(Slice<Symbol*> properties) {
     auto& known = required_properties[int(reinterpret_cast<uptr>(properties.p) >> 5 & 127)];
     if (known.of.p != properties.p || known.of.n != properties.n) {
         auto is_required = [](Symbol* p) { return !(p->flags() & SymbolFlagsOptional); };
-        known = {properties, Core::filter(properties, is_required)};
+        if (len(properties) < 64) known = {properties, Core::filter(properties, is_required)};
+        else if (auto kept = many_required_properties.lookup(properties.p); kept && kept->v.of.n == properties.n)
+            known = kept->v;
+        else many_required_properties.set(properties.p, known = {properties, Core::filter(properties, is_required)});
     }
     return known.required;
 }
@@ -893,26 +896,26 @@ HashMap<Type*, Type*> map_types_by_key_property(Slice<Type*> types, Str key_prop
 
 Type* discriminate_type_by_discriminable_items(Type* target, Discriminator* discriminator) {
     auto types = target->types();
-    auto include = make_slice<Ternary>(len(types));
+    List<int, 64> left, matching;
     for (auto [i, t] : enumerate(types))
-        if (!(t->flags_ & TypeFlagsPrimitive) && !(get_reduced_type(t)->flags_ & TypeFlagsNever))
-            include[i] = TernaryTrue;
+        if (!(t->flags_ & TypeFlagsPrimitive) && !(get_reduced_type(t)->flags_ & TypeFlagsNever)) left.push(i);
     for (int n = 0, count = discriminator->len_(); n < count; ++n) {
         bool matched = false;
-        for (int i = 0; i < len(types); ++i) {
-            if (include[i] == TernaryFalse) continue;
-            if (auto target_type = get_type_of_property_or_index_signature_of_type(types[i], discriminator->name(n))) {
-                if (discriminator->matches(n, target_type)) matched = true;
-                else include[i] = TernaryMaybe;
-            }
+        matching.n = 0;
+        for (int i : left) {
+            auto target_type = get_type_of_property_or_index_signature_of_type(types[i], discriminator->name(n));
+            bool matches = target_type && discriminator->matches(n, target_type);
+            matched |= matches;
+            if (!target_type || matches) matching.push(i);
         }
-        for (auto& included : include)
-            if (included == TernaryMaybe) included = matched ? TernaryFalse : TernaryTrue;
+        if (matched && matching.n < left.n) {
+            left.n = 0;
+            for (int i : matching) left.push(i);
+        }
     }
-    if (Slices::contains(include, TernaryFalse)) {
+    if (left.n < len(types)) {
         Slice<Type*> filtered_types{};
-        for (auto [i, t] : enumerate(types))
-            if (include[i] == TernaryTrue) filtered_types.push(t);
+        for (int i : left) filtered_types.push(types[i]);
         auto filtered = get_union_type_ex(filtered_types, UnionReductionNone, nullptr, nullptr);
         if (!(filtered->flags_ & TypeFlagsNever)) return filtered;
     }

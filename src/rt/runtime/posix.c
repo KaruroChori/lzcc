@@ -854,6 +854,23 @@ in_addr_t inet_addr(const char* s) {
   struct in_addr a;
   return inet_aton(s, &a) ? a.s_addr : 0xffffffffu;
 }
+static int __ftl_numeric(const char* s, unsigned char* out, unsigned* scope) {
+  struct in_addr a;
+  char text[48], *end;
+  unsigned long k = strcspn(s, "%"), v;
+  *scope = 0;
+  if (!s[strcspn(s, " \t\n\v\f\r")] && inet_aton(s, &a)) return memcpy(out, &a, 4), 2;
+  if (k >= sizeof text) return 0;
+  memcpy(text, s, k), text[k] = 0;
+  if (!__ftl_pton6(text, out)) return 0;
+  if (!s[k]) return 10;
+  if (isdigit((unsigned char)s[k + 1])) {
+    v = strtoul(s + k + 1, &end, 10);
+    return *end || v > 0xffffffffUL ? 0 : (*scope = (unsigned)v, 10);
+  }
+  if ((out[0] == 0xfe && (out[1] & 0xc0) == 0x80) || (out[0] == 0xff && (out[1] & 15) == 2)) *scope = if_nametoindex(s + k + 1);
+  return *scope ? 10 : 0;
+}
 static char* __ftl_etc_file(const char* path, long* len) {
   int fd = open(path, 02000000);
   char* buf = fd >= 0 ? (char*)malloc(65536) : 0;
@@ -910,7 +927,7 @@ int __ftl_find_service(const char* name, int port, const char* proto, char* name
     }
   return found;
 }
-static char __ftl_hosts_name[256];
+static __thread char __ftl_hosts_name[256];
 static int __ftl_hosts_reverse(const void* addr, int family) {
   int hit = 0;
 #if defined(__linux__)
@@ -940,7 +957,16 @@ int getnameinfo(const struct sockaddr* sa, socklen_t len, char* host, socklen_t 
     if (snprintf(host, hl, "%s", __ftl_hosts_name) >= (int)hl) return -12;
   } else {
     if (flags & 8) return -2;
+    char zone[16];
+    int link = sa->sa_family == 10 && ((a6->sin6_addr.s6_addr[0] == 0xfe && (a6->sin6_addr.s6_addr[1] & 0xc0) == 0x80)
+                                       || (a6->sin6_addr.s6_addr[0] == 0xff && (a6->sin6_addr.s6_addr[1] & 15) == 2));
+    unsigned scope = sa->sa_family == 10 ? a6->sin6_scope_id : 0;
     if (host && hl && !inet_ntop(sa->sa_family, addr, host, hl)) return -12;
+    unsigned long at = host && hl ? strlen(host) : 0;
+    if (at && scope) {
+      if (!link || flags & 256 || !if_indextoname(scope, zone)) snprintf(zone, sizeof zone, "%u", scope);
+      if (snprintf(host + at, hl - at, "%%%s", zone) >= (int)(hl - at)) return -12;
+    }
   }
   unsigned short port = sa->sa_family == 2 ? a4->sin_port : a6->sin6_port;
   int p = (port >> 8 | port << 8) & 0xffff;
@@ -1000,13 +1026,23 @@ static int __ftl_hosts(const char* name, int family, unsigned char (*out)[16], i
   return n;
 }
 #endif
+#if defined(__linux__) && !defined(__ftl_host_os__)
+int __ftl_dns(const char* name, int family, int config, unsigned char (*out)[16], int* fams, int max, char* canon, long until);
+#endif
+static int __ftl_lookup(const char* name, int family, int config, unsigned char (*out)[16], int* fams, int max, long until) {
+  int n = __ftl_hosts(name, family, out, fams, max);
+#if defined(__linux__) && !defined(__ftl_host_os__)
+  if (!n && !strchr(name, ':')) n = __ftl_dns(name, family, config, out, fams, max, __ftl_hosts_name, until);
+#endif
+  return n ? n : -2;
+}
 void freeaddrinfo(struct addrinfo* ai);
 __attribute__((noinline)) static void __ftl_service(const char* s, int socktype, long* p) {
   char name[64], proto[16];
   p[0] = socktype == 0 || socktype == 1 ? __ftl_find_service(s, 0, "tcp", name, proto) : -1;
   p[1] = socktype == 0 || socktype == 2 ? __ftl_find_service(s, 0, "udp", name, proto) : -1;
 }
-int getaddrinfo(const char* node, const char* service, const struct addrinfo* hints, struct addrinfo** res) {
+int __ftl_addrinfo(const char* node, const char* service, const struct addrinfo* hints, struct addrinfo** res, long until) {
   int family = hints ? hints->ai_family : 0;
   if (!node && !service) return -2;
   if (family && family != 2 && family != 10) return -6;
@@ -1029,8 +1065,9 @@ int getaddrinfo(const char* node, const char* service, const struct addrinfo* hi
       if (!nt) return -8;
     }
   }
-  unsigned char addrs[8][16];
-  int fams[8], n = 0;
+  unsigned char addrs[48][16];
+  unsigned scope = 0;
+  int fams[48], n = 0;
   int canon = hints && hints->ai_flags & 2;
   if (canon && !node) return -1;
   int gflags = hints ? hints->ai_flags : 0;
@@ -1045,22 +1082,21 @@ int getaddrinfo(const char* node, const char* service, const struct addrinfo* hi
     }
   } else {
     snprintf(__ftl_hosts_name, sizeof __ftl_hosts_name, "%s", node);
-    if (family != 10 && __ftl_pton4(node, addrs[0])) fams[n++] = 2;
-    else if (family != 2 && __ftl_pton6(node, addrs[0])) fams[n++] = 10;
-    else if (!(gflags & 4)) n = __ftl_hosts(node, family, addrs, fams, 8);
-    if (family == 10 && (gflags & 8) && (!n || (gflags & 16))) {
-      int from = n;
-      if (__ftl_pton4(node, addrs[n])) fams[n++] = 2;
-      else if (!(gflags & 4) && n < 8) n += __ftl_hosts(node, 2, addrs + n, fams + n, 8 - n);
-      for (int k = from; k < n; k++) {
-        unsigned char v4[4];
-        memcpy(v4, addrs[k], 4);
-        memset(addrs[k], 0, 16);
-        addrs[k][10] = addrs[k][11] = 0xff;
-        memcpy(addrs[k] + 12, v4, 4);
-        fams[k] = 10;
-      }
+    int fam = __ftl_numeric(node, addrs[0], &scope), v4 = family == 10 && gflags & 8;
+    if (fam && family && fam != family && !(v4 && fam == 2)) return -9;
+    if (fam) fams[n++] = fam;
+    else if (gflags & 4) return -2;
+    else n = __ftl_lookup(node, family, gflags & 32, addrs, fams, 48, until);
+    if (v4 && !fam && (n < 0 || gflags & 16)) {
+      int k = n < 0 ? 0 : n, more = k < 48 ? __ftl_lookup(node, 2, 0, addrs + k, fams + k, 48 - k, until) : 0;
+      n = more > 0 ? k + more : n;
     }
+    if (n < 0) return n;
+    for (int k = 0; v4 && k < n; k++)
+      if (fams[k] == 2) {
+        memcpy(addrs[k] + 12, addrs[k], 4), memset(addrs[k], 0, 12);
+        addrs[k][10] = addrs[k][11] = 0xff, fams[k] = 10;
+      }
   }
   if (!n) return -2;
   struct addrinfo* head = 0;
@@ -1086,6 +1122,7 @@ int getaddrinfo(const char* node, const char* service, const struct addrinfo* hi
       __FTL_APPLE(s6->sin6_len = sizeof *s6;)
       s6->sin6_port = htons(port);
       memcpy(s6->sin6_addr.s6_addr, addrs[i], 16);
+      s6->sin6_scope_id = scope;
       ai->ai_addrlen = sizeof(struct sockaddr_in6);
     }
     ai->ai_family = fams[i];
@@ -1102,21 +1139,24 @@ int getaddrinfo(const char* node, const char* service, const struct addrinfo* hi
   *res = head;
   return 0;
 }
+int getaddrinfo(const char* node, const char* service, const struct addrinfo* hints, struct addrinfo** res) {
+  return __ftl_addrinfo(node, service, hints, res, 0);
+}
 struct hostent { char* h_name; char** h_aliases; int h_addrtype; int h_length; char** h_addr_list; };
 int h_errno;
 struct hostent* gethostbyname(const char* name) {
   static struct hostent h;
-  static unsigned char addrs[8][16];
-  static char* list[9];
+  static unsigned char addrs[48][16];
+  static char* list[49];
   static char* aliases[1];
   static char host[256];
-  int fams[8], n = 0;
-  memset(addrs[0], 0, 16);
+  unsigned scope;
+  int fams[48], n;
   snprintf(__ftl_hosts_name, sizeof __ftl_hosts_name, "%s", name);
-  if (__ftl_pton4(name, addrs[0])) n = 1;
-  else n = __ftl_hosts(name, 2, addrs, fams, 8);
-  if (!n) {
-    h_errno = 1;
+  if ((n = __ftl_numeric(name, addrs[0], &scope)) != 0) n = n == 2 ? 1 : -2;
+  else n = __ftl_lookup(name, 2, 0, addrs, fams, 48, 0);
+  if (n < 0) {
+    h_errno = n == -3 ? 2 : n == -5 ? 4 : n == -2 ? 1 : 3;
     return 0;
   }
   for (int i = 0; i < n; i++) list[i] = (char*)addrs[i];

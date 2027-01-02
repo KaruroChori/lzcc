@@ -4,7 +4,7 @@
 // Translated to C++ and modified by Rysana, Inc. in 2026. See NOTICE.md.
 
 COLD bool grammar_error_on_first_token(Node* node, Message* message, Slice<Any> args) {
-    auto source_file = get_source_file_of_node(node);
+    auto source_file = get_file_of(node);
     if (has_parse_diagnostics(source_file)) return false;
     auto span = Scanner::get_range_of_token_at_position(source_file, node->pos());
     add_diagnostic(new_diagnostic(source_file, span, message, args));
@@ -12,20 +12,20 @@ COLD bool grammar_error_on_first_token(Node* node, Message* message, Slice<Any> 
 }
 
 COLD bool grammar_error_at_pos(Node* node_for_source_file, int start, int length, Message* message, Slice<Any> args) {
-    auto source_file = get_source_file_of_node(node_for_source_file);
+    auto source_file = get_file_of(node_for_source_file);
     if (has_parse_diagnostics(source_file)) return false;
     add_diagnostic(new_diagnostic(source_file, new_text_range(start, start + length), message, args));
     return true;
 }
 
 COLD bool grammar_error_on_node(Node* node, Message* message, Slice<Any> args) {
-    if (has_parse_diagnostics(get_source_file_of_node(node))) return false;
+    if (has_parse_diagnostics(get_file_of(node))) return false;
     error(node, message, args);
     return true;
 }
 
 bool grammar_error_on_node_skipped_on_no_emit(Node* node, Message* message, Slice<Any> args) {
-    if (has_parse_diagnostics(get_source_file_of_node(node))) return false;
+    if (has_parse_diagnostics(get_file_of(node))) return false;
     auto d = new_diagnostic_for_node(node, message, args);
     d->set_skipped_on_no_emit();
     add_diagnostic(d);
@@ -33,7 +33,7 @@ bool grammar_error_on_node_skipped_on_no_emit(Node* node, Message* message, Slic
 }
 
 bool check_grammar_regular_expression_literal(RegularExpressionLiteral* node) {
-    if (auto source_file = get_source_file_of_node(node->as_node()); !has_parse_diagnostics(source_file)) {
+    if (auto source_file = get_file_of(node->as_node()); !has_parse_diagnostics(source_file)) {
         Diagnostic*& last_error = *create<Diagnostic*>();
         if (!reg_exp_scanner) reg_exp_scanner = Scanner::new_scanner();
         reg_exp_scanner->set_script_target(language_version);
@@ -90,7 +90,7 @@ bool check_grammar_mapped_type(MappedTypeNode* node) {
 }
 
 bool check_grammar_decorator(Decorator* decorator) {
-    if (auto source_file = get_source_file_of_node(decorator->as_node()); !has_parse_diagnostics(source_file)) {
+    if (auto source_file = get_file_of(decorator->as_node()); !has_parse_diagnostics(source_file)) {
         auto node = decorator->expression;
         if (is_parenthesized_expression(node)) return false;
         bool can_have_call_expression = true;
@@ -181,7 +181,7 @@ bool check_grammar_modifiers(Node* node) {
                 return grammar_error_on_node(modifier, Decorators_are_not_valid_here, nullptr);
             if (has_leading_decorators && (flags & ModifierFlagsModifier)) {
                 if (!first_decorator) panic(Str("Expected firstDecorator to be set"));
-                if (auto source_file = get_source_file_of_node(modifier); !has_parse_diagnostics(source_file)) {
+                if (auto source_file = get_file_of(modifier); !has_parse_diagnostics(source_file)) {
                     auto err = error(
                         modifier,
                         Decorators_may_not_appear_after_export_or_export_default_if_they_also_appear_before_export,
@@ -206,7 +206,7 @@ bool check_grammar_modifiers(Node* node) {
                 && !(node->flags & NodeFlagsAmbient) && node->kind != KindTypeAliasDeclaration
                 && node->kind != KindInterfaceDeclaration && node->kind != KindModuleDeclaration
                 && node->parent->kind == KindSourceFile
-                && program->get_emit_module_format_of_file(get_source_file_of_node(node)) == ModuleKindCommonJS) {
+                && program->get_emit_module_format_of_file(get_file_of(node)) == ModuleKindCommonJS) {
                 return grammar_error_on_node(
                     modifier,
                     A_top_level_export_modifier_cannot_be_used_on_value_declarations_in_a_CommonJS_module_when_verbatimModuleSyntax_is_enabled,
@@ -314,7 +314,7 @@ bool check_grammar_for_disallowed_trailing_comma(NodeList* list, Message* diag) 
 
 bool check_grammar_empty_list(NodeList* list, Node* node, Message* message) {
     if (!list || len(list->nodes) != 0) return false;
-    auto file = get_source_file_of_node(node);
+    auto file = get_file_of(node);
     auto start = list->pos() - 1;
     auto end = Scanner::skip_trivia(file->text(), list->end()) + 1;
     return grammar_error_at_pos(file->as_node(), start, end - start, message, nullptr);
@@ -358,7 +358,7 @@ bool check_grammar_for_use_strict_simple_parameter_list(Node* node) {
         auto body = node->body();
         Node* use_strict_directive{};
         if (body && is_block(body))
-            use_strict_directive = Binder::find_use_strict_prologue(get_source_file_of_node(node), body->statements());
+            use_strict_directive = Binder::find_use_strict_prologue(get_file_of(node), body->statements());
         if (use_strict_directive) {
             auto non_simple_parameters = Core::filter(node->parameters(), [&](Node* n) -> bool {
                 auto parameter = n->as_parameter_declaration();
@@ -385,7 +385,7 @@ bool check_grammar_for_use_strict_simple_parameter_list(Node* node) {
 }
 
 bool check_grammar_function_like_declaration(Node* node) {
-    auto file = get_source_file_of_node(node);
+    auto file = get_file_of(node);
     auto func_data = node->function_like_data();
     return check_grammar_modifiers(node) || check_grammar_type_parameter_list(func_data->type_parameters, file)
         || check_grammar_parameter_list(func_data->parameters) || check_grammar_arrow_function(node, file)
@@ -393,7 +393,7 @@ bool check_grammar_function_like_declaration(Node* node) {
 }
 
 bool check_grammar_class_like_declaration(Node* node) {
-    auto file = get_source_file_of_node(node);
+    auto file = get_file_of(node);
     return check_grammar_class_declaration_heritage_clauses(node, file)
         || check_grammar_type_parameter_list(node->type_parameter_list(), file);
 }
@@ -738,7 +738,7 @@ bool check_grammar_for_in_or_for_of_statement(ForInOrOfStatement* for_in_or_of_s
     if (check_grammar_statement_in_ambient_context(as_node)) return true;
     if (for_in_or_of_statement->kind == KindForOfStatement && for_in_or_of_statement->await_modifier) {
         if (!(for_in_or_of_statement->flags & NodeFlagsAwaitContext)) {
-            auto source_file = get_source_file_of_node(as_node);
+            auto source_file = get_file_of(as_node);
             if (is_in_top_level_context(as_node)) {
                 if (!has_parse_diagnostics(source_file)) {
                     if (!is_effective_external_module(source_file, compiler_options)) {
@@ -1039,7 +1039,7 @@ bool check_grammar_variable_declaration(VariableDeclaration* node) {
         else message = A_definite_assignment_assertion_is_not_permitted_in_this_context;
         return grammar_error_on_node(node->exclamation_token, message, nullptr);
     }
-    if (program->get_emit_module_format_of_file(get_source_file_of_node(node->as_node())) < ModuleKindSystem
+    if (program->get_emit_module_format_of_file(get_file_of(node->as_node())) < ModuleKindSystem
         && !(node->parent->parent->flags & NodeFlagsAmbient)
         && has_syntactic_modifier(node->parent->parent, ModifierFlagsExport)) {
         check_grammar_for_es_module_marker_in_binding_name(node->name());
@@ -1125,7 +1125,7 @@ bool check_grammar_await_or_await_using(Node* node) {
                        : X_await_using_statements_cannot_be_used_inside_a_class_static_block,
               nullptr);
         has_error = true;
-    } else if (auto source_file = node->flags & NodeFlagsAwaitContext ? nullptr : get_source_file_of_node(node);
+    } else if (auto source_file = node->flags & NodeFlagsAwaitContext ? nullptr : get_file_of(node);
                source_file && !has_parse_diagnostics(source_file)) {
         auto report = [&](Message* message, Diagnostic* related_info = nullptr) {
             auto span = Scanner::get_range_of_token_at_position(source_file, node->pos());
@@ -1242,7 +1242,7 @@ bool check_grammar_constructor_type_parameters(ConstructorDeclaration* node) {
     if (auto range_ = node->FunctionLikeBase::type_parameters) {
         int pos = range_->pos() == range_->end()
             ? range_->pos()
-            : Scanner::skip_trivia(get_source_file_of_node(node->as_node())->text(), range_->pos());
+            : Scanner::skip_trivia(get_file_of(node->as_node())->text(), range_->pos());
         return grammar_error_at_pos(node->as_node(), pos, range_->end() - pos,
                                     Type_parameters_cannot_appear_on_a_constructor_declaration, nullptr);
     }

@@ -43,8 +43,9 @@ void Output::copy(int from, int to) {
     if (from >= to) return;
     if (!len(lines)) return text.write_string(source.sub(from, to));
     int line = int(std::upper_bound(lines.begin(), lines.end(), TextPos(from)) - lines.begin()) - 1;
-    int source_column = 0;
-    for (int i = lines[line]; i < from; ++i) source_column += width(u8(source[i]));
+    bool goes_on = from >= copied_to && lines[line] <= copied_to;
+    int source_column = goes_on ? copied_column : 0;
+    for (int i = goes_on ? copied_to : int(lines[line]); i < from; ++i) source_column += width(u8(source[i]));
     auto is_word = [](u8 c) { return isalnum(c) || c == '_' || c == '$' || c == '#' || c >= 0x80; };
     int copied = from;
     bool in_word = false;
@@ -60,6 +61,7 @@ void Output::copy(int from, int to) {
         if (c == '\n') line++, source_column = 0;
     }
     put(source.sub(copied, to));
+    copied_to = to, copied_column = source_column;
 }
 
 void Edits::sort() {

@@ -40,11 +40,14 @@ Type* get_flow_type_of_reference_ex(Node* reference, Type* declared_type, Type* 
     f->initial_type = coalesce<Type*, Type>(initial_type, declared_type);
     f->flow_container = flow_container;
     f->shared_flow_start = len(shared_flows);
+    f->walk = ++last_flow_walk;
     ++flow_invocation_count;
     f->start_doubts = doubts;
     ++open_flows;
     auto evolved_type = get_type_at_flow_node(f, flow_node).t;
     --open_flows;
+    for (auto& far : shared_flows.from(min(len(shared_flows), f->shared_flow_start + 16)))
+        far_shared_flows.del(FlowStateKey{far.flow, f->walk});
     shared_flows = shared_flows.to(f->shared_flow_start);
     put_flow_state(f);
     Type* result_type{};
@@ -65,6 +68,18 @@ FlowType stop_flow_analysis(FlowState* f) {
     return FlowType{.t = error_type};
 }
 
+INLINE int find_shared_flow(FlowState* f, FlowNode* flow) {
+    int start = f->shared_flow_start, count = len(shared_flows);
+    for (int i = start; i < min(count, start + 16); ++i)
+        if (shared_flows[i].flow == flow) return i;
+    return count - start <= 16 ? -1 : find_far_shared_flow(f, flow);
+}
+
+SLOW int find_far_shared_flow(FlowState* f, FlowNode* flow) {
+    auto known = far_shared_flows.lookup(FlowStateKey{flow, f->walk});
+    return known ? known->v : -1;
+}
+
 FlowType get_type_at_flow_node(FlowState* f, FlowNode* flow) {
     if (f->depth == 2000) return stop_flow_analysis(f);
     auto depth = f->depth++;
@@ -73,11 +88,9 @@ FlowType get_type_at_flow_node(FlowState* f, FlowNode* flow) {
     while (true) {
         auto flags = flow->flags;
         if (flags & FlowFlagsShared) {
-            for (auto i = f->shared_flow_start; i < len(shared_flows); ++i) {
-                if (shared_flows[i].flow == flow) {
-                    f->depth = depth;
-                    return shared_flows[i].flow_type;
-                }
+            if (int i = find_shared_flow(f, flow); i >= 0) {
+                f->depth = depth;
+                return shared_flows[i].flow_type;
             }
             shared_flow = flow;
         }
@@ -154,7 +167,11 @@ FlowType get_type_at_flow_node(FlowState* f, FlowNode* flow) {
         } else {
             t = FlowType{.t = convert_auto_to_any(f->declared_type)};
         }
-        if (shared_flow) shared_flows.push(SharedFlow{.flow = shared_flow, .flow_type = t});
+        if (shared_flow) {
+            if (len(shared_flows) - f->shared_flow_start >= 16 && find_shared_flow(f, shared_flow) < 0)
+                far_shared_flows.set(FlowStateKey{shared_flow, f->walk}, len(shared_flows));
+            shared_flows.push(SharedFlow{.flow = shared_flow, .flow_type = t});
+        }
         f->depth = depth;
         return t;
     }
@@ -162,7 +179,7 @@ FlowType get_type_at_flow_node(FlowState* f, FlowNode* flow) {
 
 FlowType known_flow_type(FlowState* f, FlowNode* flow, const auto& find) {
     if (len(f->reduce_labels) || inline_level || open_loops || effects_lookups || open_flows > 1
-        || f->declared_type == auto_type || f->declared_type == auto_array_type || len(type_resolutions))
+        || f->declared_type == auto_type || f->declared_type == auto_array_type)
         return find();
     if (f->ref_key.is_zero()) f->ref_key = get_flow_reference_key(f);
     if (f->ref_key == non_dotted_name_cache_key) return find();
@@ -1185,7 +1202,7 @@ Type* create_final_array_type(Type* element_type) {
 
 void report_flow_control_error(Node* node) {
     auto block = find_ancestor(node, is_function_or_module_block);
-    auto source_file = get_source_file_of_node(node);
+    auto source_file = get_file_of(node);
     auto span = Scanner::get_range_of_token_at_position(source_file, block->statement_list()->pos());
     add_diagnostic(new_diagnostic(
         source_file, span, The_containing_function_or_module_body_is_too_large_for_control_flow_analysis, nullptr));
@@ -1965,6 +1982,7 @@ Type* get_flow_type_in_static_blocks(Symbol* symbol, Slice<Node*> static_blocks)
 
 bool is_reachable_flow_node(FlowNode* flow) {
     auto f = get_flow_state();
+    reduced_flow_reachable.clear();
     auto result = is_reachable_flow_node_worker(f, flow, false);
     put_flow_state(f);
     last_flow_node = flow;
@@ -1981,6 +1999,13 @@ bool is_reachable_flow_node_worker(FlowState* f, FlowNode* flow, bool no_cache_c
                 if (auto [reachable, ok] = flow_node_reachable.find(flow); ok) return reachable;
                 auto reachable = is_reachable_flow_node_worker(f, flow, true);
                 flow_node_reachable.set(flow, reachable);
+                return reachable;
+            }
+            if (!no_cache_check) {
+                auto key = FlowStateKey{flow, f->labels};
+                if (auto known = reduced_flow_reachable.lookup(key)) return known->v;
+                auto reachable = is_reachable_flow_node_worker(f, flow, true);
+                reduced_flow_reachable.set(key, reachable);
                 return reachable;
             }
             no_cache_check = false;
@@ -2018,7 +2043,9 @@ bool is_reachable_flow_node_worker(FlowState* f, FlowNode* flow, bool no_cache_c
             last_flow_node = nullptr;
             ++doubts;
             f->reduce_labels.push(flow->node->as_flow_reduce_label_data());
+            auto labels = std::exchange(f->labels, hash_all(f->labels, flow->node));
             auto result = is_reachable_flow_node_worker(f, flow->antecedent, false);
+            f->labels = labels;
             f->reduce_labels.pop();
             return result;
         } else {
@@ -2154,7 +2181,7 @@ bool mark_node_assignments_worker(Node* node) {
 }
 
 void mark_assignments_in(Node* root) {
-    auto file = get_source_file_of_node(root);
+    auto file = get_file_of(root);
     if (is_in_js_file(root) || file->is_declaration_file)
         return void(mark_node_assignments(root));
     auto all = file->assignments;

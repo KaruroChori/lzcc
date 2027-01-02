@@ -8,6 +8,9 @@ struct ConditionNames {
     Checker* c;
     u64 roots = 0, all = 0;
     bool unknown = false;
+    int followed = 0;
+    Collections::Set<Node*> seen[5]{};
+    bool first_time(Node* declaration, int level) { return ++followed <= 16 || seen[level].add_if_absent(declaration); }
     void any() { roots = all = ~u64(0); }
     void name(u64 bit, bool root) { roots |= root ? bit : 0, all |= bit; }
     void read(Node* n, int level) {
@@ -26,7 +29,8 @@ struct ConditionNames {
                         ->value_declaration();
                 while (is_binding_element(declaration)) declaration = declaration->parent->parent;
                 if (level == 5) return any();
-                if (is_variable_declaration(declaration) && declaration->initializer())
+                if (is_variable_declaration(declaration) && declaration->initializer()
+                    && first_time(declaration, level))
                     read(declaration->initializer(), level + 1);
                 return;
             }
@@ -62,6 +66,8 @@ bool Checker::can_narrow(FlowState* f, FlowNode* condition) {
     if (!all) {
         ConditionNames names{this};
         names.read(condition->node, 0);
+        if (names.followed > 16)
+            for (auto& seen : names.seen) seen.release();
         if (names.unknown) return true;
         condition->names = names.roots;
         all = names.all | name_bit(0);

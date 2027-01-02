@@ -10,6 +10,11 @@ struct ExpandoAssignmentInfo {
     Node* block_scope_container{};
 };
 
+struct LongFlowList {
+    P<FlowList> first{}, last{};
+    Collections::Set<FlowNode*> flows{};
+};
+
 struct ActiveLabel {
     ActiveLabel* next{};
     FlowNode* break_target{};

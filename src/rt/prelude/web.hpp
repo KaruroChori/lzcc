@@ -584,7 +584,7 @@ class server {
     else c.out += s;
   }
   static size_t __waiting(const __client& c) {
-    return c.tls ? c.tls->output().size() : c.out.size() + (c.next ? c.next->size() : 0) - c.sent;
+    return (c.tls ? c.tls->output().size() : c.out.size()) + (c.next ? c.next->size() : 0) - c.sent;
   }
   static size_t __trim(__client& c) {
     return tls::__shed(c.raw) + tls::__shed(c.out) + c.in.body.capacity() + c.in.weight + (c.tls ? c.tls->__trim() : 0)
@@ -597,6 +597,11 @@ class server {
   static void __end(__client& c) {
     if (c.tls && !c.ending) c.tls->close();
     c.ending = true;
+  }
+  static void __sent(__client& c) {
+    bool last = c.next && !c.in.keep;
+    c.next = nullptr, c.sent = 0;
+    if (last) __end(c);
   }
   static void __respond(__client& c, response r, string_view method, bool keep, bool old) {
     string h = format("HTTP/1.1 {} {}\r\n", r.status, __reason(r.status));
@@ -617,11 +622,10 @@ class server {
     if (r.stream) body = {};
     if (body.size() < 1 << 14) h += body, body = {};
     __put(c, h);
-    if (c.tls && !body.empty()) c.tls->send(body);
-    else if (!body.empty()) c.next = r.shared ? move(r.shared) : make_shared<const string>(move(r.body));
+    if (!body.empty()) c.next = r.shared ? move(r.shared) : make_shared<const string>(move(r.body));
     c.stream = move(r.stream);
     if (!keep) c.in.keep = false;
-    if (!keep && !c.stream) __end(c);
+    if (!keep && !c.stream && !c.next) __end(c);
   }
   void __serve(__client& c) {
     while (!c.ending && !c.stream && !c.next && __waiting(c) < 1 << 20) {
@@ -661,7 +665,7 @@ class server {
         c.tls->receive({b, (size_t)n});
         bytes in = c.tls->input();
         c.raw.append((const char*)in.data(), in.size()), c.tls->used(in.size());
-        if (!c.tls->error().empty()) c.ending = true;
+        if (!c.tls->error().empty()) c.ending = true, c.stream = nullptr, c.next = nullptr, c.sent = 0;
         if (c.tls->ended()) closed = true;
       } else {
         c.raw.append(b, (size_t)n);
@@ -692,11 +696,20 @@ class server {
       }
       bool blocked = false;
       size_t wrote = 0;
-      while (__waiting(c)) {
+      for (int pieces = 0; __waiting(c);) {
+        if (c.tls && !c.tls->output().size()) {
+          if (++pieces > 16) {
+            blocked = true;
+            break;
+          }
+          string_view piece = string_view(*c.next).substr(c.sent, 1 << 16);
+          c.tls->send(piece);
+          if ((c.sent += piece.size()) == c.next->size()) __sent(c);
+        }
         const string& part = c.sent < c.out.size() || !c.next ? c.out : *c.next;
         size_t at = &part == &c.out ? c.sent : c.sent - c.out.size();
         bytes o = c.tls ? c.tls->output() : bytes(part.data() + at, part.size() - at);
-        ssize_t n = __send(c.s.fd, o.data(), o.size(), c.next && &part == &c.out);
+        ssize_t n = __send(c.s.fd, o.data(), o.size(), c.next && (c.tls || &part == &c.out));
         if (n < 0 && !__later()) return false;
         if (n <= 0) {
           blocked = true;
@@ -704,7 +717,7 @@ class server {
         }
         wrote += (size_t)n;
         if (c.tls) c.tls->sent((size_t)n);
-        else if (c.sent += (size_t)n; !__waiting(c)) c.out.clear(), c.next = nullptr, c.sent = 0;
+        else if (c.sent += (size_t)n; !__waiting(c)) c.out.clear(), __sent(c);
       }
       if (wrote) __extend(c, blocked ? wrote : 1ul << 40, c.in.started ? request_timeout : idle_timeout);
       size_t now = __trim(c);
@@ -871,80 +884,12 @@ struct options {
   optional<string> proxy;
   function<bool(string_view)> sink;
 };
-#if defined(__linux__)
-inline void __dns_answers(string_view r, size_t p, int type, __addresses& out) {
-  auto at = [&](size_t i) { return i < r.size() ? (size_t)(unsigned char)r[i] : 0; };
-  for (size_t n = at(6) << 8 | at(7); n && p < r.size(); --n) {
-    while (p < r.size() && at(p) && at(p) < 192) p += at(p) + 1;
-    p += at(p) >= 192 ? 2 : 1;
-    size_t kind = at(p) << 8 | at(p + 1), size = at(p + 8) << 8 | at(p + 9);
-    p += 10;
-    if (p + size > r.size()) break;
-    if ((int)kind == type && size == (type == 1 ? 4 : 16))
-      __add_address(out, type == 1 ? AF_INET : AF_INET6, r.data() + p, 0);
-    p += size;
-  }
-}
-inline bool __dns(string_view host, int type, const vector<pair<string, int>>& servers, __addresses& out,
-                  bool& exists, long until) {
-  auto id = crypto::random_bytes<2>();
-  string q{(char)id[0], (char)id[1], 1, 0, 0, 1, 0, 0, 0, 0, 0, 0};
-  for (string_view rest = host; !rest.empty();) {
-    string_view label = rest.substr(0, rest.find('.'));
-    if (label.empty() || label.size() > 63 || host.size() > 253) return false;
-    q += (char)label.size(), q += label;
-    rest.remove_prefix(min(label.size() + 1, rest.size()));
-  }
-  q += '\0', q += '\0', q += (char)type, q += '\0', q += '\1';
-  for (int round = 0; round < 2; ++round)
-    for (auto& [name, port] : servers) {
-      if (__clock() >= until) return false;
-      auto at = __numeric(name, port);
-      if (at.empty()) continue;
-      auto& [a, size] = at[0];
-      string r;
-      for (bool tcp : {false, true}) {
-        __socket s(socket(a.ss_family, tcp ? SOCK_STREAM : SOCK_DGRAM, 0));
-        timeval wait{2, 0};
-        setsockopt(s.fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait),
-            setsockopt(s.fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
-        if (connect(s.fd, (sockaddr*)&a, size) != 0) break;
-        string m = tcp ? string{(char)(q.size() >> 8), (char)q.size()} + q : q;
-        if (__send(s.fd, m.data(), m.size()) != (ssize_t)m.size()) break;
-        char b[65537];
-        size_t have = 0;
-        for (ssize_t n; (n = recv(s.fd, b + have, sizeof b - have, 0)) > 0 && __clock() < until;) {
-          have += (size_t)n;
-          if (!tcp) {
-            if (have >= q.size() && !memcmp(b, q.data(), 2) && (b[2] & 0x80)
-                && !memcmp(b + 12, q.data() + 12, q.size() - 12))
-              break;
-            have = 0;
-          } else if (have >= 2 && have >= 2 + ((size_t)(unsigned char)b[0] << 8 | (unsigned char)b[1])) {
-            break;
-          }
-        }
-        r.assign(b + (tcp ? min<size_t>(2, have) : 0), have - (tcp ? min<size_t>(2, have) : 0));
-        if (r.size() < q.size() || memcmp(r.data(), q.data(), 2) || memcmp(r.data() + 12, q.data() + 12, q.size() - 12))
-          r.clear();
-        if (r.empty() || !(r[2] & 2)) break;
-      }
-      if (r.empty()) continue;
-      int code = r[3] & 15;
-      if (code == 3) return true;
-      if (code) continue;
-      exists = true;
-      __dns_answers(r, q.size(), type, out);
-      return true;
-    }
-  return false;
-}
-#endif
 inline expected<__addresses, string> __resolve(const string& host, int port, long until) {
   __addresses out;
   addrinfo hint{}, *list = nullptr;
   hint.ai_socktype = SOCK_STREAM;
-  if (getaddrinfo(host.c_str(), nullptr, &hint, &list) == 0) {
+  int e = __ftl_addrinfo(host.c_str(), nullptr, &hint, &list, until);
+  if (!e) {
     for (addrinfo* i = list; i; i = i->ai_next) {
       sockaddr_storage a{};
       memcpy(&a, i->ai_addr, i->ai_addrlen);
@@ -952,33 +897,7 @@ inline expected<__addresses, string> __resolve(const string& host, int port, lon
     }
     freeaddrinfo(list);
   }
-#if defined(__linux__)
-  if (out.empty()) {
-    vector<pair<string, int>> servers;
-    vector<string> suffixes;
-    ifstream f("/etc/resolv.conf");
-    for (string line; getline(f, line);) {
-      istringstream words(line);
-      string key, w;
-      words >> key;
-      if (key == "nameserver" && servers.size() < 3 && words >> w) servers.emplace_back(w, 53);
-      if (key == "search" || key == "domain")
-        for (suffixes.clear(); words >> w;) suffixes.push_back(w);
-    }
-    if (servers.empty()) servers.emplace_back("127.0.0.1", 53);
-    vector<string> names{host.ends_with('.') ? host.substr(0, host.size() - 1) : host};
-    if (!host.ends_with('.'))
-      for (const string& s : suffixes) names.insert(host.contains('.') ? names.end() : names.end() - 1, host + "." + s);
-    bool answered = false;
-    for (const string& n : names) {
-      bool exists = false;
-      answered |= __dns(n, 1, servers, out, exists, until);
-      if (out.empty() || !exists) answered |= __dns(n, 28, servers, out, exists, until);
-      if (!out.empty()) break;
-    }
-    if (!answered) return unexpected("no name server answered for " + host);
-  }
-#endif
+  if (e == EAI_AGAIN) return unexpected("no name server answered for " + host);
   if (out.empty()) return unexpected("no such host: " + host);
   for (auto& [a, n] : out) ((sockaddr_in*)&a)->sin_port = htons((unsigned short)port);
   return out;

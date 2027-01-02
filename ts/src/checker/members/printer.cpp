@@ -17,7 +17,7 @@ Str print(Node* enclosing_declaration, Nodebuilder::Flags flags, Nodebuilder::In
     auto node = type_to_string_nodebuilder->build(enclosing_declaration, flags | Nodebuilder::FlagsIgnoreErrors,
                                                   internal_flags, nullptr, build);
     if (!node) panic(Str("the node builder ignores errors, but wrote no type"));
-    auto file = enclosing_declaration ? get_source_file_of_node(enclosing_declaration) : nullptr;
+    auto file = enclosing_declaration ? get_file_of(enclosing_declaration) : nullptr;
     Printer::TypePrinter printer{.context = context, .file = file, .verbatim = verbatim};
     printer.print(node);
     return printer.out.string();

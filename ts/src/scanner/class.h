@@ -336,7 +336,20 @@ Tup2<int, UTF16Offset> get_ecma_line_and_utf16_character_of_position(SourceFile*
     UTF16Offset character{};
     auto line_map = source_file->ecma_line_map();
     line = compute_line_of_position(line_map, pos);
-    character = utf16_len(source_file->text().sub(line_map[line], pos));
+    static thread_local struct {
+        const char* line;
+        int pos;
+        UTF16Offset character;
+    } last;
+    auto text = source_file->text();
+    int start = line_map[line];
+    if (pos - start < 256) return {line, utf16_len(text.sub(start, pos))};
+    if (last.line != text.p + start) last = {text.p + start, start, 0};
+    bool inside = pos < len(text) && (u8(text[pos]) & 0xC0) == 0x80;
+    if (last.pos <= pos) character = last.character + utf16_len(text.sub(last.pos, pos));
+    else if (!inside && last.pos - pos < pos - start) character = last.character - utf16_len(text.sub(pos, last.pos));
+    else character = utf16_len(text.sub(start, pos));
+    if (!inside) last = {text.p + start, pos, character};
     return {line, character};
 }
 

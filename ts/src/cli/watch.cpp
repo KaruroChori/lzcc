@@ -77,8 +77,8 @@ struct Events {
     int pause() { return 12; }
 };
 #endif
-static void wait(Events& events, int parent) {
-    double began = 0;
+static void wait(Events& events, int parent, bool has_news) {
+    double began = has_news ? Compiler::seconds() : 0;
     for (;;) {
         pollfd p[]{{parent, POLLIN, 0}, {events.fd, POLLIN, 0}};
         int n = poll(p, 2, began ? events.pause() : events.is_complete ? -1 : 500);
@@ -102,10 +102,9 @@ static int run(Vfs::FS& disk, FdWriter& out, CompilerOptions* options, bool pret
             fs.load(Str(shared->bytes, int(shared->size)));
             Events events;
             events.add_all(fs);
-            if (!fs.changed()) {
-                wait(events, alive[0]);
-                if (!fs.changed()) return 0;
-            }
+            bool has_news = fs.changed();
+            wait(events, alive[0], has_news);
+            if (!has_news && !fs.changed()) return 0;
         }
         fs.is_watched = true;
         fs.on_start = own([&, is_first] {

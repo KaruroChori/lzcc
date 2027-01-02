@@ -662,7 +662,7 @@ bool is_block_scoped_name_declared_before_use(Node* declaration, Node* usage) {
         auto statement = root->parent->parent;
         if (usage->pos() >= (is_for_in_or_of_statement(statement) ? statement->expression() : root)->end()) return true;
     }
-    if (get_source_file_of_node(declaration) != get_source_file_of_node(usage)) return true;
+    if (get_file_of(declaration) != get_file_of(usage)) return true;
     if ((usage->flags & NodeFlagsJSDoc) || is_in_type_query(usage) || is_in_ambient_or_type_node(usage)) return true;
     auto decl_container = get_enclosing_block_scope_container(declaration);
     if (declaration->pos() <= usage->pos()
@@ -950,7 +950,7 @@ bool check_source_element_unreachable(Node* node) {
     if (reported_unreachable_nodes.has(node)) return true;
     if (!is_source_element_unreachable(node)) return false;
     reported_unreachable_nodes.add(node);
-    auto source_file = get_source_file_of_node(node);
+    auto source_file = get_file_of(node);
     auto end_node = node;
     if (node->parent->can_have_statements()) {
         auto statements = node->parent->statements();
@@ -984,7 +984,7 @@ bool is_source_element_unreachable(Node* node) {
 }
 
 void check_node_deferred(Node* node) {
-    auto enclosing_file = get_source_file_of_node(node);
+    auto enclosing_file = get_file_of(node);
     auto links = source_file_links.get(enclosing_file);
     if (!links->type_checked) links->deferred_nodes.add(node);
     if (UNLIKELY(entered_file == enclosing_file)) put_off.add(node);
@@ -1140,7 +1140,7 @@ void check_erasable(Node* node) {
 }
 
 bool emits_commonjs(Node* node) {
-    return program->get_emit_module_format_of_file(get_source_file_of_node(node)) == ModuleKindCommonJS;
+    return program->get_emit_module_format_of_file(get_file_of(node)) == ModuleKindCommonJS;
 }
 
 bool lowers_private_names() {
@@ -1401,7 +1401,7 @@ void check_type_reference_node(Node* node) {
         auto data = node->as_type_reference_node();
         if (data->NodeWithTypeArgumentsBase::type_arguments
             && data->type_name->end() != data->NodeWithTypeArgumentsBase::type_arguments->pos()) {
-            auto source_file = get_source_file_of_node(node);
+            auto source_file = get_file_of(node);
             if (Scanner::scan_token_at_position(source_file, data->type_name->end()) == KindDotToken) {
                 grammar_error_at_pos(node, Scanner::skip_trivia(source_file->text(), data->type_name->end()), 1,
                                      JSDoc_types_can_only_be_used_inside_documentation_comments, nullptr);
@@ -1800,7 +1800,7 @@ void check_function_or_constructor_symbol_worker(Symbol* symbol) {
                 get_effective_declaration_flags(get_canonical_overload(overloads, implementation), flags_to_check);
             auto groups = make_map<SourceFile*, Slice<Node*>>();
             for (auto overload : overloads) {
-                auto source_file = get_source_file_of_node(overload);
+                auto source_file = get_file_of(overload);
                 groups.ref(source_file).push(overload);
             }
             for (auto [_, overloads_in_file] : groups) {
@@ -2078,6 +2078,9 @@ void check_testing_known_truthy_types(Node* cond_expr, Type* cond_type, Node* bo
            && (cond_expr->as_binary_expression()->operator_token->kind == KindBarBarToken
                || cond_expr->as_binary_expression()->operator_token->kind == KindQuestionQuestionToken)) {
         cond_expr = skip_parentheses(cond_expr->as_binary_expression()->left);
+        if (body && is_logical_or_coalescing_binary_expression(cond_expr)
+            && !is_logical_or_coalescing_binary_expression(skip_parentheses(cond_expr->as_binary_expression()->right)))
+            continue;
         check_testing_known_truthy_type(cond_expr, cond_type, body);
     }
 }
@@ -2359,7 +2362,7 @@ void check_with_statement(Node* node) {
             grammar_error_on_first_token(node, X_with_statements_are_not_allowed_in_an_async_function_block, nullptr);
     }
     check_expression(node->expression());
-    if (auto source_file = get_source_file_of_node(node); !has_parse_diagnostics(source_file)) {
+    if (auto source_file = get_file_of(node); !has_parse_diagnostics(source_file)) {
         auto start = Scanner::skip_trivia(source_file->text(), node->pos());
         auto end = node->statement()->pos();
         grammar_error_at_pos(source_file->as_node(), start, end - start,
@@ -3265,7 +3268,7 @@ void check_module_declaration(Node* node) {
     if ((symbol->flags() & SymbolFlagsValueModule) && !in_ambient_context
         && is_instantiated_module(node, compiler_options->should_preserve_const_enums())) {
         check_erasable(node);
-        if (compiler_options->get_isolated_modules() && !get_source_file_of_node(node)->external_module_indicator) {
+        if (compiler_options->get_isolated_modules() && !get_file_of(node)->external_module_indicator) {
             error(
                 node->name(),
                 Namespaces_are_not_allowed_in_global_script_files_when_0_is_enabled_If_this_file_is_not_intended_to_be_a_global_script_set_moduleDetection_to_force_or_add_an_empty_export_statement,
@@ -3273,7 +3276,7 @@ void check_module_declaration(Node* node) {
         }
         if (len(symbol->declarations()) > 1) {
             if (auto first_non_ambient_class_or_func = get_first_non_ambient_class_or_function_declaration(symbol)) {
-                if (get_source_file_of_node(node) != get_source_file_of_node(first_non_ambient_class_or_func)) {
+                if (get_file_of(node) != get_file_of(first_non_ambient_class_or_func)) {
                     error(
                         node->name(),
                         A_namespace_declaration_cannot_be_in_a_different_file_from_a_class_or_function_with_which_it_is_merged,
@@ -3470,7 +3473,7 @@ void check_module_export_name(Node* name, bool allow_string_literal) {
     if (!allow_string_literal) {
         grammar_error_on_node(name, Identifier_expected, nullptr);
     } else if (module_kind == ModuleKindES2015 || module_kind == ModuleKindES2020) {
-        if (!get_source_file_of_node(name)->is_declaration_file) {
+        if (!get_file_of(name)->is_declaration_file) {
             grammar_error_on_node(
                 name,
                 String_literal_import_and_export_names_are_not_supported_when_the_module_flag_is_set_to_es2015_or_es2020,
@@ -3707,8 +3710,8 @@ void check_export_assignment(Node* node) {
             }
             if (is_emitted && compiler_options->get_isolated_modules() && !(sym->flags() & SymbolFlagsValue)) {
                 auto non_local_meanings = get_symbol_flags_ex(sym, false, true);
-                auto is_type_only_elsewhere = type_only_declaration
-                    && get_source_file_of_node(type_only_declaration) != get_source_file_of_node(node);
+                auto is_type_only_elsewhere =
+                    type_only_declaration && get_file_of(type_only_declaration) != get_file_of(node);
                 if ((sym->flags() & SymbolFlagsAlias) && (non_local_meanings & SymbolFlagsType)
                     && !(non_local_meanings & SymbolFlagsValue) && (!type_only_declaration || is_type_only_elsewhere)) {
                     auto message = is_export_equals
@@ -3743,9 +3746,8 @@ void check_export_assignment(Node* node) {
     }
     if (is_export_equals) {
         if (module_kind >= ModuleKindES2015 && module_kind != ModuleKindPreserve
-            && (is_ambient
-                    ? program->get_implied_node_format_for_emit(get_source_file_of_node(node)) == ModuleKindESNext
-                    : program->get_implied_node_format_for_emit(get_source_file_of_node(node)) != ModuleKindCommonJS)) {
+            && (is_ambient ? program->get_implied_node_format_for_emit(get_file_of(node)) == ModuleKindESNext
+                           : program->get_implied_node_format_for_emit(get_file_of(node)) != ModuleKindCommonJS)) {
             grammar_error_on_node(
                 node,
                 Export_assignment_cannot_be_used_when_targeting_ECMAScript_modules_Consider_using_export_default_or_another_module_format_instead,
@@ -4459,7 +4461,7 @@ void check_alias_symbol(Node* node) {
         Debug::assert(node->kind != KindNamespaceExport);
         if (is_export_specifier(node)) {
             auto diag = error(error_node, Types_cannot_appear_in_export_declarations_in_JavaScript_files, nullptr);
-            if (auto source_symbol = get_source_file_of_node(node)->as_node()->symbol(); source_symbol) {
+            if (auto source_symbol = get_file_of(node)->as_node()->symbol(); source_symbol) {
                 if (auto already_exported_symbol = source_symbol->exports()->get(node->property_name_or_name()->text());
                     already_exported_symbol == target) {
                     if (auto exporting_declaration =
@@ -4539,7 +4541,7 @@ void check_alias_symbol(Node* node) {
                 }
                 case KindExportSpecifier: {
                     if (compiler_options->verbatim_module_syntax == TSTrue
-                        || get_source_file_of_node(type_only_alias) != get_source_file_of_node(node)) {
+                        || get_file_of(type_only_alias) != get_file_of(node)) {
                         auto name = node->property_name_or_name()->text();
                         Diagnostic* diagnostic{};
                         if (is_type) {
@@ -4568,8 +4570,8 @@ void check_alias_symbol(Node* node) {
         if (compiler_options->verbatim_module_syntax == TSTrue && (target_flags & SymbolFlagsConstEnum)) {
             auto const_enum_declaration = target->value_declaration();
             if (const_enum_declaration && (const_enum_declaration->flags & NodeFlagsAmbient)) {
-                auto redirect = program->get_project_reference_from_output_dts(
-                    get_source_file_of_node(const_enum_declaration)->path_key());
+                auto redirect =
+                    program->get_project_reference_from_output_dts(get_file_of(const_enum_declaration)->path_key());
                 if (!redirect
                     || !TsOptions::ParsedCommandLine::compiler_options(redirect->resolved)
                             ->should_preserve_const_enums())
@@ -4736,7 +4738,7 @@ bool checks_unused() {
 
 void register_for_unused_identifiers_check(Node* node) {
     if (!checks_unused()) return;
-    auto source_file = get_source_file_of_node(node);
+    auto source_file = get_file_of(node);
     auto links = source_file_links.get(source_file);
     links->identifier_check_nodes.push(node);
 }
@@ -4930,7 +4932,7 @@ void check_unused_type_parameters(Node* node) {
     if (!type_parameter_list) return;
     if (len(type_parameter_list->nodes) > 1
         && every<Node*>(type_parameter_list->nodes, [this](Node* a0) { return is_unreferenced_type_parameter(a0); })) {
-        auto file = get_source_file_of_node(node);
+        auto file = get_file_of(node);
         auto loc = range_of_type_parameters(file, type_parameter_list);
         report_unused(node, UnusedKindParameter, new_diagnostic(file, loc, All_type_parameters_are_unused, nullptr));
     } else {
@@ -4960,7 +4962,7 @@ void check_unused_renamed_binding_elements() {
                      Any(Scanner::declaration_name_to_string(node->property_name()))));
             if (!wrapping_declaration->type()) {
                 diagnostic->add_related_info(
-                    new_diagnostic(get_source_file_of_node(wrapping_declaration),
+                    new_diagnostic(get_file_of(wrapping_declaration),
                                    new_text_range(wrapping_declaration->end(), wrapping_declaration->end()),
                                    We_can_only_write_a_type_for_0_by_adding_a_type_for_the_entire_parameter_here,
                                    Args(Scanner::declaration_name_to_string(node->property_name()))));
@@ -5177,8 +5179,7 @@ void check_const_enum_access(Node* node, Type* t) {
                  && resolve_name(node, get_first_identifier(node)->text(), SymbolFlagsAlias, nullptr, false, true))) {
         Debug::assert(t->symbol_->flags() & SymbolFlagsConstEnum);
         auto const_enum_declaration = t->symbol_->value_declaration();
-        auto redirect =
-            program->get_project_reference_from_output_dts(get_source_file_of_node(const_enum_declaration)->path_key());
+        auto redirect = program->get_project_reference_from_output_dts(get_file_of(const_enum_declaration)->path_key());
         if ((const_enum_declaration->flags & NodeFlagsAmbient) && !is_valid_type_only_alias_use_site(node)
             && (!redirect
                 || !TsOptions::ParsedCommandLine::compiler_options(redirect->resolved)
@@ -5883,7 +5884,7 @@ Signature* resolve_call_expression(Node* node, Slice<Signature*>* candidates_out
         } else {
             Diagnostic* related_information{};
             if (len(node->arguments()) == 1) {
-                auto text = get_source_file_of_node(node)->text();
+                auto text = get_file_of(node)->text();
                 Scanner::SkipTriviaOptions& options =
                     *alloc<Scanner::SkipTriviaOptions>(Scanner::SkipTriviaOptions{.stop_after_line_break = true});
                 if (StringUtil::is_line_break(
@@ -6814,7 +6815,7 @@ Diagnostic* get_argument_arity_error(Node* node, Slice<Signature*> signatures, S
                                                len(args) + (closest_signature->this_parameter() != nullptr ? 1 : 0));
         }
     } else {
-        auto source_file = get_source_file_of_node(node);
+        auto source_file = get_file_of(node);
         auto pos = args[max_count]->pos();
         auto end = args[len(args) - 1]->end();
         if (end == pos) end++;
@@ -6857,7 +6858,7 @@ Diagnostic* get_type_argument_arity_error(Node* node, Slice<Signature*> signatur
                                           Message* head_message) {
     Diagnostic* diagnostic{};
     auto arg_count = len(type_arguments);
-    auto source_file = get_source_file_of_node(node);
+    auto source_file = get_file_of(node);
     auto type_argument_list = node->type_argument_list();
     auto loc = new_text_range(Scanner::skip_trivia(source_file->text(), type_argument_list->loc.pos()),
                               type_argument_list->loc.end());
@@ -7376,7 +7377,7 @@ void check_collision_with_require_exports_in_generated_code(Node* node, Node* na
         || !need_collision_check_for_identifier(node, name, "require")
             && !need_collision_check_for_identifier(node, name, "exports"))
         return;
-    if (program->get_emit_module_format_of_file(get_source_file_of_node(node)) >= ModuleKindES2015) return;
+    if (program->get_emit_module_format_of_file(get_file_of(node)) >= ModuleKindES2015) return;
     if (is_module_declaration(node) && get_module_instance_state(node) != ModuleInstanceStateInstantiated) return;
     auto parent = get_declaration_container(node);
     if (is_source_file(parent) && is_external_or_commonjs_module(parent->as_source_file())) {
@@ -7484,8 +7485,7 @@ void check_reflect_collision(Node* node) {
 }
 
 void check_class_name_collision_with_object(Node* name) {
-    if (name->text() == "Object"
-        && program->get_emit_module_format_of_file(get_source_file_of_node(name)) < ModuleKindES2015) {
+    if (name->text() == "Object" && program->get_emit_module_format_of_file(get_file_of(name)) < ModuleKindES2015) {
         error(name, Class_name_cannot_be_Object_when_targeting_ES5_and_above_with_module_0,
               Args(module_kind_string(module_kind)));
     }
@@ -7598,7 +7598,7 @@ Type* get_instantiation_expression_type(Type* expr_type, Node* node) {
     auto result = get_instantiated_type(expr_type);
     instantiation_expression_types.set(key, result);
     if (Type* error_type = has_some_applicable_signature ? non_applicable_type : expr_type) {
-        auto source_file = get_source_file_of_node(node);
+        auto source_file = get_file_of(node);
         auto loc =
             new_text_range(Scanner::skip_trivia(source_file->text(), type_arguments->pos()), type_arguments->end());
         add_diagnostic(new_diagnostic(source_file, loc,
@@ -7647,7 +7647,7 @@ Type* check_new_target_meta_property(Node* node) {
 
 Type* check_import_meta_property(Node* node) {
     if (ModuleKindNode16 <= module_kind && module_kind <= ModuleKindNodeNext) {
-        auto source_file_meta_data = program->get_source_file_meta_data(get_source_file_of_node(node)->path_key());
+        auto source_file_meta_data = program->get_source_file_meta_data(get_file_of(node)->path_key());
         if (source_file_meta_data.implied_node_format != ModuleKindESNext)
             error(node, The_import_meta_meta_property_is_not_allowed_in_files_which_will_build_into_CommonJS_output,
                   nullptr);
@@ -7657,7 +7657,7 @@ Type* check_import_meta_property(Node* node) {
             The_import_meta_meta_property_is_only_allowed_when_the_module_option_is_es2020_es2022_esnext_system_node16_node18_node20_or_nodenext,
             nullptr);
     }
-    auto file = get_source_file_of_node(node);
+    auto file = get_file_of(node);
     Debug::assert(file->flags & NodeFlagsPossiblyContainsImportMeta);
     if (node->name()->text() == "meta") return get_global_import_meta_type();
     return error_type;
@@ -8094,8 +8094,7 @@ Type* check_property_access_expression_or_qualified_name(Node* node, Node* left,
         if (!prop) {
             if (check_private_identifier_property_access(left_type, right, lexically_scoped_symbol)) return error_type;
             auto containing_class = get_containing_class_excluding_class_decorators(right);
-            if (containing_class
-                && is_plain_js_file(get_source_file_of_node(containing_class), compiler_options->check_js))
+            if (containing_class && is_plain_js_file(get_file_of(containing_class), compiler_options->check_js))
                 grammar_error_on_node(right, Private_field_0_must_be_declared_in_an_enclosing_class,
                                       Args(right->text()));
         } else {
@@ -8208,8 +8207,40 @@ Type* get_flow_type_of_access_expression(Node* node, Symbol* prop, Type* prop_ty
     return flow_type;
 }
 
+INLINE Node* find_far_ancestor(FlatMap<Node*, Node*>& known, Node* node, const auto& is_it) {
+    for (int steps = 0; steps < 64; ++steps, node = node->parent)
+        if (!node || is_it(node)) return node;
+    return find_farther_ancestor(known, node, is_it);
+}
+
+SLOW Node* find_farther_ancestor(FlatMap<Node*, Node*>& known, Node* node, const auto& is_it) {
+    List<Node*, 16> passed;
+    for (; node && !is_it(node); node = node->parent) {
+        if (u64(node) * 0x9E3779B97F4A7C15 >> 58) continue;
+        if (auto end = known.lookup(node)) {
+            node = end->v;
+            break;
+        }
+        passed.push(node);
+    }
+    for (auto from : passed) known.set(from, node);
+    return node;
+}
+
+SourceFile* get_file_of(Node* node) {
+    for (int steps = 0; node && steps < 8; ++steps, node = node->parent)
+        if (node->kind == KindSourceFile) return node->as_source_file();
+    if (!node) return nullptr;
+    auto& recent = recent_files[u64(node) >> 4 & 255];
+    if (recent.a != node) {
+        auto file = find_far_ancestor(far_files, node, [](Node* node) { return node->kind == KindSourceFile; });
+        recent = {node, file ? file->as_source_file() : nullptr};
+    }
+    return recent.b;
+}
+
 Node* get_control_flow_container(Node* node) {
-    return find_ancestor(node->parent, [&](Node* node) {
+    return find_far_ancestor(far_containers, node->parent, [&](Node* node) {
         return (is_function_like_kind(node->kind)
                 || is_any<KindModuleBlock, KindSourceFile, KindPropertyDeclaration>(node->kind))
             && !get_immediately_invoked_function_expression(node);
@@ -8430,9 +8461,7 @@ Node* get_entity_name_for_extending_interface(Node* node) {
 void check_property_not_used_before_declaration(Symbol* prop, Node* node, Node* right) {
     auto value_declaration = prop->value_declaration();
     if (!value_declaration) return;
-    auto is_in_declaration_file = [&] {
-        return get_source_file_of_node(node)->is_declaration_file;
-    };
+    auto is_in_declaration_file = [&] { return get_file_of(node)->is_declaration_file; };
     Diagnostic* diagnostic{};
     auto declaration_name = right->text();
     if (!is_optional_property_declaration(value_declaration)
@@ -8665,7 +8694,7 @@ Type* get_contextual_this_parameter_type(Node* fn) {
             if (auto target = parent->as_binary_expression()->left; is_access_expression(target)) {
                 auto expression = target->expression();
                 if (in_js && is_identifier(expression)) {
-                    auto source_file = get_source_file_of_node(parent);
+                    auto source_file = get_file_of(parent);
                     if (source_file->commonjs_module_indicator
                         && (get_resolved_symbol(expression)->flags() & SymbolFlagsModuleExports))
                         return nullptr;
@@ -8817,18 +8846,17 @@ bool class_declaration_extends_null(Node* class_decl) {
 
 Type* check_assertion(Node* node, CheckMode check_mode) {
     if (node->kind == KindTypeAssertionExpression) {
-        auto file = get_source_file_of_node(node);
+        auto file = get_file_of(node);
         if (file && file->file_name().extension_is_one_of(few<Str>(extension_mts, extension_cts))) {
             grammar_error_on_node(
                 node, This_syntax_is_reserved_in_files_with_the_mts_or_cts_extension_Use_an_as_expression_instead,
                 nullptr);
         }
         if (should_check_erasable_syntax(node)) {
-            add_diagnostic(
-                new_diagnostic(get_source_file_of_node(node),
-                               new_text_range(Scanner::skip_trivia(get_source_file_of_node(node)->text(), node->pos()),
-                                              node->expression()->pos()),
-                               This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled, nullptr));
+            add_diagnostic(new_diagnostic(
+                get_file_of(node),
+                new_text_range(Scanner::skip_trivia(get_file_of(node)->text(), node->pos()), node->expression()->pos()),
+                This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled, nullptr));
         }
     }
     auto type_node = node->type();
@@ -9081,7 +9109,7 @@ Type* check_binary_like_expression(Node* left, Node* operator_token, Node* right
         case KindCommaToken: {
             if (compiler_options->allow_unreachable_code != TSTrue && is_side_effect_free(left)
                 && !is_indirect_call(left->parent)) {
-                auto sf = get_source_file_of_node(left);
+                auto sf = get_file_of(left);
                 auto start = Scanner::skip_trivia(sf->text(), left->pos());
                 auto is_in_diag2657 = Core::some(sf->diagnostics(), [&](Diagnostic* d) -> bool {
                     if (d->code() != JSX_expressions_must_have_one_parent_element->code()) return false;
@@ -9521,8 +9549,8 @@ bool is_side_effect_free(Node* node) {
                 && is_side_effect_free(node->as_conditional_expression()->when_false);
         case KindBinaryExpression:
             if (is_assignment_operator(node->as_binary_expression()->operator_token->kind)) return false;
-            return is_side_effect_free(node->as_binary_expression()->left)
-                && is_side_effect_free(node->as_binary_expression()->right);
+            return is_side_effect_free(node->as_binary_expression()->right)
+                && is_side_effect_free(node->as_binary_expression()->left);
         case KindPrefixUnaryExpression:
             switch (node->as_prefix_unary_expression()->operator_) {
                 case KindExclamationToken: case KindPlusToken: case KindMinusToken: case KindTildeToken: return true;
@@ -10092,23 +10120,14 @@ Type* check_shorthand_property_assignment(Node* node, bool in_destructuring_patt
 }
 
 bool is_in_property_initializer_or_class_static_block(Node* node, bool ignore_arrow_functions) {
-    return find_ancestor_or_quit(node,
-                                 [&](Node* node) -> FindAncestorResult {
-                                     switch (node->kind) {
-                                         case KindPropertyDeclaration:
-                                         case KindClassStaticBlockDeclaration: return FindAncestorTrue;
-                                         case KindTypeQuery: case KindJsxClosingElement: return FindAncestorQuit;
-                                         case KindArrowFunction:
-                                             return ignore_arrow_functions ? FindAncestorFalse : FindAncestorQuit;
-                                         case KindBlock:
-                                             return is_function_like_declaration(node->parent)
-                                                     && node->parent->kind != KindArrowFunction
-                                                 ? FindAncestorQuit
-                                                 : FindAncestorFalse;
-                                         default: return FindAncestorFalse;
-                                     }
-                                 })
-        != nullptr;
+    auto end = find_far_ancestor(far_initializers[ignore_arrow_functions], node, [&](Node* node) {
+        if (node->kind == KindArrowFunction) return !ignore_arrow_functions;
+        if (node->kind == KindBlock)
+            return is_function_like_declaration(node->parent) && node->parent->kind != KindArrowFunction;
+        return is_any<KindPropertyDeclaration, KindClassStaticBlockDeclaration, KindTypeQuery, KindJsxClosingElement>(
+            node->kind);
+    });
+    return end && is_any<KindPropertyDeclaration, KindClassStaticBlockDeclaration>(end->kind);
 }
 
 Type* get_narrowed_type_of_symbol(Symbol* symbol, Node* location) {
@@ -10447,8 +10466,7 @@ Symbol* merge_symbol(Symbol* target, Symbol* source, bool unidirectional) {
 void report_merge_symbol_error(Symbol* target, Symbol* source) {
     auto is_unseen =
         [&](Symbol* symbol) {
-            return every(symbol->known_declarations(),
-                         [](Node* d) { return get_source_file_of_node(d)->is_declaration_file; });
+            return every(symbol->known_declarations(), [](Node* d) { return get_file_of(d)->is_declaration_file; });
         };
     if (compiler_options->skip_lib_check == TSTrue && is_unseen(source) && is_unseen(target)) return;
     auto is_either_enum = (target->flags() & SymbolFlagsEnum) || (source->flags() & SymbolFlagsEnum);
@@ -10458,8 +10476,8 @@ void report_merge_symbol_error(Symbol* target, Symbol* source) {
     if (is_either_enum) message = Enum_declarations_can_only_merge_with_namespace_or_other_enum_declarations;
     else if (is_either_block_scoped) message = Cannot_redeclare_block_scoped_variable_0;
     else message = Duplicate_identifier_0;
-    auto source_symbol_file = get_source_file_of_node(get_first_declaration(source));
-    auto target_symbol_file = get_source_file_of_node(get_first_declaration(target));
+    auto source_symbol_file = get_file_of(get_first_declaration(source));
+    auto target_symbol_file = get_file_of(get_first_declaration(target));
     auto is_source_plain_js = is_plain_js_file(source_symbol_file, compiler_options->check_js);
     auto is_target_plain_js = is_plain_js_file(target_symbol_file, compiler_options->check_js);
     auto symbol_name = symbol_to_string(source);
@@ -10498,7 +10516,7 @@ bool can_merge_late(Symbol* symbol) {
         return false;
     if (symbol->is_lazy()) return true;
     for (auto d : symbol->declarations())
-        if (!get_source_file_of_node(d)->unchecked) return false;
+        if (!get_file_of(d)->unchecked) return false;
     return true;
 }
 
@@ -10950,8 +10968,7 @@ bool can_have_synthetic_default(Node* file, Symbol* module_symbol, bool dont_res
 }
 
 ModuleKind get_emit_syntax_for_module_specifier_expression(Node* usage) {
-    if (is_string_literal_like(usage))
-        return program->get_emit_syntax_for_usage_location(get_source_file_of_node(usage), usage);
+    if (is_string_literal_like(usage)) return program->get_emit_syntax_for_usage_location(get_file_of(usage), usage);
     return ModuleKindNone;
 }
 
@@ -11192,7 +11209,7 @@ Symbol* resolve_external_module(Node* location, Str module_reference, Message* m
     if (!import_attributes_type) import_attributes_type = empty_object_type;
     if (auto ambient_module = try_find_ambient_module(module_reference, true))
         return try_resolve_pattern_ambient_module(ambient_module, module_reference, import_attributes_type);
-    auto importing_source_file = get_source_file_of_node(location);
+    auto importing_source_file = get_file_of(location);
     Node* context_specifier{};
     ModuleKind mode{};
     if (is_string_literal_like(location)
@@ -11529,8 +11546,8 @@ void error_on_implicit_any_module(bool is_error, Node* error_node, ModuleKind mo
 
 Diagnostic* create_module_not_found_chain(Module::ResolvedModule* resolved_module, Node* error_node,
                                           Str module_reference, ModuleKind mode, Str package_name) {
-    auto details = ::Checker::create_module_not_found_chain(program, get_source_file_of_node(error_node),
-                                                            module_reference, mode, package_name);
+    auto details = ::Checker::create_module_not_found_chain(program, get_file_of(error_node), module_reference, mode,
+                                                            package_name);
     return new_diagnostic_for_node(error_node, details.message, details.args);
 }
 
@@ -11999,16 +12016,32 @@ INLINE SymbolMap* get_exports_of_module(Symbol* module_symbol) {
 Tup2<SymbolMap*, HashMap<Str, Node*>> get_exports_of_module_worker(Symbol* module_symbol) {
     SymbolMap* exports{};
     HashMap<Str, Node*> type_only_export_star_map{};
-    Slice<Symbol*> visited_symbols{};
+    Collections::Set<Symbol*> visited_symbols{};
+    Release visited_symbols_room(visited_symbols);
     auto non_type_only_names = Collections::new_set_with_size_hint<Str>(SymbolMap::len(module_symbol->exports()));
     Release non_type_only_names_room(*non_type_only_names);
     auto visit = [&](this auto& visit, Symbol* symbol, Node* export_star, bool is_type_only) -> SymbolMap* {
         if (!is_type_only && symbol)
             for (auto [name, _] : SymbolMap::all(symbol->exports())) non_type_only_names->add(name);
-        if (!symbol || !symbol->exports() || Slices::contains(visited_symbols, symbol)) return nullptr;
-        visited_symbols.push(symbol);
+        if (!symbol || !symbol->exports() || !visited_symbols.add_if_absent(symbol)) return nullptr;
         auto symbols = SymbolMap::clone(symbol->exports());
-        if (auto export_stars = symbol->exports()->get(internal_symbol_name_export_star)) {
+        auto export_stars = symbol->exports()->get(internal_symbol_name_export_star);
+        while (export_stars && len(export_stars->declarations()) == 1
+               && !export_stars->declarations()[0]->is_type_only()) {
+            auto node = export_stars->declarations()[0];
+            auto next = resolve_external_module_name(node, node->module_specifier(), false,
+                                                     get_type_from_import_attributes(get_import_attributes(node)));
+            auto next_stars =
+                next && next->exports() ? next->exports()->get(internal_symbol_name_export_star) : nullptr;
+            if (next_stars && len(next_stars->declarations()) > 1) break;
+            export_stars = nullptr;
+            if (!is_type_only && next)
+                for (auto [name, _] : SymbolMap::all(next->exports())) non_type_only_names->add(name);
+            if (!next || !next->exports() || !visited_symbols.add_if_absent(next)) break;
+            extend_export_symbols(symbols, next->exports(), nullptr, nullptr);
+            export_stars = next_stars;
+        }
+        if (export_stars) {
             auto nested_symbols = new_symbol_table();
             auto lookup_table = make_map<Str, ExportCollision>();
             Release lookup_table_room(lookup_table);
@@ -13290,9 +13323,7 @@ Type* widen_type_for_variable_like_declaration(Type* t, Node* declaration, bool 
 }
 
 void report_implicit_any(Node* declaration, Type* t, WideningKind widening_kind) {
-    if (is_in_js_file(declaration)
-        && !is_check_js_enabled_for_file(get_source_file_of_node(declaration), compiler_options))
-        return;
+    if (is_in_js_file(declaration) && !is_check_js_enabled_for_file(get_file_of(declaration), compiler_options)) return;
     auto type_as_string = type_to_string(get_widened_type(t));
     Message* diagnostic{};
     switch (declaration->kind) {
@@ -13454,7 +13485,8 @@ Symbol* get_widened_property(Symbol* prop, WideningContext* context) {
 }
 
 Slice<Symbol*> get_properties_of_context(WideningContext* context) {
-    if (context->resolved_properties == nullptr) {
+    if (!context->has_properties) {
+        context->has_properties = true;
         Collections::OrderedMap<Str, Symbol*> names{};
         for (auto t : get_siblings_of_context(context)) {
             if (is_object_literal_type(t) && !(t->object_flags_ & ObjectFlagsContainsSpread))
@@ -13889,6 +13921,9 @@ INLINE bool maybe_builtin_name(Str name) {
 COLD bool find_builtin_names() {
     Type* types[] = {global_object_type, global_function_type, global_callable_function_type,
                      global_newable_function_type};
+    if (++builtin_name_misses > 2000 && len(resolving_object_type_stack) == 0)
+        for (auto t : types)
+            if (t && (t->flags_ & TypeFlagsObject)) resolve_structured_type_members(t);
     for (auto t : types)
         if (!t || !(t->flags_ & TypeFlagsObject) || !(t->object_flags_ & ObjectFlagsMembersResolved)) return true;
     for (auto t : types)
@@ -18044,7 +18079,7 @@ Evaluator::Result evaluate_entity(Node* expr, Node* location) {
                         || declaration != location
                             && is_block_scoped_name_declared_before_use(declaration, location))) {
                     auto result = evaluate(declaration->initializer(), declaration);
-                    if (location && get_source_file_of_node(location) != get_source_file_of_node(declaration))
+                    if (location && get_file_of(location) != get_file_of(declaration))
                         return Evaluator::new_result(result.value, false, true, true);
                     return Evaluator::new_result(result.value, result.is_syntactically_string,
                                                  result.resolved_other_files, true);
@@ -19369,7 +19404,12 @@ Type* get_union_type_worker(Slice<Type*> types, UnionReduction union_reduction, 
             type_set = remove_string_literals_matched_by_template_literals(type_set);
         if (includes & TypeFlagsIncludesConstrainedTypeVariable) type_set = remove_constrained_type_variables(type_set);
         if (union_reduction == UnionReductionSubtype) {
-            type_set = remove_subtypes(type_set, (includes & TypeFlagsObject) != TypeFlags(0));
+            Type* reduced{};
+            for (auto t : types)
+                if ((t->flags_ & TypeFlagsUnion) && t->as_union_type()->no_subtypes
+                    && (!reduced || len(t->types()) > len(reduced->types())))
+                    reduced = t;
+            type_set = remove_subtypes(type_set, (includes & TypeFlagsObject) != TypeFlags(0), reduced);
             if (type_set == nullptr) return error_type;
         }
         if (len(type_set) == 0) {
@@ -19412,7 +19452,10 @@ Type* get_union_type_worker(Slice<Type*> types, UnionReduction union_reduction, 
     auto object_flags =
         ((includes & TypeFlagsNotPrimitiveUnion) != TypeFlags(0) ? ObjectFlagsNone : ObjectFlagsPrimitiveUnion)
         | ((includes & TypeFlagsIntersection) != TypeFlags(0) ? ObjectFlagsContainsIntersections : ObjectFlagsNone);
-    return get_union_type_from_sorted_list(type_set, object_flags, alias, origin);
+    auto result = get_union_type_from_sorted_list(type_set, object_flags, alias, origin);
+    if (union_reduction == UnionReductionSubtype && (result->flags_ & TypeFlagsUnion))
+        result->as_union_type()->no_subtypes = true;
+    return result;
 }
 
 Type* get_union_type_from_sorted_list(Slice<Type*> types, ObjectFlags precomputed_object_flags, TypeAlias* alias,
@@ -19567,7 +19610,7 @@ Slice<Type*> remove_constrained_type_variables(Slice<Type*> types) {
     return types;
 }
 
-Slice<Type*> remove_subtypes(Slice<Type*> types, bool has_object_types) {
+Slice<Type*> remove_subtypes(Slice<Type*> types, bool has_object_types, Type* reduced) {
     if (len(types) < 2) return types;
     auto key = get_type_list_key(types);
     if (auto cached = subtype_reduction_cache[key]; cached != nullptr) return cached;
@@ -19578,15 +19621,36 @@ Slice<Type*> remove_subtypes(Slice<Type*> types, bool has_object_types) {
     auto length = len(types);
     auto i = length;
     int count = 0;
+    List<bool, 64> compared;
+    List<int, 64> others;
+    if (reduced) {
+        auto from = reduced->types();
+        int next = 0;
+        for (auto t : types) {
+            int k = next;
+            while (k < len(from) && from[k] != t) ++k;
+            compared.push(k < len(from));
+            if (k < len(from)) next = k + 1;
+            else others.push(len(compared) - 1);
+        }
+        if (len(others) * 4 > length) reduced = nullptr;
+    }
+    auto remove = [&](int at) {
+        types = Slices::delete_(types, at, at + 1);
+        if (!reduced) return;
+        others.n = 0;
+        compared.cut(at, at + 1);
+        for (int k = 0; k < len(types); ++k)
+            if (!compared[k]) others.push(k);
+    };
     while (i > 0) {
         --i;
         if (auto source = types[i]; has_empty_object || (source->flags_ & TypeFlagsStructuredOrInstantiable)) {
             if ((source->flags_ & TypeFlagsTypeParameter)
                 && (get_base_constraint_or_type(source)->flags_ & TypeFlagsUnion)) {
-                auto others = get_union_type(Core::map<Type*, Type*>(
+                auto rest = get_union_type(Core::map<Type*, Type*>(
                     types, [&](Type* t) -> Type* { return t == source ? never_type.get() : t; }));
-                if (is_type_related_to(source, others, strict_subtype_relation))
-                    types = Slices::delete_(types, i, i + 1);
+                if (is_type_related_to(source, rest, strict_subtype_relation)) remove(i);
                 continue;
             }
             Symbol* key_property{};
@@ -19596,7 +19660,18 @@ Slice<Type*> remove_subtypes(Slice<Type*> types, bool has_object_types) {
                                           [&](Symbol* p) { return is_unit_type(get_type_of_symbol(p)); });
             }
             if (key_property) key_property_type = get_regular_type_of_literal_type(get_type_of_symbol(key_property));
-            for (auto target : types) {
+            bool only_others = reduced && compared[i] && (source->flags_ & TypeFlagsStructuredOrInstantiable);
+            int at = 0;
+            for (int k = 0;; ++k) {
+                int next = !only_others ? k : k < len(others) ? others[k] : len(types);
+                int skipped = next - at - (at <= i && i < next);
+                if (count <= 100000 && count + skipped > 100000 && 100000 / (length - i) * length > 1000000) {
+                    error(current_node, Expression_produces_a_union_type_that_is_too_complex_to_represent, nullptr);
+                    return nullptr;
+                }
+                count += skipped, at = next + 1;
+                if (next >= len(types)) break;
+                auto target = types[next];
                 if (source != target) {
                     if (count == 100000) {
                         if (((count / (length - i)) * length) > 1000000) {
@@ -19619,16 +19694,16 @@ Slice<Type*> remove_subtypes(Slice<Type*> types, bool has_object_types) {
                         && (!(get_target_type(source)->object_flags_ & ObjectFlagsClass)
                             || !(get_target_type(target)->object_flags_ & ObjectFlagsClass)
                             || is_type_derived_from(source, target))) {
-                        types = Slices::delete_(types, i, i + 1);
+                        remove(i);
                         break;
                     }
                 }
             }
         }
     }
-    auto reduced = type_list_arena.clone(types);
-    subtype_reduction_cache.set(key, reduced);
-    return reduced;
+    auto left = type_list_arena.clone(types);
+    subtype_reduction_cache.set(key, left);
+    return left;
 }
 
 Type* intersect_types(Type* type1, Type* type2) {
@@ -19989,10 +20064,13 @@ Type* filter_type(Type* t, Func<bool(Type*)> f) {
                 new_origin = new_union_type(ObjectFlagsNone, origin_filtered);
             }
         }
-        return get_union_type_from_sorted_list(
+        auto result = get_union_type_from_sorted_list(
             filtered,
             t->as_union_type()->object_flags_ & (ObjectFlagsPrimitiveUnion | ObjectFlagsContainsIntersections), nullptr,
             new_origin);
+        if (t->as_union_type()->no_subtypes && (result->flags_ & TypeFlagsUnion))
+            result->as_union_type()->no_subtypes = true;
+        return result;
     }
     if ((t->flags_ & TypeFlagsNever) || f(t)) return t;
     return never_type;
@@ -20788,9 +20866,16 @@ INLINE bool maybe_type_of_kind(Type* t, TypeFlags kind) {
 }
 
 bool some_maybe_of_kind(Type* t, TypeFlags kind) {
-    for (auto part : t->types())
-        if (maybe_type_of_kind(part, kind)) return true;
-    return false;
+    auto u = t->as_union_or_intersection_type();
+    if (!u->flags_within) {
+        for (auto part : u->types_) {
+            u->flags_within |= part->flags_;
+            if (!(part->flags_ & TypeFlagsUnionOrIntersection)) continue;
+            some_maybe_of_kind(part, kind);
+            u->flags_within |= part->as_union_or_intersection_type()->flags_within;
+        }
+    }
+    return (u->flags_within & kind) != TypeFlags(0);
 }
 
 bool maybe_type_of_kind_considering_base_constraint(Type* t, TypeFlags kind) {
@@ -21265,7 +21350,7 @@ void mark_jsx_alias_referenced(Node* node) {
         }
     }
     if (is_jsx_opening_fragment(node)) {
-        auto file = get_source_file_of_node(node);
+        auto file = get_file_of(node);
         if (auto entity = get_jsx_factory_entity(file->as_node())) {
             auto local_jsx_namespace = get_first_identifier(entity)->text();
             resolve_name(jsx_factory_location, local_jsx_namespace, flags, jsx_factory_ref_err, true, false);
@@ -21296,7 +21381,7 @@ void mark_export_specifier_alias_referenced(Node* location) {
 
 COLD void check_external_emit_helpers(Node* location, ExternalEmitHelpers helpers) {
     if (compiler_options->import_helpers != TSTrue) return;
-    auto source_file = get_source_file_of_node(location);
+    auto source_file = get_file_of(location);
     if (!is_effective_external_module(source_file, compiler_options) || (location->flags & NodeFlagsAmbient)) return;
     auto helpers_module = resolve_helpers_module(source_file, location);
     if (helpers_module == unknown_symbol) return;
@@ -21685,9 +21770,13 @@ Type* get_template_literal_type(Slice<Str> texts, Slice<Type*> types) {
         find_index(types, [&](Type* t) { return (t->flags_ & (TypeFlagsNever | TypeFlagsUnion)) != TypeFlags(0); });
     if (union_index >= 0) {
         if (!check_cross_product_union(types)) return error_type;
-        return map_type(types[union_index], [&](Type* t) -> Type* {
+        auto key = get_template_type_key(texts, types);
+        if (auto known = template_literal_unions[key]) return known;
+        auto result = map_type(types[union_index], [&](Type* t) -> Type* {
             return get_template_literal_type(texts, replace_element(types, union_index, t));
         });
+        if (!(result->flags_ & TypeFlagsAny)) template_literal_unions.set(key, result);
+        return result;
     }
     if (Slices::contains(types, wildcard_type)) return wildcard_type;
     List<Type*, 8> new_types;

@@ -52,6 +52,7 @@ struct Checker {
     HashMap<Symbol*, Type*> enum_na_n_literal_types = make_map<Symbol*, Type*>();
     HashMap<CacheHashKey, Type*> indexed_access_types = make_map<CacheHashKey, Type*>();
     HashMap<CacheHashKey, Type*> template_literal_types = make_map<CacheHashKey, Type*>();
+    HashMap<CacheHashKey, Type*> template_literal_unions{};
     HashMap<StringMappingKey, Type*> string_mapping_types = make_map<StringMappingKey, Type*>();
     HashMap<Symbol*, Type*> unique_es_symbol_types = make_map<Symbol*, Type*>();
     HashMap<Symbol*, ThisAssignmentDeclarationKind> this_expando_kinds =
@@ -272,11 +273,15 @@ struct Checker {
     P<FlowState> free_flow_state{};
     HashMap<FlowLoopKey, Type*> flow_loop_cache = make_map<FlowLoopKey, Type*>();
     FlatMap<FlowLoopKey, KnownFlowType> known_flow_types{};
+    FlatMap<Node*, Node*> far_files{}, far_containers{}, far_initializers[2]{};
+    Tup2<Node*, SourceFile*> recent_files[256]{};
     int open_loops{};
     int open_flows{};
     u32 doubts{};
     Slice<FlowLoopInfo> flow_loop_stack{};
     Slice<SharedFlow> shared_flows{};
+    FlatMap<FlowStateKey, int> far_shared_flows{};
+    u32 last_flow_walk{};
     Slice<Type*> antecedent_types{};
     bool flow_analysis_disabled{};
     int flow_invocation_count{};
@@ -287,8 +292,10 @@ struct Checker {
     P<FlowNode> last_flow_node{};
     bool last_flow_node_reachable{};
     HashMap<FlowNode*, bool> flow_node_reachable = make_map<FlowNode*, bool>();
+    FlatMap<FlowStateKey, bool> reduced_flow_reachable{};
     u64 builtin_names[4]{};
     bool builtin_names_ready{};
+    int builtin_name_misses{};
     HashMap<FlowNode*, bool> flow_node_post_super = make_map<FlowNode*, bool>();
     Slice<Node*> renamed_binding_elements_in_types{};
     Slice<ContextualInfo> contextual_infos{};
@@ -413,6 +420,7 @@ struct Checker {
         Slice<Symbol*> of{}, required{};
     };
     Array<RequiredProperties, 128> required_properties{};
+    FlatMap<P<Symbol>*, RequiredProperties> many_required_properties{};
 #include "checker/members/utilities.cpp"
 #include "checker/members/checker.cpp"
 #include "checker/members/emit_support.cpp"

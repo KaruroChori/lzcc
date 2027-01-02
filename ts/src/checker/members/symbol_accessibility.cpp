@@ -100,7 +100,7 @@ Slice<Symbol*> get_with_alternative_containers(Symbol* container, Symbol* symbol
 
 Slice<Symbol*> get_alternative_containing_modules(Symbol* symbol, Node* enclosing_declaration) {
     if (!enclosing_declaration) return nullptr;
-    auto containing_file = get_source_file_of_node(enclosing_declaration);
+    auto containing_file = get_file_of(enclosing_declaration);
     auto id = get_node_id(containing_file->as_node());
     auto links = symbol_container_links.get(symbol);
     if (links->extended_containers_by_file == nullptr)
@@ -214,7 +214,7 @@ Slice<Symbol*> get_containers_of_symbol(Symbol* symbol, Node* enclosing_declarat
         Node* left = d->parent->as_binary_expression()->left;
         if (!is_access_expression(left) || !is_entity_name_expression(left->expression())) continue;
         if (is_module_exports_access_expression(left) || is_exports_identifier(left->expression())) {
-            add_candidate(get_symbol_of_declaration(get_source_file_of_node(d)->as_node()));
+            add_candidate(get_symbol_of_declaration(get_file_of(d)->as_node()));
         } else {
             check_expression_cached(left->expression());
             add_candidate(symbol_node_links.get(left->expression())->resolved_symbol);
@@ -335,7 +335,7 @@ Slice<Symbol*> try_symbol_table(AccessibleSymbolChainContext ctx, SymbolMap* sym
         if (symbol_from_symbol_table->name() != internal_symbol_name_export_equals
             && symbol_from_symbol_table->name() != internal_symbol_name_default
             && !(is_umd_export_symbol(symbol_from_symbol_table) && ctx.enclosing_declaration
-                 && is_external_module(get_source_file_of_node(ctx.enclosing_declaration)))
+                 && is_external_module(get_file_of(ctx.enclosing_declaration)))
             && (!is_local_name_lookup
                 || !Core::some(symbol_from_symbol_table->declarations(), is_namespace_reexport_declaration))
             && (ignore_qualification

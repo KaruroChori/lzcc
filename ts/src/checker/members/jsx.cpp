@@ -35,7 +35,7 @@ void check_jsx_self_closing_element_deferred(Node* node) { check_jsx_opening_lik
 
 Type* check_jsx_fragment(Node* node) {
     check_jsx_opening_like_element_or_opening_fragment(node->as_jsx_fragment()->opening_fragment);
-    auto node_source_file = get_source_file_of_node(node);
+    auto node_source_file = get_file_of(node);
     if (compiler_options->get_jsx_transform_enabled()
         && (compiler_options->jsx_factory != "" || get_pragma_from_source_file(node_source_file, "jsx"))
         && compiler_options->jsx_fragment_factory == "" && !get_pragma_from_source_file(node_source_file, "jsxfrag")) {
@@ -405,7 +405,7 @@ Symbol* get_suggested_symbol_for_nonexistent_jsx_attribute(Str name, Type* conta
 }
 
 Type* get_jsx_fragment_type(Node* node) {
-    auto links = source_file_links.get(get_source_file_of_node(node));
+    auto links = source_file_links.get(get_file_of(node));
     if (links->jsx_fragment_type) return links->jsx_fragment_type;
     auto jsx_fragment_factory_name = get_jsx_namespace(node);
     auto should_resolve_factory_reference =
@@ -457,7 +457,7 @@ Signature* resolve_jsx_opening_like_element(Node* node, Slice<Signature*>* candi
             auto type_arguments = node->type_arguments();
             if (len(type_arguments) != 0) {
                 check_source_elements(type_arguments);
-                auto source_file = get_source_file_of_node(node);
+                auto source_file = get_file_of(node);
                 auto type_argument_list = node->type_argument_list();
                 auto loc = new_text_range(Scanner::skip_trivia(source_file->text(), type_argument_list->loc.pos()),
                                           type_argument_list->loc.end());
@@ -1071,7 +1071,7 @@ Symbol* get_jsx_namespace_at(Node* location) {
 
 Str get_jsx_namespace(Node* location) {
     if (location) {
-        if (auto file = get_source_file_of_node(location)) {
+        if (auto file = get_file_of(location)) {
             auto links = source_file_links.get(file);
             if (is_jsx_opening_fragment(location)) {
                 if (links->local_jsx_fragment_namespace != "") return links->local_jsx_fragment_namespace;
@@ -1116,8 +1116,7 @@ Str get_local_jsx_namespace(SourceFile* file) {
 Node* get_jsx_factory_entity(Node* location) {
     if (location) {
         get_jsx_namespace(location);
-        if (auto local_jsx_factory = source_file_links.get(get_source_file_of_node(location))->local_jsx_factory;
-            local_jsx_factory)
+        if (auto local_jsx_factory = source_file_links.get(get_file_of(location))->local_jsx_factory; local_jsx_factory)
             return local_jsx_factory;
     }
     return _jsx_factory_entity;
@@ -1125,7 +1124,7 @@ Node* get_jsx_factory_entity(Node* location) {
 
 Node* get_jsx_fragment_factory_entity(Node* location) {
     if (location) {
-        if (auto file = get_source_file_of_node(location)) {
+        if (auto file = get_file_of(location)) {
             auto links = source_file_links.get(file);
             if (links->local_jsx_fragment_factory) return links->local_jsx_fragment_factory;
             if (auto jsx_frag_pragma = get_pragma_from_source_file(file, "jsxfrag")) {
@@ -1146,7 +1145,7 @@ Node* parse_isolated_entity_name(Str name) {
 }
 
 Symbol* get_jsx_namespace_container_for_implicit_import(Node* location) {
-    auto file = get_source_file_of_node(location);
+    auto file = get_file_of(location);
     auto links = jsx_element_links.get(file->as_node());
     if (links->jsx_implicit_import_container)
         return links->jsx_implicit_import_container == unknown_symbol ? nullptr : links->jsx_implicit_import_container;

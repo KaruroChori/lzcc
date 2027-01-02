@@ -49,7 +49,7 @@ void check_unmatched_jsdoc_parameters(Node* node) {
 
 void check_jsdoc_augments_tag_matches_extends(Node* node, Node* base_type_node, Type* base_type) {
     if (!is_in_js_file(node)) return;
-    auto file = get_source_file_of_node(node);
+    auto file = get_file_of(node);
     for (auto j : node->eager_jsdoc(file)) {
         if (!j->as_jsdoc()->tags) continue;
         for (auto tag : j->as_jsdoc()->tags->nodes) {

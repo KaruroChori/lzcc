@@ -307,6 +307,7 @@ struct Binder {
     SymbolExtraArena symbol_extra_arena{};
     Arena<FlowNode> flow_node_arena{};
     Arena<FlowList> flow_list_arena{};
+    HashMap<FlowNode*, LongFlowList*> long_lists{};
     Slice<ExpandoAssignmentInfo> expando_assignments{};
     bool seen_commonjs_module_indicator{};
     Symbol* new_symbol(SymbolFlags flags, Str name) {
@@ -634,9 +635,23 @@ struct Binder {
     void add_antecedent(FlowNode* label, FlowNode* antecedent) {
         if (antecedent->flags & FlowFlagsUnreachable) return;
         FlowList* last{};
+        int length = 0;
         for (auto list = label->antecedents; list; list = list->next) {
             if (list->flow == antecedent) return;
             last = list;
+            if (++length < 32) continue;
+            auto& known = long_lists.ref(label);
+            if (!known || known->first != label->antecedents) {
+                known = create<LongFlowList>();
+                known->first = label->antecedents;
+                for (auto item = known->first; item; item = item->next) known->flows.add(item->flow), last = item;
+            } else {
+                for (last = known->last; last->next; last = last->next) known->flows.add(last->next->flow);
+            }
+            if (!known->flows.add_if_absent(antecedent)) return;
+            known->last = last->next = new_flow_list(antecedent, nullptr);
+            set_flow_node_referenced(antecedent);
+            return;
         }
         if (!last) label->antecedents = new_flow_list(antecedent, nullptr);
         else last->next = new_flow_list(antecedent, nullptr);

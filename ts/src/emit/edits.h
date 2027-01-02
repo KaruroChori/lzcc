@@ -17,6 +17,7 @@ struct Output {
     Slice<TextPos> lines;
     Strings::Builder text, mappings;
     int column = 0, mapped_column = 0, mapped_line = 0, mapped_source_column = 0;
+    int copied_to = 0, copied_column = 0;
     bool is_mapped = false;
     void put(Str s);
     void copy(int from, int to);

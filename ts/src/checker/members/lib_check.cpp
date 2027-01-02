@@ -24,7 +24,7 @@ bool libs_are_clean() {
             bool ours = false;
             Node* theirs = nullptr;
             for (auto d : symbol->declarations())
-                if (!libs.find(get_source_file_of_node(d))) ours = true;
+                if (!libs.find(get_file_of(d))) ours = true;
                 else if (!theirs || is_interface_declaration(d)) theirs = d;
             if (!ours || !theirs) continue;
             extended_lib_names.add(symbol->name());

@@ -245,6 +245,31 @@ local function helpers(os, io, path, hash, option, try, catch)
         return table.concat(files, ",")
     end
 
+    local function plugin_runtime_files(files)
+        local seen = {}
+        local result = {}
+        for _, filepath in ipairs(files) do
+            local dir = path.directory(filepath)
+            local candidate = dir and dir ~= "" and (dir .. "/runtime.c") or "runtime.c"
+            local full = "plugins/" .. candidate
+            if not seen[full] and os.isfile(absolute(full)) then
+                seen[full] = true
+                result[#result + 1] = full
+            end
+        end
+        table.sort(result)
+        return result
+    end
+
+    local function plugin_runtime_flags(files)
+        local flags = {}
+        for _, filepath in ipairs(plugin_runtime_files(files)) do
+            flags[#flags + 1] = "--plugin-runtime"
+            flags[#flags + 1] = filepath
+        end
+        return flags
+    end
+
     local function target_artifact(triple, host)
         if triple == host then
             return builddir .. "/lzcc"
@@ -355,6 +380,7 @@ local function helpers(os, io, path, hash, option, try, catch)
             "-Isrc", "-I" .. builddir .. "/gen"
         }
         local pflags = plugin_flags(files)
+        local runtime_flags = plugin_runtime_flags(files)
 
         if seed then
             log("building mkembed and mkimage with " .. seed)
@@ -367,7 +393,7 @@ local function helpers(os, io, path, hash, option, try, catch)
                 "-std=c++23", "-O3", "src/tools/mkembed.cpp", "-o", mkembed
             }, {curdir = top})
         end
-        os.execv(mkembed, join_args(embed_flags, {"src", builddir .. "/gen"}), {curdir = top})
+        os.execv(mkembed, join_args(embed_flags, runtime_flags, {"src", builddir .. "/gen"}), {curdir = top})
 
         if seed then
             os.execv(seed, {
@@ -508,10 +534,11 @@ local function helpers(os, io, path, hash, option, try, catch)
         os.mkdir(gen)
         local defines = meta.defines
         local pflags = plugin_flags(files)
+        local runtime_flags = plugin_runtime_flags(files)
         local flags = {"-std=c++23", "-O3", "-Wall", "-Wextra", "-Wno-unused-parameter"}
         local mkembed = absolute(builddir .. "/mkembed")
         local mkimage = tdir .. "/mkimage"
-        os.execv(mkembed, join_args(embed_flags, {"src", gen, meta.short}), {curdir = top})
+        os.execv(mkembed, join_args(embed_flags, runtime_flags, {"src", gen, meta.short}), {curdir = top})
         os.execv(stage2, join_args(flags, defines, {"-Isrc", "-I" .. gen, "src/tools/mkimage.cpp", "-o", mkimage}),
             {curdir = top})
         os.execv(mkimage, join_args(embed_flags, {gen .. "/libimage.bin", gen .. "/libimage_embed.cpp"}),
@@ -549,11 +576,12 @@ local function helpers(os, io, path, hash, option, try, catch)
         local flags = {"-std=c++23", "-O3", "-Wall", "-Wextra", "-Wno-unused-parameter"}
         local defines = meta.defines
         local pflags = plugin_flags(files)
+        local runtime_flags = plugin_runtime_flags(files)
         local mkembed = tdir .. "/mkembed-cuda"
         local mkimage = tdir .. "/mkimage-cuda"
         os.execv(stage2, join_args({"--driver=ftlc", "-std=c++23", "-O3"}, cuda_flags,
             {"src/tools/mkembed.cpp", "-o", mkembed}), {curdir = top})
-        os.execv(mkembed, {"src", gen}, {curdir = top})
+        os.execv(mkembed, join_args(runtime_flags, {"src", gen}), {curdir = top})
         os.execv(stage2, join_args({"--driver=ftlc", "-std=c++23", "-O3"}, cuda_flags, defines,
             {"-Isrc", "-I" .. gen, "src/tools/mkimage.cpp", "-o", mkimage}), {curdir = top})
         os.execv(mkimage, {gen .. "/libimage.bin", gen .. "/libimage_embed.cpp"}, {curdir = top})

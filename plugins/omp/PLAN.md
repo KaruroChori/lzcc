@@ -2,7 +2,7 @@
 
 Target: complete the useful CPU OpenMP subset for C and C++, matching and improving on upstream FTLC 0.6.0
 where practical without porting CUDA or GPU OpenMP offload. The runtime lives in the shared FTLC runtime
-(`src/rt/runtime/omp.c`) and uses lzcc's pthread/atomic runtime; there is no libgomp dependency.
+via the plugin runtime source `plugins/omp/runtime.c` and uses lzcc's pthread/atomic runtime; there is no libgomp dependency.
 
 ## Phase 1 — Generic plugin/compiler infrastructure for type-aware clauses
 

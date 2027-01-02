@@ -37,6 +37,15 @@ For the manual plugin build, `plugins/ftlc_plugins.inc` lists the plugins to bui
 default set (json, csv, toml, re, omp, git, layout, interp) when missing: leave some out, or add your own, and
 rebuild.
 
+### Plugin runtime code
+
+A plugin that needs C-compatible runtime support (for example OpenMP's thread pool) places it in
+`runtime.c` beside its plugin sources, such as `plugins/omp/runtime.c`. When any source from that directory is
+selected in `plugins/ftlc_plugins.inc`, the build passes `--plugin-runtime plugins/<group>/runtime.c` to
+`mkembed`, which appends it to the embedded runtime source once. The plugin's `.support` text should then contain
+only the declarations and types needed by generated code and headers; `.include` or `support_headers` can provide
+the headers. A compiler built without that plugin does not carry its runtime code.
+
 ## data: JSON, CSV and TOML
 
 `__load("file")` fills a variable from a data file while compiling. The file is found like `#include "file"`

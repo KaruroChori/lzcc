@@ -33,4 +33,3 @@ dlopen.c
 glibc_bridge.c linux
 wide_io.c
 sha256.c
-omp.c

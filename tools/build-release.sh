@@ -43,6 +43,20 @@ ensure_plugin_manifest() {
 EOF
 }
 
+plugin_runtime=()
+collect_plugin_runtime() {
+    local dir
+    for dir in $(sed -n 's/^#include "\(.*\)\/.*"$/\1/p' plugins/ftlc_plugins.inc | LC_ALL=C sort -u); do
+        if [ -f "plugins/$dir/runtime.c" ]; then
+            local seen=0 item
+            for item in "${plugin_runtime[@]}"; do
+                [ "$item" = "plugins/$dir/runtime.c" ] && seen=1
+            done
+            [ "$seen" = 0 ] && plugin_runtime+=(--plugin-runtime "plugins/$dir/runtime.c")
+        fi
+    done
+}
+
 target_defines() {
     case "$1" in
         amd64-linux|amd64-linux-cuda) echo "-DFTL_ARCH_X64 -DFTL_OS_LINUX" ;;
@@ -106,7 +120,7 @@ build_cuda_release() {
     local mkembed_cuda="$tdir/mkembed-cuda"
     local mkimage_cuda="$tdir/mkimage-cuda"
     "$stage2" --driver=ftlc -std=c++23 -O3 "${cuda_flags[@]}" src/tools/mkembed.cpp -o "$mkembed_cuda"
-    "$mkembed_cuda" "${embed_flags[@]}" src "$gen"
+    "$mkembed_cuda" "${embed_flags[@]}" "${plugin_runtime[@]}" src "$gen"
     "$stage2" --driver=ftlc -std=c++23 -O3 "${cuda_flags[@]}" "${defines[@]}" \
         -Isrc -I"$gen" src/tools/mkimage.cpp -o "$mkimage_cuda"
     "$mkimage_cuda" "${embed_flags[@]}" "$gen/libimage.bin" "$gen/libimage_embed.cpp"
@@ -152,6 +166,7 @@ build_cuda_release() {
     chmod +x "$out/$output"
 }
 ensure_plugin_manifest
+collect_plugin_runtime
 rm -rf "$out" "$gen_root"
 mkdir -p "$out" "$gen_root" build/release
 
@@ -182,7 +197,7 @@ for target in "${targets[@]}"; do
         gen="$gen_root/$target$suffix"
         mkdir -p "$gen"
 
-        "$mkembed" "${embed_flags[@]}" src "$gen" "$target"
+        "$mkembed" "${embed_flags[@]}" "${plugin_runtime[@]}" src "$gen" "$target"
         mkimage="build/release/mkimage-$target$suffix"
         "$stage2" "${flags[@]}" "${defines[@]}" -Isrc -I"$gen" src/tools/mkimage.cpp -o "$mkimage"
         "$mkimage" "${embed_flags[@]}" "$gen/libimage.bin" "$gen/libimage_embed.cpp"
